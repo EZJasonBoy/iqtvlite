@@ -214,9 +214,7 @@ object LoadControlTuning {
     const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 2_000
 
     /**
-     * t205: selectable start-up buffer tiers (ms). 300 starts fastest but an A/B on the real box showed
-     * a 5.8 s rebuffer on cold start, so the DEFAULT is the safe tier (500) until the tiers are A/B'd
-     * on device.
+     * The fast tier is the existing default. The stable tier is available for bursty streams.
      */
     const val TIER_FAST_MS = 300
     const val TIER_BALANCED_MS = 400

@@ -1,5 +1,7 @@
 package com.cjlhll.iptv
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 import org.json.JSONObject
 import tv.iqtvlite.app.RustBridge
 
@@ -67,6 +69,7 @@ object M3uParser {
                         extinfReferrer = text("referrer") ?: extHints["Referer"],
                         extinfHeaders = extHints,
                     )
+                    if (address.url.startsWith("http", ignoreCase = true) && address.url.toHttpUrlOrNull() == null) continue
                     add(Channel(
                         title = text("name") ?: text("tvgName") ?: address.url,
                         url = address.url,

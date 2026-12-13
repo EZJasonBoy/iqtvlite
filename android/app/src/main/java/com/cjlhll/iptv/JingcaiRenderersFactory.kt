@@ -1,13 +1,17 @@
 package com.cjlhll.iptv
 
 import android.content.Context
+import android.media.MediaCrypto
+import android.media.MediaFormat
 import android.os.Build
 import android.os.Handler
 import android.util.Log
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
@@ -101,8 +105,14 @@ class JingcaiRenderersFactory(
         enableFloatOutput: Boolean,
         enableAudioTrackPlaybackParams: Boolean,
     ): AudioSink {
-        val builder = DefaultAudioSink.Builder(context)
-            .setEnableFloatOutput(enableFloatOutput && audioPassthroughMode != AudioPassthroughMode.FORCE)
+        // With a Context, Media3 1.11 ignores explicit capabilities in favour of the route receiver.
+        @Suppress("DEPRECATION")
+        val builder = if (audioPassthroughMode == AudioPassthroughMode.AUTO) {
+            DefaultAudioSink.Builder(context)
+        } else {
+            DefaultAudioSink.Builder()
+        }
+        builder.setEnableFloatOutput(enableFloatOutput && audioPassthroughMode != AudioPassthroughMode.FORCE)
         when (audioPassthroughMode) {
             AudioPassthroughMode.OFF -> {
                 builder.setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
@@ -228,9 +238,48 @@ class JingcaiRenderersFactory(
         }
     }
 
-    private class HardwarePreferredMediaCodecVideoRenderer(
+    private abstract class TimedVideoRenderer(
         builder: MediaCodecVideoRenderer.Builder,
     ) : MediaCodecVideoRenderer(builder) {
+        override fun getMediaCodecConfiguration(
+            codecInfo: MediaCodecInfo,
+            format: Format,
+            crypto: MediaCrypto?,
+            codecOperatingRate: Float,
+        ): MediaCodecAdapter.Configuration {
+            val config = super.getMediaCodecConfiguration(codecInfo, format, crypto, codecOperatingRate)
+            // With no rate Amlogic extrapolates paired 25 Hz input as 60 Hz, then stalls at each GOP.
+            if (codecInfo.name == AvcFieldTiming.DECODER) {
+                AvcFieldTiming.missingRate(format)?.let { fps ->
+                    config.mediaFormat.setFloat(MediaFormat.KEY_FRAME_RATE, fps)
+                    Log.i(CODEC_TAG, "AVC interlaced source $fps fps, decoder=${codecInfo.name}")
+                }
+            }
+            return config
+        }
+
+        override fun canReuseCodec(
+            codecInfo: MediaCodecInfo,
+            oldFormat: Format,
+            newFormat: Format,
+            isNewStream: Boolean,
+        ): DecoderReuseEvaluation {
+            val reuse = super.canReuseCodec(codecInfo, oldFormat, newFormat, isNewStream)
+            if (codecInfo.name != AvcFieldTiming.DECODER || reuse.result == DecoderReuseEvaluation.REUSE_RESULT_NO) return reuse
+            val oldHint = AvcFieldTiming.missingRate(oldFormat)
+            val newHint = AvcFieldTiming.missingRate(newFormat)
+            if (oldHint == null && newHint == null) return reuse
+            if ((oldHint ?: oldFormat.frameRate) == (newHint ?: newFormat.frameRate)) return reuse
+            // The frame-rate hint is applied at configure time, not on flush.
+            return DecoderReuseEvaluation(codecInfo.name, oldFormat, newFormat,
+                DecoderReuseEvaluation.REUSE_RESULT_NO, DecoderReuseEvaluation.DISCARD_REASON_VIDEO_FRAME_RATE_CHANGED)
+        }
+
+    }
+
+    private class HardwarePreferredMediaCodecVideoRenderer(
+        builder: MediaCodecVideoRenderer.Builder,
+    ) : TimedVideoRenderer(builder) {
         override fun getDecoderInfos(
             mediaCodecSelector: MediaCodecSelector,
             format: Format,
@@ -270,7 +319,7 @@ class JingcaiRenderersFactory(
 
     private class SoftwarePreferredMediaCodecVideoRenderer(
         builder: MediaCodecVideoRenderer.Builder,
-    ) : MediaCodecVideoRenderer(builder) {
+    ) : TimedVideoRenderer(builder) {
         override fun getDecoderInfos(
             mediaCodecSelector: MediaCodecSelector,
             format: Format,

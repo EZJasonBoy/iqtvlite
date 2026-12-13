@@ -68,4 +68,24 @@ class LiveSourcePolicyTest {
         assertFalse(LiveSourcePolicy.hasSevereLoss(sample.copy(receivedPackets = 16), url))
         assertFalse(LiveSourcePolicy.hasSevereLoss(sample.copy(lossPercent = 8), url))
     }
+
+    @Test fun decoderLimitSwitchesToBackupWithoutRefreshingAnUnsupportedSingleLine() {
+        val first = Channel("News", "https://example.test/4k")
+        val second = Channel("News", "https://example.test/hd")
+        val line = LiveSourcePolicy.line(first)
+        val code = "VIDEO_EXCEEDS_CAPABILITIES"
+        assertEquals(LiveSourcePolicy.Recovery.Stop, LiveSourcePolicy.Attempts().onFailure(group(first), line, code))
+        assertEquals(LiveSourcePolicy.Recovery.Switch(0, 1),
+            LiveSourcePolicy.Attempts().onFailure(group(first, second), line, code))
+    }
+
+    @Test fun newSelectionInvalidatesRebuildWhileCandidateRaceIsRunning() {
+        val intent = PlaybackIntent()
+        val a = intent.prepared(MediaPlaybackRequest(Channel("A", "https://example.test/a")), "a")
+        intent.rebuildLadder.advance("a")
+        val b = intent.beginSelection()
+        assertFalse(intent.isCurrent(a))
+        assertTrue(intent.matches(b))
+        assertEquals(ZapRebuildPolicy.Stage.NORMAL, intent.rebuildLadder.stageFor("a"))
+    }
 }

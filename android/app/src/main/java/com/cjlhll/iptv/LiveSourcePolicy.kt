@@ -7,6 +7,7 @@ internal object LiveSourcePolicy {
     const val LOSS_CHECK_MS = 3_000L
     const val START_TIMEOUT_MS = 6_000L
     const val REBUFFER_TIMEOUT_MS = 6_000L
+    const val SINGLE_LINE_TIMEOUT_MS = 15_000L
     const val CONFIRM_PLAYBACK_MS = 2_000L
 
     data class Line(
@@ -21,7 +22,7 @@ internal object LiveSourcePolicy {
                 headers.toSortedMap().flatMap { (key, value) -> listOf(key, value) }
             val encoded = fields.joinToString("") { "${it.length}:$it" }
             return MessageDigest.getInstance("SHA-256").digest(encoded.toByteArray())
-                .joinToString("") { "%02x".format(it) }
+                .toHexString()
         }
     }
 
@@ -59,7 +60,7 @@ internal object LiveSourcePolicy {
                 val to = nextIndex(group, from, tried) ?: return Recovery.Stop
                 return Recovery.Switch(from, to)
             }
-            if (refreshed || errorCode == "FIRST_FRAME_TIMEOUT") return Recovery.Stop
+            if (refreshed || errorCode == "FIRST_FRAME_TIMEOUT" || errorCode == "VIDEO_EXCEEDS_CAPABILITIES") return Recovery.Stop
             refreshed = true
             return Recovery.Refresh
         }

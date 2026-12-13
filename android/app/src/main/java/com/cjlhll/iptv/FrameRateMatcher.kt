@@ -56,7 +56,7 @@ class FrameRateController {
                 if (mode == next) return
                 mode = next
                 if (PlaybackDiagCenter.afrEnabled) {
-                    PlaybackDiagCenter.updateAfr(true, next.refreshRate, 0f)
+                    PlaybackDiagCenter.updateAfr(true, next.refreshRate)
                 }
                 report("display mode=${next.modeId} ${next.physicalWidth}x${next.physicalHeight}@${next.refreshRate}")
             }
@@ -68,7 +68,7 @@ class FrameRateController {
     fun match(activity: Activity, view: View, fps: Float) {
         val display = view.display ?: return
         val current = display.mode
-        PlaybackDiagCenter.updateAfr(true, current.refreshRate, fps)
+        PlaybackDiagCenter.updateAfr(true, current.refreshRate)
 
         if (FrameRateMatcher.matches(current.refreshRate, fps)) return
         val mode = FrameRateMatcher.selectBestDisplayMode(
@@ -88,7 +88,7 @@ class FrameRateController {
 
     fun restoreDefault(activity: Activity?) {
         clearMode(activity)
-        PlaybackDiagCenter.updateAfr(false, 0f, 0f)
+        PlaybackDiagCenter.updateAfr(false, 0f)
     }
 
     private fun clearMode(activity: Activity?) {
