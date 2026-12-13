@@ -42,6 +42,8 @@ object PlaybackDiagCenter {
         private set
     @Volatile var resolution: String = "-"
         private set
+    @Volatile var sourceFps: Float = 0f
+        private set
     @Volatile var videoFps: Float = 0f
         private set
     @Volatile var decoderName: String = "-"
@@ -102,9 +104,9 @@ object PlaybackDiagCenter {
      * 直链流（无 manifest）则正常显示最终重定向地址。
      */
     fun updateResolvedStreamUrl(uri: String?, isManifest: Boolean) {
-        val display = uri?.trim().orEmpty()
-        if (display.isEmpty()) return
-        val pathPart = display.substringBefore('?').lowercase(Locale.US)
+        val raw = uri?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val display = sanitizeUrlForDisplay(raw)
+        val pathPart = raw.substringBefore('?').lowercase(Locale.US)
         val manifestLike = isManifest || pathPart.endsWith(".m3u8") || pathPart.endsWith(".m3u") || pathPart.endsWith(".mpd")
         if (manifestLike) {
             resolvedIsManifest = true
@@ -124,16 +126,12 @@ object PlaybackDiagCenter {
         val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value?.trim()
         if (!ua.isNullOrEmpty()) parts.add("User-Agent: $ua")
         val ref = headers.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value?.trim()
-        if (!ref.isNullOrEmpty()) parts.add("Referer: ${ref.substringBefore('?')}")
+        if (!ref.isNullOrEmpty()) parts.add("Referer: ${sanitizeUrlForDisplay(ref)}")
         for ((k, v) in headers) {
             if (k.equals("User-Agent", ignoreCase = true) || k.equals("Referer", ignoreCase = true)) continue
             val cleanV = v.trim()
             if (cleanV.isEmpty()) continue
-            val shown = if (k.equals("Cookie", ignoreCase = true) || k.equals("Authorization", ignoreCase = true)) {
-                "<${cleanV.length}B>"
-            } else {
-                cleanV
-            }
+            val shown = "<${cleanV.length}>"
             parts.add("$k: $shown")
         }
         requestHeadersSummary = if (parts.isEmpty()) "-" else parts.joinToString("\n")
@@ -149,6 +147,7 @@ object PlaybackDiagCenter {
         videoCodecs = ""
         videoColorTransfer = -1
         resolution = "-"
+        sourceFps = 0f
         videoFps = 0f
         audioMime = "-"
         audioCodecs = ""
@@ -205,7 +204,7 @@ object PlaybackDiagCenter {
         if (!codecs.isNullOrBlank()) videoCodecs = codecs.trim()
         if (colorTransfer >= 0) videoColorTransfer = colorTransfer
         resolution = if (width > 0 && height > 0) "${width}x$height" else "-"
-        if (fps.isFinite() && fps > 0f) videoFps = fps
+        sourceFps = fps.takeIf { it.isFinite() && it > 0f } ?: 0f
     }
 
     fun updateAudioFormat(mime: String?, codecs: String?, channels: Int, sampleRate: Int, bitrateBps: Int) {
@@ -261,9 +260,18 @@ object PlaybackDiagCenter {
     }
 
     /** YouTube Stats-for-Nerds 风格结构化性能面板数据行。 */
+    private fun rateText(lang: AppLang): String {
+        val output = videoFps
+        val source = sourceFps
+        fun rate(fps: Float) = if (fps > 0) String.format(Locale.US, "%.2f fps", fps) else "--"
+        if (source <= 0f || kotlin.math.abs(source - output) < 0.12f) return rate(output)
+        return if (lang == AppLang.EN) "Source ${rate(source)} · Output ${rate(output)}"
+            else "片源 ${rate(source)} · 输出 ${rate(output)}"
+    }
+
     fun statsForNerdsRows(bufferedMs: Long, liveBitrateBps: Long, lang: AppLang): List<Pair<String, String>> {
         fun t(zh: String, en: String) = if (lang == AppLang.EN) en else zh
-        val fpsText = if (videoFps > 0f) String.format(Locale.US, "%.2f fps", videoFps) else "--"
+        val fpsText = rateText(lang)
         val afrSuffix = if (afrEnabled && afrActiveHz > 0f) String.format(Locale.US, " → %.2fHz", afrActiveHz) else ""
         val hdrTag = when (videoColorTransfer) {
             6 -> " · HDR10"
@@ -325,10 +333,9 @@ object PlaybackDiagCenter {
         audioDecoderMode = decoderMode
     }
 
-    fun updateAfr(enabled: Boolean, activeHz: Float, matchedFps: Float) {
+    fun updateAfr(enabled: Boolean, activeHz: Float) {
         afrEnabled = enabled
         afrActiveHz = activeHz
-        if (matchedFps.isFinite() && matchedFps > 0f) videoFps = matchedFps
     }
 
     fun recordError(tag: String, error: String) {
@@ -351,7 +358,7 @@ object PlaybackDiagCenter {
     fun uiRows(context: Context, lang: AppLang): List<Pair<String, String>> {
         fun t(zh: String, en: String) = if (lang == AppLang.EN) en else zh
         val rtp = RtpDiagnostics.snapshot()
-        val fpsText = if (videoFps > 0f) "${String.format(Locale.US, "%.2f", videoFps)} fps" else "-"
+        val fpsText = rateText(lang)
         val afrText = if (afrEnabled) {
             val hz = if (afrActiveHz > 0f) "${String.format(Locale.US, "%.2f", afrActiveHz)} Hz" else t("等待匹配", "Waiting")
             t("已开启 ($hz)", "ON ($hz)")
@@ -405,6 +412,7 @@ object PlaybackDiagCenter {
                 put("mime", videoMime)
                 put("resolution", resolution)
                 put("fps", videoFps.toDouble())
+                put("sourceFps", sourceFps.toDouble())
                 put("decoder", decoderName)
                 put("hardware", isHardwareDecoder)
                 put("lastError", lastError)
@@ -452,13 +460,12 @@ object PlaybackDiagCenter {
         }.toString(2)
     }
 
-    private fun sanitizeUrlForDisplay(raw: String): String {
+    internal fun sanitizeUrlForDisplay(raw: String): String {
         val clean = raw.substringBefore('|').trim()
-        val qIdx = clean.indexOf('?')
-        return if (qIdx > 0 && clean.length > 96) {
-            clean.substring(0, qIdx) + "?…"
-        } else {
-            clean.ifBlank { "-" }
-        }
+        val scheme = clean.substringBefore("://", "")
+        if (scheme.isBlank()) return "-"
+        val host = clean.substringAfter("://").substringBefore('/').substringBefore('?')
+            .substringBefore('#').substringAfterLast('@')
+        return "$scheme://$host/…"
     }
 }

@@ -1287,7 +1287,14 @@ fun VideoPlayerScreen(
             ?: channelGroups.indexOfFirst { it.containsLine() }.takeIf { it >= 0 }
     }
 
-    fun prepareRequest(p: ExoPlayer, request: MediaPlaybackRequest, zapTracking: Boolean = true): PreparedPlayback? {
+    fun catchupResume(p: ExoPlayer): CatchupResume? {
+        if (playbackIntent.active?.request?.isCatchup != true) return null
+        return CatchupResume(if (p.isCurrentMediaItemSeekable) p.currentPosition else C.TIME_UNSET, p.playWhenReady)
+    }
+
+    fun prepareRequest(
+        p: ExoPlayer, request: MediaPlaybackRequest, zapTracking: Boolean = true, resume: CatchupResume? = null,
+    ): PreparedPlayback? {
         if (request.streamUrl.isBlank()) return null
         renderedPlayback = null
         if (request.channel.radio) frameRateController.restoreDefault(context as? Activity)
@@ -1302,6 +1309,7 @@ fun VideoPlayerScreen(
         return StreamPlayback.prepare(
             p, context, request, playbackIntent,
             zapTracking = zapTracking,
+            resume = resume,
             hasAlternate = { liveGroup()?.variants?.any { LiveSourcePolicy.line(it.channel) != line } == true },
             onPlayable = { prepared ->
                 if (playbackIntent.isCurrent(prepared)) {
@@ -1315,6 +1323,7 @@ fun VideoPlayerScreen(
         )
     }
 
+    var pcmFallback by remember { mutableStateOf(false) }
     fun initializePlayer(softVideoOverride: Boolean = false, prepareNow: Boolean = true) {
         if (player != null) return
         val loadControl = DefaultLoadControl.Builder()
@@ -1337,7 +1346,7 @@ fun VideoPlayerScreen(
             context = context,
             softVideo = effectiveSoftVideo,
             audioProcessor = audioProcessor,
-            audioPassthroughMode = audioPassthroughMode,
+            audioPassthroughMode = if (pcmFallback) AudioPassthroughMode.OFF else audioPassthroughMode,
             audioDecoderMode = audioDecoderMode,
         )
             .setEnableDecoderFallback(true)
@@ -1403,10 +1412,11 @@ fun VideoPlayerScreen(
         try {
             val chOverride = Prefs.getChannelDecoderOverride(context, resolveChannelDecoderKey(request.channel))
             val effectiveSoft = if (chOverride.equals("HARDWARE", ignoreCase = true)) false else softVideo
+            val resume = player?.let(::catchupResume)
             releasePlayer()
             initializePlayer(softVideoOverride = effectiveSoft, prepareNow = false)
             val fresh = player ?: return
-            prepareRequest(fresh, request, zapTracking = false)
+            prepareRequest(fresh, request, zapTracking = false, resume = resume)
         } finally {
             rebuildBusy[0] = false
         }
@@ -1422,9 +1432,11 @@ fun VideoPlayerScreen(
     fun ensureHardwarePlayerForNewZap(targetChannel: Channel? = null): ExoPlayer? {
         val chOverride = Prefs.getChannelDecoderOverride(context, resolveChannelDecoderKey(targetChannel))
         val wantSoft = Prefs.resolveEffectiveSoftVideo(Prefs.getVideoDecoderMode(context), chOverride)
+        val retryPassthrough = pcmFallback
+        pcmFallback = false
         val rebuild4k = rebuildOn4kZap &&
             (isLikely4kChannel(targetChannel) || player?.videoFormat?.let { it.width >= 2560 || it.height >= 1440 } == true)
-        if (player != null && (playerUsesSoftVideo != wantSoft || rebuild4k)) {
+        if (player != null && (playerUsesSoftVideo != wantSoft || rebuild4k || retryPassthrough)) {
             PlaybackDiagCenter.recordEvent("ZAP", "rebuild anti4k=$rebuild4k soft=$wantSoft")
             releasePlayer()
             initializePlayer(softVideoOverride = wantSoft, prepareNow = false)
@@ -1440,8 +1452,8 @@ fun VideoPlayerScreen(
     }
 
     DisposableEffect(Unit) {
-        StreamPlayback.setRebuildHandler { _, soft -> rebuildPlayer(soft) }
-        onDispose { StreamPlayback.setRebuildHandler(null) }
+        playbackIntent.rebuild = ::rebuildPlayer
+        onDispose { playbackIntent.rebuild = null }
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -1515,19 +1527,25 @@ fun VideoPlayerScreen(
     }
 
     // The info card's FPS poll is read-only. Replacing the media cancels the pending match.
-    LaunchedEffect(renderedPlayback, autoFrameRateEnabled, audioOnlyMode, videoFormat?.frameRate) {
+    LaunchedEffect(renderedPlayback, autoFrameRateEnabled, audioOnlyMode) {
         val activity = context as? Activity ?: return@LaunchedEffect
         if (!autoFrameRateEnabled || audioOnlyMode) {
             frameRateController.restoreDefault(activity)
             return@LaunchedEffect
         }
         val rendered = renderedPlayback ?: return@LaunchedEffect
-        delay(FrameRateController.DEBOUNCE_MS)
         val activePlayer = player ?: return@LaunchedEffect
-        if (!playbackIntent.isCurrent(rendered)) return@LaunchedEffect
-        val fps = activePlayer.videoFormat?.frameRate?.takeIf { it > 0f }
-            ?: StreamPlayback.awaitFrameRate(activePlayer) ?: return@LaunchedEffect
-        if (playbackIntent.isCurrent(rendered)) frameRateController.match(activity, playerView, fps)
+        val cadence = StreamPlayback.outputCadence(activePlayer) ?: return@LaunchedEffect
+        val firstDecision = SystemClock.elapsedRealtime() + FrameRateController.DEBOUNCE_MS
+        var matched = false
+        cadence.collectLatest { fps ->
+            if (fps == null) return@collectLatest
+            delay(if (matched) 3_000L else (firstDecision - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            if (playbackIntent.isCurrent(rendered) && player === activePlayer && activePlayer.playWhenReady) {
+                frameRateController.match(activity, playerView, fps)
+                matched = true
+            }
+        }
     }
 
     DisposableEffect(player) {
@@ -1739,6 +1757,8 @@ fun VideoPlayerScreen(
             401 -> AppStrings.tr(appLanguage, "需要有效授权凭据（401）", "Unauthorized (HTTP 401)")
             500, 502, 503, 504 -> AppStrings.tr(appLanguage, "上游服务器异常（HTTP ${failure.httpStatusCode}）", "Upstream server error (HTTP ${failure.httpStatusCode})")
             else -> when (failure.errorCodeName) {
+                "VIDEO_EXCEEDS_CAPABILITIES" -> AppStrings.tr(appLanguage,
+                    "此视频超出设备解码能力，请尝试较低清晰度的线路", "Video exceeds device capabilities. Try a lower resolution.")
                 "FIRST_FRAME_TIMEOUT", "LIVE_BUFFER_TIMEOUT" -> failure.message
                 else -> null
             } ?: AppStrings.tr(appLanguage, "当前频道暂时无法播放", "Channel temporarily unavailable")
@@ -1747,19 +1767,32 @@ fun VideoPlayerScreen(
     }
 
     LaunchedEffect(Unit) {
+        var recovery: kotlinx.coroutines.Job? = null
         for (failure in playbackErrorEvents) {
             val failed = failure.playback
             val p = player ?: continue
             if (!playbackIntent.isCurrent(failed) || p.currentMediaItem?.mediaId != failed.mediaId) continue
+            recovery?.cancel()
+            if (!pcmFallback && audioPassthroughMode == AudioPassthroughMode.FORCE &&
+                failure.errorCodeName.startsWith("ERROR_CODE_AUDIO_TRACK_")) {
+                pcmFallback = true
+                PlaybackDiagCenter.recordEvent("AUDIO", "passthrough failed, retry PCM")
+                rebuildPlayer(playerUsesSoftVideo)
+                continue
+            }
             if (failed.request.isCatchup) {
-                if (catchupRetryCount >= 3 || failure.errorCodeName == "FIRST_FRAME_TIMEOUT") {
+                if (catchupRetryCount >= 3 || failure.errorCodeName == "FIRST_FRAME_TIMEOUT" ||
+                    failure.errorCodeName == "VIDEO_EXCEEDS_CAPABILITIES") {
                     stopWithTerminalError(p, failed, failure)
                     continue
                 }
                 catchupRetryCount += 1
-                delay(800L)
-                if (player === p && playbackIntent.isCurrent(failed) && p.currentMediaItem?.mediaId == failed.mediaId) {
-                    prepareRequest(p, failed.request)
+                val resume = catchupResume(p)
+                recovery = launch {
+                    delay(800L)
+                    if (player === p && playbackIntent.isCurrent(failed) && p.currentMediaItem?.mediaId == failed.mediaId) {
+                        prepareRequest(p, failed.request, resume = resume)
+                    }
                 }
                 continue
             }
@@ -1793,26 +1826,31 @@ fun VideoPlayerScreen(
             }
             channelSwitch.show()
             val source = Prefs.getLiveSource(context)
-            val recovered = playbackIntent.recover(
-                failure,
-                { liveSelection() },
-                {
-                    BackgroundSourceUpdater.refresh(context, source)?.takeIf { it.current(context) }
-                },
-                { it.groups },
-                { player === p && p.currentMediaItem?.mediaId == failed.mediaId && Prefs.getLiveSource(context) == source },
-                { commitPlaylist(it, PlaylistUpdateMode.Recovery) },
-            )
-            if (!recovered && playbackIntent.isCurrent(failed)) {
-                stopWithTerminalError(p, failed, failure)
+            recovery = launch {
+                val recovered = playbackIntent.recover(
+                    failure,
+                    { liveSelection() },
+                    {
+                        BackgroundSourceUpdater.refresh(context, source)?.takeIf { it.current(context) }
+                    },
+                    { it.groups },
+                    { player === p && p.currentMediaItem?.mediaId == failed.mediaId && Prefs.getLiveSource(context) == source },
+                    { commitPlaylist(it, PlaylistUpdateMode.Recovery) },
+                )
+                if (!recovered && playbackIntent.isCurrent(failed)) {
+                    stopWithTerminalError(p, failed, failure)
+                }
             }
         }
     }
 
     // 相邻频道实验预热
-    LaunchedEffect(zapPreconnectEnabled, multicastPrewarmEnabled, drawerOpen, firstFrameRendered, currentGroupIndex) {
-        if (!zapPreconnectEnabled && !multicastPrewarmEnabled) return@LaunchedEffect
-        val urls = channelGroups.map { it.variants.firstOrNull()?.channel?.url ?: "" }
+    val urlsForPrewarm = remember(channelGroups, zapPreconnectEnabled, multicastPrewarmEnabled) {
+        if (zapPreconnectEnabled || multicastPrewarmEnabled) channelGroups.map { it.variants.firstOrNull()?.channel?.url.orEmpty() }
+        else emptyList()
+    }
+    LaunchedEffect(urlsForPrewarm, zapPreconnectEnabled, multicastPrewarmEnabled, drawerOpen, firstFrameRendered, currentGroupIndex) {
+        val urls = urlsForPrewarm
         if (urls.isEmpty()) return@LaunchedEffect
         val idle = firstFrameRendered && !drawerOpen
         if (zapPreconnectEnabled) {
@@ -1961,7 +1999,6 @@ fun VideoPlayerScreen(
         variantRaceJob = null
         ZapPreconnect.cancel()
         MulticastPrewarm.cancel()
-        StreamPlayback.onUserZap()
         syncAudioProcessorConfig()
         if (Log.isLoggable(ZAP_TAG, Log.DEBUG)) {
             ZapTrace.onZapRequested(ZapTrace.groupKey(groupIndex), selectedAt)
@@ -2005,6 +2042,7 @@ fun VideoPlayerScreen(
             return
         }
         channelSwitch.show()
+        StreamPlayback.cancelWatchdog(player)
         val ticket = playbackIntent.beginSelection()
         variantRaceJob = scope.launch {
             val winner = StreamSourceRacer.raceBestVariantIndex(lines, group.defaultVariantIndex)
@@ -2024,7 +2062,8 @@ fun VideoPlayerScreen(
         val active = playbackIntent.active
         if (catchupRequest == null &&
             targetIdx == currentGroupIndex &&
-            active != null && player?.currentMediaItem?.mediaId == active.mediaId &&
+            active != null && playbackIntent.isCurrent(active) &&
+            player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId &&
             channelGroups[targetIdx].variants.any {
                 LiveSourcePolicy.line(it.channel) == LiveSourcePolicy.line(active.request.channel)
             }
@@ -2628,7 +2667,6 @@ fun VideoPlayerScreen(
                 catchupRequest = null
                 variantRaceJob?.cancel()
                 variantRaceJob = null
-                StreamPlayback.onUserZap()
                 playbackIntent.beginSelection()
                 val activePlayer = ensureHardwarePlayerForNewZap(firstChannel)
                 if (activePlayer != null) {
@@ -2772,7 +2810,7 @@ fun VideoPlayerScreen(
     }
 
     // ── UI 渲染层 ────────────────────────────────────────────────────────────
-    Box(modifier = Modifier.fillMaxSize()) {
+    PlayerLayers {
         val digitOsd by uiController.digitOsd.collectAsState()
         if (showClockInPlayer && !playback.isInPipMode && !digitOsd.visible && !(inAppPipActive && drawerOpen)) {
             PlayerClockOverlay(
@@ -2833,827 +2871,831 @@ fun VideoPlayerScreen(
             }
         }
 
-        val settingsState = SettingsUiState(
-            visible = settingsDrawerOpen,
-            page = settingsOverlay?.page,
-            picker = settingsOverlay?.picker,
-            rootFocusIndex = settingsOverlay?.rootFocusIndex ?: 0,
-            language = appLanguage,
-            uiScale = uiScale,
-            infoOkMode = infoOkMode,
-            playbackBufferMin = playbackBufferMin,
-            qualityMenuEnabled = playingGroup?.variants?.size?.let { it > 1 } == true,
-            recentCount = recentEntries.size,
-            logoCacheSummary = logoCacheSummary,
-            logoPrefetchEnabled = logoPrefetchEnabled,
-            logoLoadEnabled = logoLoadEnabled,
-            audioSummary = audioSummaryText,
-            audioEntryLabel = AudioTrackUi.entryLabel(audioTracks, appLanguage),
-            audioSelectable = AudioTrackUi.canSelect(audioTracks),
-            zapPreconnectEnabled = zapPreconnectEnabled,
-            multicastPrewarmEnabled = multicastPrewarmEnabled,
-            jingcaiExperiment = jingcaiExperiment,
-            remoteBindings = remoteCbs.remoteBindings,
-            remoteDigits = remoteHabits.digits,
-            captureRequest = captureRequest,
-            autoUpdatePlaylist = autoUpdatePlaylist,
-            autoUpdateEpg = autoUpdateEpg,
-            lastUpdateSummary = lastUpdateSummary,
-            sources = sources,
-            activeSourceId = activeSourceId,
-            globalUserAgent = globalUserAgent,
-            globalCustomHeaders = globalCustomHeaders,
-            autoCheckUpdate = autoCheckUpdate,
-            updateState = inlineUpdateState,
-            notice = settingsNotice,
-            autoStartOnBoot = autoStartOnBoot,
-            resumeLastChannel = resumeLastChannel,
-            homePipEnabled = homePipEnabled,
-            doubleBackExitEnabled = doubleBackExitEnabled,
-            epgRetentionDays = epgRetentionDays,
-            epgUpdateOnPlaylistChange = epgUpdateOnPlaylistChange,
-            uiTransparencyPct = uiTransparencyPct,
-            infoPanelTimeoutSec = infoPanelTimeoutSec,
-            showInfoOnZap = showInfoOnZap,
-            showClockInPlayer = showClockInPlayer,
-            showExactResolution = showExactResolution,
-            showFavoritesGroup = showFavoritesGroup,
-            showAllChannelsGroup = showAllChannelsGroup,
-            videoDecoderMode = videoDecoderMode,
-            videoAspectMode = videoAspectMode,
-            perfHudEnabled = perfHudEnabled,
-            rebuildOn4kZap = rebuildOn4kZap,
-            defaultSubtitlesEnabled = defaultSubtitlesEnabled,
-            subtitlePreferredLang = subtitlePreferredLang,
-            allGroupNames = remember(channelGroups) { ChannelGrouper.allRawGroupNames(channelGroups) },
-            activeGroupConfig = activeGroupConfig,
-            ipStackPreference = ipStackPreference,
-            dnsMode = dnsMode,
-            epgOffsetMinutes = epgOffsetMinutes,
-            currentChannelTitle = playingGroup?.displayTitle ?: currentChannel?.title.orEmpty(),
-            channelDecoderOverride = remember(currentChannel, channelGroups, channelDecoderVersion) {
-                Prefs.getChannelDecoderOverride(context, resolveChannelDecoderKey(currentChannel))
-            },
-            autoFrameRateEnabled = autoFrameRateEnabled,
-            audioOutputRoute = audioOutputRoute,
-            audioPassthroughMode = audioPassthroughMode,
-            audioDecoderMode = audioDecoderMode,
-            audioBoostPct = audioBoostPct,
-            audioDelayMs = audioDelayMs,
-            sleepTimerRemainingLabel = if (sleepTimerRemainingMs > 0L) {
-                SleepTimerPolicy.formatRemaining(sleepTimerRemainingMs, appLanguage)
-            } else {
-                ""
-            },
-            sleepTimerMinutes = sleepTimerMinutes,
-        )
-
-        val settingsActions = remember(
-            appLanguage,
-            remoteCbs.remoteBindings,
-            remoteHabits,
-            uiScale,
-            sources,
-            activeSourceId,
-            globalUserAgent,
-            globalCustomHeaders,
-            autoCheckUpdate,
-            inlineUpdateState,
-            playbackBufferMin,
-            zapPreconnectEnabled,
-            multicastPrewarmEnabled,
-            jingcaiExperiment,
-            infoOkMode,
-            autoUpdatePlaylist,
-            autoUpdateEpg,
-            audioTracks,
-            playingGroupIndex,
-            filteredChannels,
-            uiTransparencyPct,
-            infoPanelTimeoutSec,
-            showInfoOnZap,
-            showClockInPlayer,
-            showExactResolution,
-            showFavoritesGroup,
-            showAllChannelsGroup,
-            autoStartOnBoot,
-            resumeLastChannel,
-            homePipEnabled,
-            doubleBackExitEnabled,
-            epgRetentionDays,
-            epgUpdateOnPlaylistChange,
-            videoDecoderMode,
-            rebuildOn4kZap,
-            defaultSubtitlesEnabled,
-            subtitlePreferredLang,
-            ipStackPreference,
-            dnsMode,
-            epgOffsetMinutes,
-            autoFrameRateEnabled,
-            audioOutputRoute,
-            audioPassthroughMode,
-            audioDecoderMode,
-            audioBoostPct,
-            audioDelayMs,
-            channelDecoderVersion,
-            groupConfigsVersion,
-        ) {
-            SettingsActions(
-                onOpenPage = { uiController.openSettingsPage(it) },
-                onOpenPicker = { uiController.openSettingsPicker(it) },
-                onClosePicker = { uiController.closeSettingsPicker() },
-                onBackToRoot = { uiController.settingsBackToRoot() },
-                onRootFocusChanged = { uiController.setSettingsRootFocus(it) },
-                onClose = { uiController.closeSettings() },
-                onSelectLanguage = { nextLang ->
-                    appLanguage = nextLang
-                    Prefs.setAppLanguage(context, nextLang)
-                    AppStrings.set(nextLang)
-                    notifySettings(AppStrings.tr(nextLang, "语言已切换为简体中文", "Language set to English"))
+        val settingsState: @Composable () -> SettingsUiState = {
+            SettingsUiState(
+                visible = settingsDrawerOpen,
+                page = settingsOverlay?.page,
+                picker = settingsOverlay?.picker,
+                rootFocusIndex = settingsOverlay?.rootFocusIndex ?: 0,
+                language = appLanguage,
+                uiScale = uiScale,
+                infoOkMode = infoOkMode,
+                playbackBufferMin = playbackBufferMin,
+                qualityMenuEnabled = playingGroup?.variants?.size?.let { it > 1 } == true,
+                recentCount = recentEntries.size,
+                logoCacheSummary = logoCacheSummary,
+                logoPrefetchEnabled = logoPrefetchEnabled,
+                logoLoadEnabled = logoLoadEnabled,
+                audioSummary = audioSummaryText,
+                audioEntryLabel = AudioTrackUi.entryLabel(audioTracks, appLanguage),
+                audioSelectable = AudioTrackUi.canSelect(audioTracks),
+                zapPreconnectEnabled = zapPreconnectEnabled,
+                multicastPrewarmEnabled = multicastPrewarmEnabled,
+                jingcaiExperiment = jingcaiExperiment,
+                remoteBindings = remoteCbs.remoteBindings,
+                remoteDigits = remoteHabits.digits,
+                captureRequest = captureRequest,
+                autoUpdatePlaylist = autoUpdatePlaylist,
+                autoUpdateEpg = autoUpdateEpg,
+                lastUpdateSummary = lastUpdateSummary,
+                sources = sources,
+                activeSourceId = activeSourceId,
+                globalUserAgent = globalUserAgent,
+                globalCustomHeaders = globalCustomHeaders,
+                autoCheckUpdate = autoCheckUpdate,
+                updateState = inlineUpdateState,
+                notice = settingsNotice,
+                autoStartOnBoot = autoStartOnBoot,
+                resumeLastChannel = resumeLastChannel,
+                homePipEnabled = homePipEnabled,
+                doubleBackExitEnabled = doubleBackExitEnabled,
+                epgRetentionDays = epgRetentionDays,
+                epgUpdateOnPlaylistChange = epgUpdateOnPlaylistChange,
+                uiTransparencyPct = uiTransparencyPct,
+                infoPanelTimeoutSec = infoPanelTimeoutSec,
+                showInfoOnZap = showInfoOnZap,
+                showClockInPlayer = showClockInPlayer,
+                showExactResolution = showExactResolution,
+                showFavoritesGroup = showFavoritesGroup,
+                showAllChannelsGroup = showAllChannelsGroup,
+                videoDecoderMode = videoDecoderMode,
+                videoAspectMode = videoAspectMode,
+                perfHudEnabled = perfHudEnabled,
+                rebuildOn4kZap = rebuildOn4kZap,
+                defaultSubtitlesEnabled = defaultSubtitlesEnabled,
+                subtitlePreferredLang = subtitlePreferredLang,
+                allGroupNames = remember(channelGroups) { ChannelGrouper.allRawGroupNames(channelGroups) },
+                activeGroupConfig = activeGroupConfig,
+                ipStackPreference = ipStackPreference,
+                dnsMode = dnsMode,
+                epgOffsetMinutes = epgOffsetMinutes,
+                currentChannelTitle = playingGroup?.displayTitle ?: currentChannel?.title.orEmpty(),
+                channelDecoderOverride = remember(currentChannel, channelGroups, channelDecoderVersion) {
+                    Prefs.getChannelDecoderOverride(context, resolveChannelDecoderKey(currentChannel))
                 },
-                onSelectUiScale = { preset ->
-                    uiScale = preset
-                    Prefs.setUiScale(context, preset)
-                    notifySettings(
-                        AppStrings.tr(appLanguage, "界面大小已切换为「${preset.localizedLabel(appLanguage)}」", "UI size: ${preset.localizedLabel(appLanguage)}"),
-                    )
+                autoFrameRateEnabled = autoFrameRateEnabled,
+                audioOutputRoute = audioOutputRoute,
+                audioPassthroughMode = audioPassthroughMode,
+                audioDecoderMode = audioDecoderMode,
+                audioBoostPct = audioBoostPct,
+                audioDelayMs = audioDelayMs,
+                sleepTimerRemainingLabel = if (sleepTimerRemainingMs > 0L) {
+                    SleepTimerPolicy.formatRemaining(sleepTimerRemainingMs, appLanguage)
+                } else {
+                    ""
                 },
-                onSelectInfoOkMode = { mode ->
-                    Prefs.setInfoOkMode(context, mode)
-                    infoOkMode = mode
-                },
-                onSelectPlaybackBuffer = { tier ->
-                    Prefs.setPlaybackBufferMin(context, tier)
-                    playbackBufferMin = tier
-                    notifySettings(
-                        AppStrings.tr(appLanguage, "起播缓冲：${LoadControlTuning.tierLabel(tier, appLanguage)}（下次切台生效）", "Buffer: ${LoadControlTuning.tierLabel(tier, appLanguage)} (next tune)"),
-                    )
-                },
-                onSelectJingcaiExperiment = { mode ->
-                    Prefs.setJingcaiExperiment(context, mode.id)
-                    jingcaiExperiment = mode
-                    notifySettings(
-                        AppStrings.tr(appLanguage, "码流兼容模式：${mode.localizedLabel(appLanguage)}（重新选台生效）", "Stream mode: ${mode.localizedLabel(appLanguage)} (next tune)"),
-                    )
-                },
-                onSelectPlaylistInterval = { iv ->
-                    autoUpdatePlaylist = iv
-                    Prefs.setAutoUpdatePlaylist(context, iv)
-                },
-                onSelectEpgInterval = { iv ->
-                    autoUpdateEpg = iv
-                    Prefs.setAutoUpdateEpg(context, iv)
-                },
-                onSelectRemoteUpDown = { habit ->
-                    val chKeys = RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
-                    val updated = RemoteBindings.applyUpDownHabit(remoteCbs.remoteBindings, habit, chKeys)
-                    Prefs.setRemoteUpDown(context, habit)
-                    remoteCbs.onBindingsChanged(updated)
-                },
-                onSelectRemoteOk = { habit ->
-                    var updated = RemoteBindings.applyOkHabit(remoteCbs.remoteBindings, habit)
-                    val hasSettingsKey = updated.firstOrNull { it.action == RemoteAction.OPEN_SETTINGS }
-                        ?.let { it.shortPressKeycodes.isNotEmpty() || it.longPressKeycodes.isNotEmpty() } == true
-                    if (habit == RemoteHabits.Ok.OPEN_DRAWER && !hasSettingsKey) {
-                        updated = RemoteBindings.bind(
-                            updated,
-                            RemoteAction.OPEN_SETTINGS,
-                            RemoteBindings.KEY_DPAD_CENTER,
-                            longPress = true,
-                        )
+                sleepTimerMinutes = sleepTimerMinutes,
+            )
+        }
+        val settingsActions: @Composable () -> SettingsActions = {
+            remember(
+                appLanguage,
+                remoteCbs.remoteBindings,
+                remoteHabits,
+                uiScale,
+                sources,
+                activeSourceId,
+                globalUserAgent,
+                globalCustomHeaders,
+                autoCheckUpdate,
+                inlineUpdateState,
+                playbackBufferMin,
+                zapPreconnectEnabled,
+                multicastPrewarmEnabled,
+                jingcaiExperiment,
+                infoOkMode,
+                autoUpdatePlaylist,
+                autoUpdateEpg,
+                audioTracks,
+                playingGroupIndex,
+                filteredChannels,
+                uiTransparencyPct,
+                infoPanelTimeoutSec,
+                showInfoOnZap,
+                showClockInPlayer,
+                showExactResolution,
+                showFavoritesGroup,
+                showAllChannelsGroup,
+                autoStartOnBoot,
+                resumeLastChannel,
+                homePipEnabled,
+                doubleBackExitEnabled,
+                epgRetentionDays,
+                epgUpdateOnPlaylistChange,
+                videoDecoderMode,
+                rebuildOn4kZap,
+                defaultSubtitlesEnabled,
+                subtitlePreferredLang,
+                ipStackPreference,
+                dnsMode,
+                epgOffsetMinutes,
+                autoFrameRateEnabled,
+                audioOutputRoute,
+                audioPassthroughMode,
+                audioDecoderMode,
+                audioBoostPct,
+                audioDelayMs,
+                channelDecoderVersion,
+                groupConfigsVersion,
+            ) {
+                SettingsActions(
+                    onOpenPage = { uiController.openSettingsPage(it) },
+                    onOpenPicker = { uiController.openSettingsPicker(it) },
+                    onClosePicker = { uiController.closeSettingsPicker() },
+                    onBackToRoot = { uiController.settingsBackToRoot() },
+                    onRootFocusChanged = { uiController.setSettingsRootFocus(it) },
+                    onClose = { uiController.closeSettings() },
+                    onSelectLanguage = { nextLang ->
+                        appLanguage = nextLang
+                        Prefs.setAppLanguage(context, nextLang)
+                        AppStrings.set(nextLang)
+                        notifySettings(AppStrings.tr(nextLang, "语言已切换为简体中文", "Language set to English"))
+                    },
+                    onSelectUiScale = { preset ->
+                        uiScale = preset
+                        Prefs.setUiScale(context, preset)
                         notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "已自动绑定 [长按 OK] 打开设置（也可按菜单键）",
-                                "Bound [Long OK] to Settings (or press Menu)",
-                            ),
+                            AppStrings.tr(appLanguage, "界面大小已切换为「${preset.localizedLabel(appLanguage)}」", "UI size: ${preset.localizedLabel(appLanguage)}"),
                         )
-                    }
-                    Prefs.setRemoteOk(context, habit)
-                    remoteCbs.onBindingsChanged(updated)
-                },
-                onSelectRemoteDigits = { habit ->
-                    Prefs.setRemoteDigits(context, habit)
-                    remoteHabits = remoteHabits.copy(digits = habit)
-                    remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                },
-                onSourceConfigClick = { uiController.openSettingsPicker("web_qr") },
-                onSwitchSource = { src -> switchToSource(src, closeSettingsAfter = true) },
-                onToggleSourceEnabled = { id ->
-                    val target = sources.firstOrNull { it.id == id }
-                    if (target != null) {
-                        val visibleCount = sources.count { it.enabled }
-                        if (target.enabled && visibleCount <= 1) {
-                            notifySettings(
-                                AppStrings.tr(appLanguage, "至少保留 1 个在选台列表显示的播放源", "Keep at least 1 visible source"),
-                            )
-                        } else {
-                            val updated = PlaylistSources.toggleEnabled(sources, id)
-                            Prefs.saveSources(context, updated, activeSourceId)
-                            sources = Prefs.getSources(context)
-                            val nowEnabled = sources.firstOrNull { it.id == id }?.enabled == true
-                            notifySettings(
-                                if (nowEnabled) {
-                                    AppStrings.tr(appLanguage, "已在选台列表显示「${target.name}」", "Showing \"${target.name}\" in drawer")
-                                } else {
-                                    AppStrings.tr(appLanguage, "已在选台列表隐藏「${target.name}」", "Hidden \"${target.name}\" in drawer")
-                                },
-                            )
-                        }
-                    }
-                },
-                onSelectGlobalUserAgent = { ua ->
-                    Prefs.setGlobalUserAgent(context, ua)
-                    globalUserAgent = ua
-                    val label = ua.ifBlank { AppStrings.tr(appLanguage, "自动", "Auto") }
-                    notifySettings(
-                        AppStrings.tr(appLanguage, "全局 User-Agent：$label（下次切台生效）", "Global User-Agent: $label (next tune)"),
-                    )
-                },
-                onClearGlobalCustomHeaders = {
-                    Prefs.setGlobalCustomHeaders(context, "")
-                    globalCustomHeaders = ""
-                    notifySettings(AppStrings.tr(appLanguage, "已清空全部全局自定义 Header", "Cleared global custom headers"))
-                },
-                onSaveManualSource = { editingId, rawName, rawUrl, rawEpg ->
-                    val url = rawUrl.trim()
-                    val epg = rawEpg.trim()
-                    if (url.isNotBlank()) {
-                        val existing = if (editingId != null) sources.firstOrNull { it.id == editingId } else null
-                        val finalName = rawName.trim().ifBlank {
-                            existing?.name ?: PlaylistSources.defaultNameForUrl(url, sources.size + 1)
-                        }
-                        val savedItem = existing?.copy(
-                            name = finalName,
-                            url = url,
-                            epgUrl = epg,
-                        ) ?: PlaylistSource(
-                            id = PlaylistSources.newId(url, sources.map { it.id }.toSet()),
-                            name = finalName,
-                            url = url,
-                            epgUrl = epg,
-                            enabled = true,
+                    },
+                    onSelectInfoOkMode = { mode ->
+                        Prefs.setInfoOkMode(context, mode)
+                        infoOkMode = mode
+                    },
+                    onSelectPlaybackBuffer = { tier ->
+                        Prefs.setPlaybackBufferMin(context, tier)
+                        playbackBufferMin = tier
+                        notifySettings(
+                            AppStrings.tr(appLanguage, "起播缓冲：${LoadControlTuning.tierLabel(tier, appLanguage)}（下次切台生效）", "Buffer: ${LoadControlTuning.tierLabel(tier, appLanguage)} (next tune)"),
                         )
-                        switchToSource(savedItem, closeSettingsAfter = false)
-                    }
-                },
-                onDeleteSource = { id ->
-                    if (sources.size <= 1) {
-                        notifySettings(AppStrings.tr(appLanguage, "至少保留 1 个播放源", "Keep at least 1 playlist source"))
-                    } else {
-                        val targetName = sources.firstOrNull { it.id == id }?.name ?: id
-                        var updated = PlaylistSources.remove(sources, id)
-                        if (updated.none { it.enabled } && updated.isNotEmpty()) {
-                            updated = updated.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
+                    },
+                    onSelectJingcaiExperiment = { mode ->
+                        Prefs.setJingcaiExperiment(context, mode.id)
+                        jingcaiExperiment = mode
+                        notifySettings(
+                            AppStrings.tr(appLanguage, "码流兼容模式：${mode.localizedLabel(appLanguage)}（重新选台生效）", "Stream mode: ${mode.localizedLabel(appLanguage)} (next tune)"),
+                        )
+                    },
+                    onSelectPlaylistInterval = { iv ->
+                        autoUpdatePlaylist = iv
+                        Prefs.setAutoUpdatePlaylist(context, iv)
+                    },
+                    onSelectEpgInterval = { iv ->
+                        autoUpdateEpg = iv
+                        Prefs.setAutoUpdateEpg(context, iv)
+                    },
+                    onSelectRemoteUpDown = { habit ->
+                        val chKeys = RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
+                        val updated = RemoteBindings.applyUpDownHabit(remoteCbs.remoteBindings, habit, chKeys)
+                        Prefs.setRemoteUpDown(context, habit)
+                        remoteCbs.onBindingsChanged(updated)
+                    },
+                    onSelectRemoteOk = { habit ->
+                        var updated = RemoteBindings.applyOkHabit(remoteCbs.remoteBindings, habit)
+                        val hasSettingsKey = updated.firstOrNull { it.action == RemoteAction.OPEN_SETTINGS }
+                            ?.let { it.shortPressKeycodes.isNotEmpty() || it.longPressKeycodes.isNotEmpty() } == true
+                        if (habit == RemoteHabits.Ok.OPEN_DRAWER && !hasSettingsKey) {
+                            updated = RemoteBindings.bind(
+                                updated,
+                                RemoteAction.OPEN_SETTINGS,
+                                RemoteBindings.KEY_DPAD_CENTER,
+                                longPress = true,
+                            )
+                            notifySettings(
+                                AppStrings.tr(
+                                    appLanguage,
+                                    "已自动绑定 [长按 OK] 打开设置（也可按菜单键）",
+                                    "Bound [Long OK] to Settings (or press Menu)",
+                                ),
+                            )
                         }
-                        val removedActive = activeSourceId == id
-                        val nextActive = if (removedActive) {
-                            updated.firstOrNull { it.enabled } ?: updated.firstOrNull()
-                        } else {
-                            updated.firstOrNull { it.id == activeSourceId }
-                        }
-                        if (removedActive && nextActive != null) {
-                            switchToSource(nextActive, closeSettingsAfter = false, removeId = id)
-                        } else {
-                            Prefs.saveSources(context, updated, activeSourceId)
-                            sources = Prefs.getSources(context)
-                            notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
-                        }
-                    }
-                },
-                onSaveGlobalCustomHeaders = { raw ->
-                    val normalized = PlaylistSources.formatCustomHeaders(PlaylistSources.parseCustomHeaders(raw))
-                    Prefs.setGlobalCustomHeaders(context, normalized)
-                    globalCustomHeaders = normalized
-                    val count = PlaylistSources.parseCustomHeaders(normalized).size
-                    notifySettings(
-                        if (count == 0) {
-                            AppStrings.tr(appLanguage, "已清空全部全局自定义 Header", "Cleared global custom headers")
-                        } else {
-                            AppStrings.tr(appLanguage, "已保存 $count 条全局自定义 Header", "Saved $count global custom headers")
-                        },
-                    )
-                },
-                onQualityMenuClick = { uiController.openQualityDialog(playingGroupIndex) },
-                onToggleAutoCheckUpdate = { enabled ->
-                    autoCheckUpdate = enabled
-                    Prefs.setAutoCheckUpdateEnabled(context, enabled)
-                    notifySettings(
-                        if (enabled) AppStrings.tr(appLanguage, "已开启启动时自动检查更新", "Auto-check updates enabled")
-                        else AppStrings.tr(appLanguage, "已关闭启动时自动检查更新", "Auto-check updates disabled")
-                    )
-                },
-                onCheckUpdateClick = {
-                    val cur = inlineUpdateState
-                    if (cur !is InlineUpdateState.Checking && cur !is InlineUpdateState.Downloading) {
-                        updateJob?.cancel()
-                        inlineUpdateState = InlineUpdateState.Checking
-                        updateJob = scope.launch {
-                            val info = runCatching { UpdateChecker.checkUpdateAndGetInfo(context) }.getOrNull()
-                            inlineUpdateState = when {
-                                info == null -> InlineUpdateState.Failed(
-                                    messageZh = "检查更新失败，请检查网络连接",
-                                    messageEn = "Update check failed. Please check your network.",
+                        Prefs.setRemoteOk(context, habit)
+                        remoteCbs.onBindingsChanged(updated)
+                    },
+                    onSelectRemoteDigits = { habit ->
+                        Prefs.setRemoteDigits(context, habit)
+                        remoteHabits = remoteHabits.copy(digits = habit)
+                        remoteCbs.onRemoteSettingsChanged(remoteHabits)
+                    },
+                    onSourceConfigClick = { uiController.openSettingsPicker("web_qr") },
+                    onSwitchSource = { src -> switchToSource(src, closeSettingsAfter = true) },
+                    onToggleSourceEnabled = { id ->
+                        val target = sources.firstOrNull { it.id == id }
+                        if (target != null) {
+                            val visibleCount = sources.count { it.enabled }
+                            if (target.enabled && visibleCount <= 1) {
+                                notifySettings(
+                                    AppStrings.tr(appLanguage, "至少保留 1 个在选台列表显示的播放源", "Keep at least 1 visible source"),
                                 )
-                                info.hasUpdate -> InlineUpdateState.Available(info)
-                                else -> InlineUpdateState.UpToDate(info.latestTag)
+                            } else {
+                                val updated = PlaylistSources.toggleEnabled(sources, id)
+                                Prefs.saveSources(context, updated, activeSourceId)
+                                sources = Prefs.getSources(context)
+                                val nowEnabled = sources.firstOrNull { it.id == id }?.enabled == true
+                                notifySettings(
+                                    if (nowEnabled) {
+                                        AppStrings.tr(appLanguage, "已在选台列表显示「${target.name}」", "Showing \"${target.name}\" in drawer")
+                                    } else {
+                                        AppStrings.tr(appLanguage, "已在选台列表隐藏「${target.name}」", "Hidden \"${target.name}\" in drawer")
+                                    },
+                                )
                             }
                         }
-                    }
-                },
-                onDownloadUpdateClick = {
-                    val info = when (val cur = inlineUpdateState) {
-                        is InlineUpdateState.Available -> cur.info
-                        is InlineUpdateState.Failed -> cur.info
-                        else -> null
-                    }
-                    if (info != null && inlineUpdateState !is InlineUpdateState.Downloading) {
-                        updateJob?.cancel()
-                        inlineUpdateState = InlineUpdateState.Downloading(info, 0)
-                        updateJob = scope.launch {
-                            var lastPct = 0
-                            val file = runCatching {
-                                ApkDownloader.downloadWithProgress(context, info.downloadUrl) { progress ->
-                                    val pct = (progress.progress * 100f).toInt().coerceIn(0, 100)
-                                    if (pct != lastPct) {
-                                        lastPct = pct
-                                        scope.launch(Dispatchers.Main) {
-                                            if (inlineUpdateState is InlineUpdateState.Downloading) {
-                                                inlineUpdateState = InlineUpdateState.Downloading(info, pct)
+                    },
+                    onSelectGlobalUserAgent = { ua ->
+                        Prefs.setGlobalUserAgent(context, ua)
+                        globalUserAgent = ua
+                        val label = ua.ifBlank { AppStrings.tr(appLanguage, "自动", "Auto") }
+                        notifySettings(
+                            AppStrings.tr(appLanguage, "全局 User-Agent：$label（下次切台生效）", "Global User-Agent: $label (next tune)"),
+                        )
+                    },
+                    onClearGlobalCustomHeaders = {
+                        Prefs.setGlobalCustomHeaders(context, "")
+                        globalCustomHeaders = ""
+                        notifySettings(AppStrings.tr(appLanguage, "已清空全部全局自定义 Header", "Cleared global custom headers"))
+                    },
+                    onSaveManualSource = { editingId, rawName, rawUrl, rawEpg ->
+                        val url = rawUrl.trim()
+                        val epg = rawEpg.trim()
+                        if (url.isNotBlank()) {
+                            val existing = if (editingId != null) sources.firstOrNull { it.id == editingId } else null
+                            val finalName = rawName.trim().ifBlank {
+                                existing?.name ?: PlaylistSources.defaultNameForUrl(url, sources.size + 1)
+                            }
+                            val savedItem = existing?.copy(
+                                name = finalName,
+                                url = url,
+                                epgUrl = epg,
+                            ) ?: PlaylistSource(
+                                id = PlaylistSources.newId(url, sources.map { it.id }.toSet()),
+                                name = finalName,
+                                url = url,
+                                epgUrl = epg,
+                                enabled = true,
+                            )
+                            switchToSource(savedItem, closeSettingsAfter = false)
+                        }
+                    },
+                    onDeleteSource = { id ->
+                        if (sources.size <= 1) {
+                            notifySettings(AppStrings.tr(appLanguage, "至少保留 1 个播放源", "Keep at least 1 playlist source"))
+                        } else {
+                            val targetName = sources.firstOrNull { it.id == id }?.name ?: id
+                            var updated = PlaylistSources.remove(sources, id)
+                            if (updated.none { it.enabled } && updated.isNotEmpty()) {
+                                updated = updated.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
+                            }
+                            val removedActive = activeSourceId == id
+                            val nextActive = if (removedActive) {
+                                updated.firstOrNull { it.enabled } ?: updated.firstOrNull()
+                            } else {
+                                updated.firstOrNull { it.id == activeSourceId }
+                            }
+                            if (removedActive && nextActive != null) {
+                                switchToSource(nextActive, closeSettingsAfter = false, removeId = id)
+                            } else {
+                                Prefs.saveSources(context, updated, activeSourceId)
+                                sources = Prefs.getSources(context)
+                                notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
+                            }
+                        }
+                    },
+                    onSaveGlobalCustomHeaders = { raw ->
+                        val normalized = PlaylistSources.formatCustomHeaders(PlaylistSources.parseCustomHeaders(raw))
+                        Prefs.setGlobalCustomHeaders(context, normalized)
+                        globalCustomHeaders = normalized
+                        val count = PlaylistSources.parseCustomHeaders(normalized).size
+                        notifySettings(
+                            if (count == 0) {
+                                AppStrings.tr(appLanguage, "已清空全部全局自定义 Header", "Cleared global custom headers")
+                            } else {
+                                AppStrings.tr(appLanguage, "已保存 $count 条全局自定义 Header", "Saved $count global custom headers")
+                            },
+                        )
+                    },
+                    onQualityMenuClick = { uiController.openQualityDialog(playingGroupIndex) },
+                    onToggleAutoCheckUpdate = { enabled ->
+                        autoCheckUpdate = enabled
+                        Prefs.setAutoCheckUpdateEnabled(context, enabled)
+                        notifySettings(
+                            if (enabled) AppStrings.tr(appLanguage, "已开启启动时自动检查更新", "Auto-check updates enabled")
+                            else AppStrings.tr(appLanguage, "已关闭启动时自动检查更新", "Auto-check updates disabled")
+                        )
+                    },
+                    onCheckUpdateClick = {
+                        val cur = inlineUpdateState
+                        if (cur !is InlineUpdateState.Checking && cur !is InlineUpdateState.Downloading) {
+                            updateJob?.cancel()
+                            inlineUpdateState = InlineUpdateState.Checking
+                            updateJob = scope.launch {
+                                val info = runCatching { UpdateChecker.checkUpdateAndGetInfo(context) }.getOrNull()
+                                inlineUpdateState = when {
+                                    info == null -> InlineUpdateState.Failed(
+                                        messageZh = "检查更新失败，请检查网络连接",
+                                        messageEn = "Update check failed. Please check your network.",
+                                    )
+                                    info.hasUpdate -> InlineUpdateState.Available(info)
+                                    else -> InlineUpdateState.UpToDate(info.latestTag)
+                                }
+                            }
+                        }
+                    },
+                    onDownloadUpdateClick = {
+                        val info = when (val cur = inlineUpdateState) {
+                            is InlineUpdateState.Available -> cur.info
+                            is InlineUpdateState.Failed -> cur.info
+                            else -> null
+                        }
+                        if (info != null && inlineUpdateState !is InlineUpdateState.Downloading) {
+                            updateJob?.cancel()
+                            inlineUpdateState = InlineUpdateState.Downloading(info, 0)
+                            updateJob = scope.launch {
+                                var lastPct = 0
+                                val file = runCatching {
+                                    ApkDownloader.downloadWithProgress(context, info.downloadUrl) { progress ->
+                                        val pct = (progress.progress * 100f).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct) {
+                                            lastPct = pct
+                                            scope.launch(Dispatchers.Main) {
+                                                if (inlineUpdateState is InlineUpdateState.Downloading) {
+                                                    inlineUpdateState = InlineUpdateState.Downloading(info, pct)
+                                                }
                                             }
                                         }
                                     }
-                                }
-                            }.getOrNull()
-                            if (file != null) {
-                                inlineUpdateState = InlineUpdateState.Available(info)
-                                if (!ApkDownloader.installApk(context, file)) {
+                                }.getOrNull()
+                                if (file != null) {
+                                    inlineUpdateState = InlineUpdateState.Available(info)
+                                    if (!ApkDownloader.installApk(context, file)) {
+                                        inlineUpdateState = InlineUpdateState.Failed(
+                                            messageZh = "调起系统安装器失败，请检查安装未知应用权限",
+                                            messageEn = "Failed to launch installer. Check unknown-sources permission.",
+                                            info = info,
+                                        )
+                                    }
+                                } else {
                                     inlineUpdateState = InlineUpdateState.Failed(
-                                        messageZh = "调起系统安装器失败，请检查安装未知应用权限",
-                                        messageEn = "Failed to launch installer. Check unknown-sources permission.",
+                                        messageZh = "安装包下载失败，请稍后重试",
+                                        messageEn = "Download failed. Please retry.",
                                         info = info,
                                     )
                                 }
-                            } else {
-                                inlineUpdateState = InlineUpdateState.Failed(
-                                    messageZh = "安装包下载失败，请稍后重试",
-                                    messageEn = "Download failed. Please retry.",
-                                    info = info,
-                                )
                             }
                         }
-                    }
-                },
-                onOpenRecent = { uiController.openRecentDialog() },
-                onRefreshLogos = {
-                    notifySettings(AppStrings.tr(appLanguage, "正在刷新当前组台标…", "Refreshing logos…"))
-                    scope.launch {
-                        LogoLoader.refreshGroup(context, filteredChannels, LogoLoader.CANONICAL_WIDTH_PX, LogoLoader.CANONICAL_HEIGHT_PX)
-                        logoCacheTick++
-                        notifySettings(AppStrings.tr(appLanguage, "已刷新当前组台标", "Logos refreshed"))
-                    }
-                },
-                onClearLogoCache = {
-                    notifySettings(AppStrings.tr(appLanguage, "正在清理台标缓存…", "Clearing logo cache…"))
-                    scope.launch {
-                        LogoLoader.clearAll(context)
-                        logoCacheTick++
-                        notifySettings(AppStrings.tr(appLanguage, "台标缓存已清理", "Logo cache cleared"))
-                    }
-                },
-                onToggleLogoPrefetch = { enabled ->
-                    logoPrefetchEnabled = enabled
-                    Prefs.setLogoPrefetchEnabled(context, enabled)
-                },
-                onToggleLogoLoad = { enabled ->
-                    logoLoadEnabled = enabled
-                    Prefs.setLogoLoadEnabled(context, enabled)
-                    LogoLoader.setLogoLoadEnabledRuntime(enabled)
-                    if (!enabled) LogoLoader.clearMemory()
-                },
-                onToggleZapPreconnect = {
-                    val next = !zapPreconnectEnabled
-                    Prefs.setZapPreconnectEnabled(context, next)
-                    zapPreconnectEnabled = next
-                    if (!next) ZapPreconnect.cancel()
-                },
-                onToggleMulticastPrewarm = {
-                    val next = !multicastPrewarmEnabled
-                    Prefs.setMulticastPrewarmEnabled(context, next)
-                    multicastPrewarmEnabled = next
-                    if (!next) MulticastPrewarm.cancel()
-                },
-                onAudioTrackClick = {
-                    if (!AudioTrackUi.canSelect(audioTracks)) {
-                        notifySettings(
-                            if (audioTracks.isEmpty()) {
-                                AppStrings.tr(appLanguage, "当前频道没有音轨", "No audio tracks")
-                            } else {
-                                AppStrings.tr(appLanguage, "当前频道只有 1 条音轨", "Only 1 audio track")
-                            },
-                        )
-                    } else {
-                        uiController.openAudioDialog()
-                    }
-                },
-                onToggleRemoteChannelKeys = {
-                    val next = !RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
-                    val updated = RemoteBindings.applyChannelKeysHabit(remoteCbs.remoteBindings, next)
-                    Prefs.setRemoteChannelKeys(context, next)
-                    remoteCbs.onBindingsChanged(updated)
-                },
-                onStartCapture = { action, longPress -> uiController.startCapture(action, longPress) },
-                onClearBinding = { action, longPress ->
-                    val updated = RemoteBindings.clearBinding(remoteCbs.remoteBindings, action, longPress)
-                    remoteCbs.onBindingsChanged(updated)
-                    uiController.cancelCapture()
-                    val modeLabel = if (longPress) {
-                        AppStrings.tr(appLanguage, "长按", "long press")
-                    } else {
-                        AppStrings.tr(appLanguage, "短按", "short press")
-                    }
-                    notifySettings(
-                        AppStrings.tr(appLanguage, "已清除「${action.localizedLabel(appLanguage)}」$modeLabel 绑定", "Cleared \"${action.localizedLabel(appLanguage)}\" ($modeLabel)"),
-                    )
-                },
-                onCancelCapture = { uiController.cancelCapture() },
-                onResetRemoteBindings = {
-                    Prefs.resetRemoteSettings(context)
-                    remoteHabits = RemoteHabits.DEFAULT
-                    remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                    remoteCbs.onBindingsChanged(RemoteBindings.DEFAULT)
-                    uiController.cancelCapture()
-                    notifySettings(AppStrings.tr(appLanguage, "已恢复默认遥控配置", "Restored default remote bindings"))
-                },
-                onResetCustomBindings = {
-                    val upDown = RemoteBindings.deriveUpDownHabit(remoteCbs.remoteBindings)
-                    val ok = RemoteBindings.deriveOkHabit(remoteCbs.remoteBindings)
-                    val chKeys = RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
-                    var updated = RemoteBindings.applyUpDownHabit(RemoteBindings.DEFAULT, upDown, chKeys)
-                    updated = RemoteBindings.applyOkHabit(updated, ok)
-                    remoteCbs.onBindingsChanged(updated)
-                    uiController.cancelCapture()
-                    notifySettings(AppStrings.tr(appLanguage, "已重置自定义按键（保留快捷习惯）", "Reset custom keys (habits kept)"))
-                },
-                onRefreshPlaylistNow = {
-                    notifySettings(AppStrings.tr(appLanguage, "正在刷新播放列表…", "Refreshing playlist…"))
-                    AutoUpdateScheduler.refreshNow(context, playlist = true, epg = false)
-                },
-                onRefreshEpgNow = {
-                    notifySettings(AppStrings.tr(appLanguage, "正在刷新 EPG…", "Refreshing EPG…"))
-                    requestManualEpg()
-                },
-                onToggleAutoStart = { enabled ->
-                    autoStartOnBoot = enabled
-                    Prefs.setAutoStartOnBoot(context, enabled)
-                },
-                onToggleResumeLast = { enabled ->
-                    resumeLastChannel = enabled
-                    Prefs.setResumeLastChannel(context, enabled)
-                },
-                onToggleHomePip = { enabled ->
-                    homePipEnabled = enabled
-                    Prefs.setHomePipEnabled(context, enabled)
-                },
-                onToggleDoubleBackExit = { enabled ->
-                    doubleBackExitEnabled = enabled
-                    Prefs.setDoubleBackExitEnabled(context, enabled)
-                },
-                onSelectIpStackPreference = { pref ->
-                    ipStackPreference = pref
-                    Prefs.setIpStackPreference(context, pref)
-                    notifySettings(
-                        AppStrings.tr(
-                            appLanguage,
-                            "网络协议栈已切换为「${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 优先" else "IPv4 优先"}」（支持自动回退）",
-                            "Network stack: ${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 first" else "IPv4 first"} (with fallback)",
-                        ),
-                    )
-                },
-                onSelectDnsMode = { mode ->
-                    dnsMode = mode
-                    Prefs.setDnsMode(context, mode)
-                    notifySettings(
-                        AppStrings.tr(
-                            appLanguage,
-                            "DNS 解析模式：${mode.shortLabel(appLanguage)}",
-                            "DNS Mode: ${mode.shortLabel(appLanguage)}",
-                        ),
-                    )
-                },
-                onSelectEpgOffsetMinutes = { mins ->
-                    epgOffsetMinutes = mins
-                    Prefs.setEpgOffsetMinutes(context, mins)
-                    notifySettings(
-                        AppStrings.tr(
-                            appLanguage,
-                            "EPG 时区偏移已调整并立即生效",
-                            "EPG timezone offset updated",
-                        ),
-                    )
-                },
-                onSelectChannelDecoderOverride = { mode ->
-                    val ch = currentChannel ?: selectedLiveNow()
-                    val key = resolveChannelDecoderKey(ch)
-                    if (key.isNotBlank()) {
-                        Prefs.setChannelDecoderOverride(context, key, mode)
-                        channelDecoderVersion++
-                        val wantSoft = Prefs.resolveEffectiveSoftVideo(videoDecoderMode, mode)
-                        if (player != null && playerUsesSoftVideo != wantSoft && rebuildState[0] != null) {
-                            rebuildPlayer(wantSoft)
+                    },
+                    onOpenRecent = { uiController.openRecentDialog() },
+                    onRefreshLogos = {
+                        notifySettings(AppStrings.tr(appLanguage, "正在刷新当前组台标…", "Refreshing logos…"))
+                        scope.launch {
+                            LogoLoader.refreshGroup(context, filteredChannels, LogoLoader.CANONICAL_WIDTH_PX, LogoLoader.CANONICAL_HEIGHT_PX)
+                            logoCacheTick++
+                            notifySettings(AppStrings.tr(appLanguage, "已刷新当前组台标", "Logos refreshed"))
+                        }
+                    },
+                    onClearLogoCache = {
+                        notifySettings(AppStrings.tr(appLanguage, "正在清理台标缓存…", "Clearing logo cache…"))
+                        scope.launch {
+                            LogoLoader.clearAll(context)
+                            logoCacheTick++
+                            notifySettings(AppStrings.tr(appLanguage, "台标缓存已清理", "Logo cache cleared"))
+                        }
+                    },
+                    onToggleLogoPrefetch = { enabled ->
+                        logoPrefetchEnabled = enabled
+                        Prefs.setLogoPrefetchEnabled(context, enabled)
+                    },
+                    onToggleLogoLoad = { enabled ->
+                        logoLoadEnabled = enabled
+                        Prefs.setLogoLoadEnabled(context, enabled)
+                        LogoLoader.setLogoLoadEnabledRuntime(enabled)
+                        if (!enabled) LogoLoader.clearMemory()
+                    },
+                    onToggleZapPreconnect = {
+                        val next = !zapPreconnectEnabled
+                        Prefs.setZapPreconnectEnabled(context, next)
+                        zapPreconnectEnabled = next
+                        if (!next) ZapPreconnect.cancel()
+                    },
+                    onToggleMulticastPrewarm = {
+                        val next = !multicastPrewarmEnabled
+                        Prefs.setMulticastPrewarmEnabled(context, next)
+                        multicastPrewarmEnabled = next
+                        if (!next) MulticastPrewarm.cancel()
+                    },
+                    onAudioTrackClick = {
+                        if (!AudioTrackUi.canSelect(audioTracks)) {
+                            notifySettings(
+                                if (audioTracks.isEmpty()) {
+                                    AppStrings.tr(appLanguage, "当前频道没有音轨", "No audio tracks")
+                                } else {
+                                    AppStrings.tr(appLanguage, "当前频道只有 1 条音轨", "Only 1 audio track")
+                                },
+                            )
+                        } else {
+                            uiController.openAudioDialog()
+                        }
+                    },
+                    onToggleRemoteChannelKeys = {
+                        val next = !RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
+                        val updated = RemoteBindings.applyChannelKeysHabit(remoteCbs.remoteBindings, next)
+                        Prefs.setRemoteChannelKeys(context, next)
+                        remoteCbs.onBindingsChanged(updated)
+                    },
+                    onStartCapture = { action, longPress -> uiController.startCapture(action, longPress) },
+                    onClearBinding = { action, longPress ->
+                        val updated = RemoteBindings.clearBinding(remoteCbs.remoteBindings, action, longPress)
+                        remoteCbs.onBindingsChanged(updated)
+                        uiController.cancelCapture()
+                        val modeLabel = if (longPress) {
+                            AppStrings.tr(appLanguage, "长按", "long press")
+                        } else {
+                            AppStrings.tr(appLanguage, "短按", "short press")
                         }
                         notifySettings(
-                            AppStrings.tr(appLanguage, "已保存本频道解码偏好并应用", "Saved channel decoder preference"),
+                            AppStrings.tr(appLanguage, "已清除「${action.localizedLabel(appLanguage)}」$modeLabel 绑定", "Cleared \"${action.localizedLabel(appLanguage)}\" ($modeLabel)"),
                         )
-                    }
-                },
-                onToggleAutoFrameRate = { enabled ->
-                    autoFrameRateEnabled = enabled
-                    Prefs.setAutoFrameRateEnabled(context, enabled)
-                },
-                onSelectAudioPassthroughMode = { mode ->
-                    Prefs.setAudioPassthroughMode(context, mode)
-                    audioPassthroughMode = mode
-                    syncAudioProcessorConfig()
-                    if (player != null) {
-                        rebuildPlayer(playerUsesSoftVideo)
-                    }
-                    notifySettings(
-                        AppStrings.tr(
-                            appLanguage,
-                            "音频直通：${mode.localizedLabel(appLanguage)}",
-                            "Audio passthrough: ${mode.localizedLabel(appLanguage)}",
-                        ),
-                    )
-                },
-                onSelectAudioDecoderMode = { mode ->
-                    Prefs.setAudioDecoderMode(context, mode)
-                    audioDecoderMode = mode
-                    syncAudioProcessorConfig()
-                    if (player != null) {
-                        rebuildPlayer(playerUsesSoftVideo)
-                    }
-                    notifySettings(
-                        AppStrings.tr(
-                            appLanguage,
-                            "音频解码：${mode.localizedLabel(appLanguage)}",
-                            "Audio decoder: ${mode.localizedLabel(appLanguage)}",
-                        ),
-                    )
-                },
-                onSelectAudioBoostPct = { pct ->
-                    val prevActive = audioProcessor.currentDelayMs() != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                    Prefs.setAudioBoostPct(context, pct)
-                    syncAudioProcessorConfig()
-                    val nowActive = audioProcessor.currentDelayMs() != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                    if (player != null && catchupRequest == null && prevActive != nowActive) {
-                        runCatching { player?.seekToDefaultPosition() }
-                    }
-                    notifySettings(
-                        AppStrings.tr(appLanguage, "音量增益已调整为 $pct%", "Audio volume boost: $pct%"),
-                    )
-                },
-                onSelectAudioDelayMs = { delay ->
-                    val prevDelay = audioProcessor.currentDelayMs()
-                    val prevActive = prevDelay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                    Prefs.setAudioDelayMs(context, audioOutputRoute, delay)
-                    syncAudioProcessorConfig()
-                    val nowDelay = audioProcessor.currentDelayMs()
-                    val nowActive = nowDelay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                    if (player != null && catchupRequest == null && (prevActive != nowActive || prevDelay != nowDelay)) {
-                        runCatching { player?.seekToDefaultPosition() }
-                    }
-                    notifySettings(
-                        AppStrings.tr(
-                            appLanguage,
-                            "${audioOutputRoute.localizedLabel(appLanguage)}延迟：$delay ms",
-                            "${audioOutputRoute.localizedLabel(appLanguage)} delay: $delay ms",
-                        ),
-                    )
-                },
-                onSelectEpgRetentionDays = { days ->
-                    epgRetentionDays = days
-                    Prefs.setEpgRetentionDays(context, days)
-                },
-                onToggleEpgOnPlaylistChange = { enabled ->
-                    epgUpdateOnPlaylistChange = enabled
-                    Prefs.setEpgUpdateOnPlaylistChange(context, enabled)
-                },
-                onSelectUiTransparencyPct = { pct ->
-                    uiTransparencyPct = pct
-                    Prefs.setUiTransparencyPct(context, pct)
-                },
-                onSelectInfoPanelTimeoutSec = { sec ->
-                    infoPanelTimeoutSec = sec
-                    Prefs.setInfoPanelTimeoutSec(context, sec)
-                },
-                onToggleShowInfoOnZap = { enabled ->
-                    showInfoOnZap = enabled
-                    Prefs.setShowInfoOnZap(context, enabled)
-                },
-                onToggleShowClock = { enabled ->
-                    showClockInPlayer = enabled
-                    Prefs.setShowClockInPlayer(context, enabled)
-                },
-                onToggleShowExactResolution = { enabled ->
-                    showExactResolution = enabled
-                    Prefs.setShowExactResolution(context, enabled)
-                },
-                onToggleShowFavoritesGroup = { enabled ->
-                    showFavoritesGroup = enabled
-                    Prefs.setShowFavoritesGroup(context, enabled)
-                },
-                onToggleShowAllGroup = { enabled ->
-                    showAllChannelsGroup = enabled
-                    Prefs.setShowAllChannelsGroup(context, enabled)
-                },
-                onSelectVideoDecoderMode = { mode ->
-                    videoDecoderMode = mode
-                    Prefs.setVideoDecoderMode(context, mode)
-                    notifySettings(AppStrings.tr(appLanguage, "解码器设置将在下次换台生效", "Decoder change applies on next zap"))
-                },
-                onCycleGlobalAspectMode = {
-                    val next = videoAspectMode.next()
-                    videoAspectMode = next
-                    Prefs.setVideoAspectMode(context, next)
-                    channelAspectVersion++
-                    notifySettings(
-                        AppStrings.tr(
-                            appLanguage,
-                            "全局默认画面比例：${next.localizedLabel(appLanguage)}",
-                            "Default aspect ratio: ${next.localizedLabel(appLanguage)}",
-                        )
-                    )
-                },
-                onTogglePerfHud = { enabled ->
-                    perfHudEnabled = enabled
-                    Prefs.setPerfHudEnabled(context, enabled)
-                },
-                onToggleRebuild4kZap = { enabled ->
-                    rebuildOn4kZap = enabled
-                    Prefs.setRebuildOn4kZap(context, enabled)
-                },
-                onToggleDefaultSubtitles = { enabled ->
-                    defaultSubtitlesEnabled = enabled
-                    Prefs.setDefaultSubtitlesEnabled(context, enabled)
-                },
-                onSelectSubtitlePreferredLang = { langCode ->
-                    subtitlePreferredLang = langCode
-                    Prefs.setSubtitlePreferredLang(context, langCode)
-                },
-                onUpdateSourceGroupConfig = { sourceId, cfg ->
-                    Prefs.saveSourceGroupConfig(context, sourceId, cfg)
-                    groupConfigsVersion++
-                },
-                onWebStateSynced = {
-                    val nextLang = Prefs.getAppLanguage(context)
-                    if (nextLang != appLanguage) {
-                        appLanguage = nextLang
-                        AppStrings.set(nextLang)
-                    }
-                    sources = Prefs.getSources(context)
-                    activeSourceId = Prefs.getActiveSourceId(context)
-                    globalUserAgent = Prefs.getGlobalUserAgent(context)
-                    globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
-                    uiScale = Prefs.getUiScale(context)
-                    uiTransparencyPct = Prefs.getUiTransparencyPct(context)
-                    infoPanelTimeoutSec = Prefs.getInfoPanelTimeoutSec(context)
-                    showInfoOnZap = Prefs.isShowInfoOnZap(context)
-                    showClockInPlayer = Prefs.isShowClockInPlayer(context)
-                    showExactResolution = Prefs.isShowExactResolution(context)
-                    showFavoritesGroup = Prefs.isShowFavoritesGroup(context)
-                    showAllChannelsGroup = Prefs.isShowAllChannelsGroup(context)
-                    infoOkMode = Prefs.getInfoOkMode(context)
-                    playbackBufferMin = Prefs.getPlaybackBufferMin(context)
-                    autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
-                    autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
-                    favoriteUrls = Prefs.getFavoriteUrls(context)
-                    ipStackPreference = Prefs.getIpStackPreference(context)
-                    dnsMode = Prefs.getDnsMode(context)
-                    epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
-                    autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
-                    syncAudioProcessorConfig()
-                    channelDecoderVersion++
-                    autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
-                    resumeLastChannel = Prefs.isResumeLastChannel(context)
-                    homePipEnabled = Prefs.isHomePipEnabled(context)
-                    doubleBackExitEnabled = Prefs.isDoubleBackExitEnabled(context)
-                    epgRetentionDays = Prefs.getEpgRetentionDays(context)
-                    epgUpdateOnPlaylistChange = Prefs.isEpgUpdateOnPlaylistChange(context)
-                    videoDecoderMode = Prefs.getVideoDecoderMode(context)
-                    rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
-                    defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
-                    subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
-                    epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
-                    val newBindings = Prefs.getRemoteBindings(context)
-                    remoteCbs.onBindingsChanged(newBindings)
-                    val newHabits = Prefs.getRemoteSettings(context)
-                    remoteHabits = newHabits
-                    remoteCbs.onRemoteSettingsChanged(newHabits)
-                    groupConfigsVersion++
-                    notifySettings(AppStrings.tr(appLanguage, "已同步手机端配置", "Synced WebUI settings"))
-                },
-                onResetAllSettings = {
-                    Prefs.resetPreferencesToDefaults(context)
-                    ZapPreconnect.cancel()
-                    MulticastPrewarm.cancel()
-                    val nextLang = Prefs.getAppLanguage(context)
-                    appLanguage = nextLang
-                    AppStrings.set(nextLang)
-                    uiScale = Prefs.getUiScale(context)
-                    uiTransparencyPct = Prefs.getUiTransparencyPct(context)
-                    infoPanelTimeoutSec = Prefs.getInfoPanelTimeoutSec(context)
-                    showInfoOnZap = Prefs.isShowInfoOnZap(context)
-                    showClockInPlayer = Prefs.isShowClockInPlayer(context)
-                    showExactResolution = Prefs.isShowExactResolution(context)
-                    showFavoritesGroup = Prefs.isShowFavoritesGroup(context)
-                    showAllChannelsGroup = Prefs.isShowAllChannelsGroup(context)
-                    infoOkMode = Prefs.getInfoOkMode(context)
-                    logoPrefetchEnabled = Prefs.isLogoPrefetchEnabled(context)
-                    logoLoadEnabled = Prefs.isLogoLoadEnabled(context)
-                    LogoLoader.setLogoLoadEnabledRuntime(logoLoadEnabled)
-                    playbackBufferMin = Prefs.getPlaybackBufferMin(context)
-                    zapPreconnectEnabled = Prefs.getZapPreconnectEnabled(context)
-                    multicastPrewarmEnabled = Prefs.getMulticastPrewarmEnabled(context)
-                    jingcaiExperiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
-                    autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
-                    autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
-                    autoCheckUpdate = Prefs.isAutoCheckUpdateEnabled(context)
-                    globalUserAgent = Prefs.getGlobalUserAgent(context)
-                    globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
-                    Prefs.clearAllChannelAspectOverrides(context)
-                    videoAspectMode = Prefs.getVideoAspectMode(context)
-                    channelAspectVersion++
-                    ipStackPreference = Prefs.getIpStackPreference(context)
-                    dnsMode = Prefs.getDnsMode(context)
-                    epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
-                    autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
-                    audioOnlyMode = false
-                    applyAudioOnlyTrackSelection(player, false)
-                    syncAudioProcessorConfig()
-                    channelDecoderVersion++
-                    autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
-                    resumeLastChannel = Prefs.isResumeLastChannel(context)
-                    homePipEnabled = Prefs.isHomePipEnabled(context)
-                    doubleBackExitEnabled = Prefs.isDoubleBackExitEnabled(context)
-                    epgRetentionDays = Prefs.getEpgRetentionDays(context)
-                    epgUpdateOnPlaylistChange = Prefs.isEpgUpdateOnPlaylistChange(context)
-                    videoDecoderMode = Prefs.getVideoDecoderMode(context)
-                    rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
-                    defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
-                    subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
-                    epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
-                    remoteHabits = Prefs.getRemoteSettings(context)
-                    remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                    remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
-                    groupConfigsVersion++
-                    notifySettings(AppStrings.tr(nextLang, "已还原全部默认设置", "Settings restored to defaults"))
-                },
-                onWebPushSource = { live, epg ->
-                    sources = Prefs.getSources(context)
-                    activeSourceId = Prefs.getActiveSourceId(context)
-                    val pushed = sources.firstOrNull { it.url == live }
-                        ?: sources.firstOrNull { it.id == activeSourceId }
-                        ?: PlaylistSource(
-                            id = PlaylistSources.newId(live),
-                            name = PlaylistSources.defaultNameForUrl(live),
-                            url = live,
-                            epgUrl = epg,
-                        )
-                    if (pushed.url.isNotBlank()) {
-                        switchToSource(pushed, closeSettingsAfter = false)
-                    } else {
-                        AutoUpdateScheduler.refreshNow(context, playlist = true, epg = epg.isNotBlank())
-                    }
-                    notifySettings(AppStrings.tr(appLanguage, "已接收手机推送播放源", "Received WebUI playlist"))
-                },
-                onWebPlayChannel = { targetUrl ->
-                    val targetGroupIdx = ChannelGrouper.findGroupIndexByUrl(channelGroups, targetUrl)
-                    if (targetGroupIdx != null) {
-                        playGroupAuto(targetGroupIdx)
-                        uiController.closeAll()
-                    }
-                },
-                onSelectSleepTimerMinutes = { minutes ->
-                    sleepTimerMinutes = minutes
-                    if (minutes <= 0) {
-                        sleepTimerEndMs = 0L
-                        sleepTimerRemainingMs = 0L
-                        notifySettings(AppStrings.tr(appLanguage, "已取消定时休眠", "Sleep timer off"))
-                    } else {
-                        val end = System.currentTimeMillis() + minutes * 60_000L
-                        sleepTimerEndMs = end
-                        sleepTimerRemainingMs = end - System.currentTimeMillis()
+                    },
+                    onCancelCapture = { uiController.cancelCapture() },
+                    onResetRemoteBindings = {
+                        Prefs.resetRemoteSettings(context)
+                        remoteHabits = RemoteHabits.DEFAULT
+                        remoteCbs.onRemoteSettingsChanged(remoteHabits)
+                        remoteCbs.onBindingsChanged(RemoteBindings.DEFAULT)
+                        uiController.cancelCapture()
+                        notifySettings(AppStrings.tr(appLanguage, "已恢复默认遥控配置", "Restored default remote bindings"))
+                    },
+                    onResetCustomBindings = {
+                        val upDown = RemoteBindings.deriveUpDownHabit(remoteCbs.remoteBindings)
+                        val ok = RemoteBindings.deriveOkHabit(remoteCbs.remoteBindings)
+                        val chKeys = RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
+                        var updated = RemoteBindings.applyUpDownHabit(RemoteBindings.DEFAULT, upDown, chKeys)
+                        updated = RemoteBindings.applyOkHabit(updated, ok)
+                        remoteCbs.onBindingsChanged(updated)
+                        uiController.cancelCapture()
+                        notifySettings(AppStrings.tr(appLanguage, "已重置自定义按键（保留快捷习惯）", "Reset custom keys (habits kept)"))
+                    },
+                    onRefreshPlaylistNow = {
+                        notifySettings(AppStrings.tr(appLanguage, "正在刷新播放列表…", "Refreshing playlist…"))
+                        AutoUpdateScheduler.refreshNow(context, playlist = true, epg = false)
+                    },
+                    onRefreshEpgNow = {
+                        notifySettings(AppStrings.tr(appLanguage, "正在刷新 EPG…", "Refreshing EPG…"))
+                        requestManualEpg()
+                    },
+                    onToggleAutoStart = { enabled ->
+                        autoStartOnBoot = enabled
+                        Prefs.setAutoStartOnBoot(context, enabled)
+                    },
+                    onToggleResumeLast = { enabled ->
+                        resumeLastChannel = enabled
+                        Prefs.setResumeLastChannel(context, enabled)
+                    },
+                    onToggleHomePip = { enabled ->
+                        homePipEnabled = enabled
+                        Prefs.setHomePipEnabled(context, enabled)
+                    },
+                    onToggleDoubleBackExit = { enabled ->
+                        doubleBackExitEnabled = enabled
+                        Prefs.setDoubleBackExitEnabled(context, enabled)
+                    },
+                    onSelectIpStackPreference = { pref ->
+                        ipStackPreference = pref
+                        Prefs.setIpStackPreference(context, pref)
                         notifySettings(
                             AppStrings.tr(
                                 appLanguage,
-                                "已设置 ${minutes} 分钟后休眠关闭",
-                                "Sleep timer set for $minutes min",
+                                "网络协议栈已切换为「${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 优先" else "IPv4 优先"}」（支持自动回退）",
+                                "Network stack: ${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 first" else "IPv4 first"} (with fallback)",
+                            ),
+                        )
+                    },
+                    onSelectDnsMode = { mode ->
+                        dnsMode = mode
+                        Prefs.setDnsMode(context, mode)
+                        notifySettings(
+                            AppStrings.tr(
+                                appLanguage,
+                                "DNS 解析模式：${mode.shortLabel(appLanguage)}",
+                                "DNS Mode: ${mode.shortLabel(appLanguage)}",
+                            ),
+                        )
+                    },
+                    onSelectEpgOffsetMinutes = { mins ->
+                        epgOffsetMinutes = mins
+                        Prefs.setEpgOffsetMinutes(context, mins)
+                        notifySettings(
+                            AppStrings.tr(
+                                appLanguage,
+                                "EPG 时区偏移已调整并立即生效",
+                                "EPG timezone offset updated",
+                            ),
+                        )
+                    },
+                    onSelectChannelDecoderOverride = { mode ->
+                        val ch = currentChannel ?: selectedLiveNow()
+                        val key = resolveChannelDecoderKey(ch)
+                        if (key.isNotBlank()) {
+                            Prefs.setChannelDecoderOverride(context, key, mode)
+                            channelDecoderVersion++
+                            val wantSoft = Prefs.resolveEffectiveSoftVideo(videoDecoderMode, mode)
+                            if (player != null && playerUsesSoftVideo != wantSoft && rebuildState[0] != null) {
+                                rebuildPlayer(wantSoft)
+                            }
+                            notifySettings(
+                                AppStrings.tr(appLanguage, "已保存本频道解码偏好并应用", "Saved channel decoder preference"),
+                            )
+                        }
+                    },
+                    onToggleAutoFrameRate = { enabled ->
+                        autoFrameRateEnabled = enabled
+                        Prefs.setAutoFrameRateEnabled(context, enabled)
+                    },
+                    onSelectAudioPassthroughMode = { mode ->
+                        pcmFallback = false
+                        Prefs.setAudioPassthroughMode(context, mode)
+                        audioPassthroughMode = mode
+                        syncAudioProcessorConfig()
+                        if (player != null) {
+                            rebuildPlayer(playerUsesSoftVideo)
+                        }
+                        notifySettings(
+                            AppStrings.tr(
+                                appLanguage,
+                                "音频直通：${mode.localizedLabel(appLanguage)}",
+                                "Audio passthrough: ${mode.localizedLabel(appLanguage)}",
+                            ),
+                        )
+                    },
+                    onSelectAudioDecoderMode = { mode ->
+                        Prefs.setAudioDecoderMode(context, mode)
+                        audioDecoderMode = mode
+                        syncAudioProcessorConfig()
+                        if (player != null) {
+                            rebuildPlayer(playerUsesSoftVideo)
+                        }
+                        notifySettings(
+                            AppStrings.tr(
+                                appLanguage,
+                                "音频解码：${mode.localizedLabel(appLanguage)}",
+                                "Audio decoder: ${mode.localizedLabel(appLanguage)}",
+                            ),
+                        )
+                    },
+                    onSelectAudioBoostPct = { pct ->
+                        val prevActive = audioProcessor.currentDelayMs() != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
+                        Prefs.setAudioBoostPct(context, pct)
+                        syncAudioProcessorConfig()
+                        val nowActive = audioProcessor.currentDelayMs() != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
+                        if (player != null && catchupRequest == null && prevActive != nowActive) {
+                            runCatching { player?.seekToDefaultPosition() }
+                        }
+                        notifySettings(
+                            AppStrings.tr(appLanguage, "音量增益已调整为 $pct%", "Audio volume boost: $pct%"),
+                        )
+                    },
+                    onSelectAudioDelayMs = { delay ->
+                        val prevDelay = audioProcessor.currentDelayMs()
+                        val prevActive = prevDelay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
+                        Prefs.setAudioDelayMs(context, audioOutputRoute, delay)
+                        syncAudioProcessorConfig()
+                        val nowDelay = audioProcessor.currentDelayMs()
+                        val nowActive = nowDelay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
+                        if (player != null && catchupRequest == null && (prevActive != nowActive || prevDelay != nowDelay)) {
+                            runCatching { player?.seekToDefaultPosition() }
+                        }
+                        notifySettings(
+                            AppStrings.tr(
+                                appLanguage,
+                                "${audioOutputRoute.localizedLabel(appLanguage)}延迟：$delay ms",
+                                "${audioOutputRoute.localizedLabel(appLanguage)} delay: $delay ms",
+                            ),
+                        )
+                    },
+                    onSelectEpgRetentionDays = { days ->
+                        epgRetentionDays = days
+                        Prefs.setEpgRetentionDays(context, days)
+                    },
+                    onToggleEpgOnPlaylistChange = { enabled ->
+                        epgUpdateOnPlaylistChange = enabled
+                        Prefs.setEpgUpdateOnPlaylistChange(context, enabled)
+                    },
+                    onSelectUiTransparencyPct = { pct ->
+                        uiTransparencyPct = pct
+                        Prefs.setUiTransparencyPct(context, pct)
+                    },
+                    onSelectInfoPanelTimeoutSec = { sec ->
+                        infoPanelTimeoutSec = sec
+                        Prefs.setInfoPanelTimeoutSec(context, sec)
+                    },
+                    onToggleShowInfoOnZap = { enabled ->
+                        showInfoOnZap = enabled
+                        Prefs.setShowInfoOnZap(context, enabled)
+                    },
+                    onToggleShowClock = { enabled ->
+                        showClockInPlayer = enabled
+                        Prefs.setShowClockInPlayer(context, enabled)
+                    },
+                    onToggleShowExactResolution = { enabled ->
+                        showExactResolution = enabled
+                        Prefs.setShowExactResolution(context, enabled)
+                    },
+                    onToggleShowFavoritesGroup = { enabled ->
+                        showFavoritesGroup = enabled
+                        Prefs.setShowFavoritesGroup(context, enabled)
+                    },
+                    onToggleShowAllGroup = { enabled ->
+                        showAllChannelsGroup = enabled
+                        Prefs.setShowAllChannelsGroup(context, enabled)
+                    },
+                    onSelectVideoDecoderMode = { mode ->
+                        videoDecoderMode = mode
+                        Prefs.setVideoDecoderMode(context, mode)
+                        notifySettings(AppStrings.tr(appLanguage, "解码器设置将在下次换台生效", "Decoder change applies on next zap"))
+                    },
+                    onCycleGlobalAspectMode = {
+                        val next = videoAspectMode.next()
+                        videoAspectMode = next
+                        Prefs.setVideoAspectMode(context, next)
+                        channelAspectVersion++
+                        notifySettings(
+                            AppStrings.tr(
+                                appLanguage,
+                                "全局默认画面比例：${next.localizedLabel(appLanguage)}",
+                                "Default aspect ratio: ${next.localizedLabel(appLanguage)}",
                             )
                         )
-                    }
-                },
-            )
+                    },
+                    onTogglePerfHud = { enabled ->
+                        perfHudEnabled = enabled
+                        Prefs.setPerfHudEnabled(context, enabled)
+                    },
+                    onToggleRebuild4kZap = { enabled ->
+                        rebuildOn4kZap = enabled
+                        Prefs.setRebuildOn4kZap(context, enabled)
+                    },
+                    onToggleDefaultSubtitles = { enabled ->
+                        defaultSubtitlesEnabled = enabled
+                        Prefs.setDefaultSubtitlesEnabled(context, enabled)
+                    },
+                    onSelectSubtitlePreferredLang = { langCode ->
+                        subtitlePreferredLang = langCode
+                        Prefs.setSubtitlePreferredLang(context, langCode)
+                    },
+                    onUpdateSourceGroupConfig = { sourceId, cfg ->
+                        Prefs.saveSourceGroupConfig(context, sourceId, cfg)
+                        groupConfigsVersion++
+                    },
+                    onWebStateSynced = {
+                        val nextLang = Prefs.getAppLanguage(context)
+                        if (nextLang != appLanguage) {
+                            appLanguage = nextLang
+                            AppStrings.set(nextLang)
+                        }
+                        sources = Prefs.getSources(context)
+                        activeSourceId = Prefs.getActiveSourceId(context)
+                        globalUserAgent = Prefs.getGlobalUserAgent(context)
+                        globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
+                        uiScale = Prefs.getUiScale(context)
+                        uiTransparencyPct = Prefs.getUiTransparencyPct(context)
+                        infoPanelTimeoutSec = Prefs.getInfoPanelTimeoutSec(context)
+                        showInfoOnZap = Prefs.isShowInfoOnZap(context)
+                        showClockInPlayer = Prefs.isShowClockInPlayer(context)
+                        showExactResolution = Prefs.isShowExactResolution(context)
+                        showFavoritesGroup = Prefs.isShowFavoritesGroup(context)
+                        showAllChannelsGroup = Prefs.isShowAllChannelsGroup(context)
+                        infoOkMode = Prefs.getInfoOkMode(context)
+                        playbackBufferMin = Prefs.getPlaybackBufferMin(context)
+                        autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
+                        autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
+                        favoriteUrls = Prefs.getFavoriteUrls(context)
+                        ipStackPreference = Prefs.getIpStackPreference(context)
+                        dnsMode = Prefs.getDnsMode(context)
+                        epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
+                        autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
+                        syncAudioProcessorConfig()
+                        channelDecoderVersion++
+                        autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
+                        resumeLastChannel = Prefs.isResumeLastChannel(context)
+                        homePipEnabled = Prefs.isHomePipEnabled(context)
+                        doubleBackExitEnabled = Prefs.isDoubleBackExitEnabled(context)
+                        epgRetentionDays = Prefs.getEpgRetentionDays(context)
+                        epgUpdateOnPlaylistChange = Prefs.isEpgUpdateOnPlaylistChange(context)
+                        videoDecoderMode = Prefs.getVideoDecoderMode(context)
+                        rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
+                        defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
+                        subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
+                        epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
+                        val newBindings = Prefs.getRemoteBindings(context)
+                        remoteCbs.onBindingsChanged(newBindings)
+                        val newHabits = Prefs.getRemoteSettings(context)
+                        remoteHabits = newHabits
+                        remoteCbs.onRemoteSettingsChanged(newHabits)
+                        groupConfigsVersion++
+                        notifySettings(AppStrings.tr(appLanguage, "已同步手机端配置", "Synced WebUI settings"))
+                    },
+                    onResetAllSettings = {
+                        Prefs.resetPreferencesToDefaults(context)
+                        ZapPreconnect.cancel()
+                        MulticastPrewarm.cancel()
+                        val nextLang = Prefs.getAppLanguage(context)
+                        appLanguage = nextLang
+                        AppStrings.set(nextLang)
+                        uiScale = Prefs.getUiScale(context)
+                        uiTransparencyPct = Prefs.getUiTransparencyPct(context)
+                        infoPanelTimeoutSec = Prefs.getInfoPanelTimeoutSec(context)
+                        showInfoOnZap = Prefs.isShowInfoOnZap(context)
+                        showClockInPlayer = Prefs.isShowClockInPlayer(context)
+                        showExactResolution = Prefs.isShowExactResolution(context)
+                        showFavoritesGroup = Prefs.isShowFavoritesGroup(context)
+                        showAllChannelsGroup = Prefs.isShowAllChannelsGroup(context)
+                        infoOkMode = Prefs.getInfoOkMode(context)
+                        logoPrefetchEnabled = Prefs.isLogoPrefetchEnabled(context)
+                        logoLoadEnabled = Prefs.isLogoLoadEnabled(context)
+                        LogoLoader.setLogoLoadEnabledRuntime(logoLoadEnabled)
+                        playbackBufferMin = Prefs.getPlaybackBufferMin(context)
+                        zapPreconnectEnabled = Prefs.getZapPreconnectEnabled(context)
+                        multicastPrewarmEnabled = Prefs.getMulticastPrewarmEnabled(context)
+                        jingcaiExperiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
+                        autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
+                        autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
+                        autoCheckUpdate = Prefs.isAutoCheckUpdateEnabled(context)
+                        globalUserAgent = Prefs.getGlobalUserAgent(context)
+                        globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
+                        Prefs.clearAllChannelAspectOverrides(context)
+                        videoAspectMode = Prefs.getVideoAspectMode(context)
+                        channelAspectVersion++
+                        ipStackPreference = Prefs.getIpStackPreference(context)
+                        dnsMode = Prefs.getDnsMode(context)
+                        epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
+                        autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
+                        audioOnlyMode = false
+                        applyAudioOnlyTrackSelection(player, false)
+                        syncAudioProcessorConfig()
+                        channelDecoderVersion++
+                        autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
+                        resumeLastChannel = Prefs.isResumeLastChannel(context)
+                        homePipEnabled = Prefs.isHomePipEnabled(context)
+                        doubleBackExitEnabled = Prefs.isDoubleBackExitEnabled(context)
+                        epgRetentionDays = Prefs.getEpgRetentionDays(context)
+                        epgUpdateOnPlaylistChange = Prefs.isEpgUpdateOnPlaylistChange(context)
+                        videoDecoderMode = Prefs.getVideoDecoderMode(context)
+                        rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
+                        defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
+                        subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
+                        epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
+                        remoteHabits = Prefs.getRemoteSettings(context)
+                        remoteCbs.onRemoteSettingsChanged(remoteHabits)
+                        remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
+                        groupConfigsVersion++
+                        notifySettings(AppStrings.tr(nextLang, "已还原全部默认设置", "Settings restored to defaults"))
+                    },
+                    onWebPushSource = { live, epg ->
+                        sources = Prefs.getSources(context)
+                        activeSourceId = Prefs.getActiveSourceId(context)
+                        val pushed = sources.firstOrNull { it.url == live }
+                            ?: sources.firstOrNull { it.id == activeSourceId }
+                            ?: PlaylistSource(
+                                id = PlaylistSources.newId(live),
+                                name = PlaylistSources.defaultNameForUrl(live),
+                                url = live,
+                                epgUrl = epg,
+                            )
+                        if (pushed.url.isNotBlank()) {
+                            switchToSource(pushed, closeSettingsAfter = false)
+                        } else {
+                            AutoUpdateScheduler.refreshNow(context, playlist = true, epg = epg.isNotBlank())
+                        }
+                        notifySettings(AppStrings.tr(appLanguage, "已接收手机推送播放源", "Received WebUI playlist"))
+                    },
+                    onWebPlayChannel = { targetUrl ->
+                        val targetGroupIdx = ChannelGrouper.findGroupIndexByUrl(channelGroups, targetUrl)
+                        if (targetGroupIdx != null) {
+                            playGroupAuto(targetGroupIdx)
+                            uiController.closeAll()
+                        }
+                    },
+                    onSelectSleepTimerMinutes = { minutes ->
+                        sleepTimerMinutes = minutes
+                        if (minutes <= 0) {
+                            sleepTimerEndMs = 0L
+                            sleepTimerRemainingMs = 0L
+                            notifySettings(AppStrings.tr(appLanguage, "已取消定时休眠", "Sleep timer off"))
+                        } else {
+                            val end = System.currentTimeMillis() + minutes * 60_000L
+                            sleepTimerEndMs = end
+                            sleepTimerRemainingMs = end - System.currentTimeMillis()
+                            notifySettings(
+                                AppStrings.tr(
+                                    appLanguage,
+                                    "已设置 ${minutes} 分钟后休眠关闭",
+                                    "Sleep timer set for $minutes min",
+                                )
+                            )
+                        }
+                    },
+                )
+            }
         }
 
         if (audioOnlyMode && !playback.isInPipMode) {
@@ -3695,7 +3737,7 @@ fun VideoPlayerScreen(
             }
         }
 
-        SettingsDrawer(state = settingsState, actions = settingsActions)
+        PlayerSettingsLayer(settingsState, settingsActions)
 
         AudioTrackDialog(
             visible = audioDialogOpen,
@@ -3767,7 +3809,8 @@ fun VideoPlayerScreen(
                     val line = LiveSourcePolicy.line(variant.channel)
                     val active = playbackIntent.active
                     val sameLine = catchupRequest == null && qualityDialogGroupIndex == currentGroupIndex &&
-                        active != null && player?.currentMediaItem?.mediaId == active.mediaId &&
+                        active != null && playbackIntent.isCurrent(active) &&
+                        player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId &&
                         LiveSourcePolicy.line(active.request.channel) == line
                     if (sameLine || lastQualitySelection == line) {
                         sidebarController.closeDrawer()
@@ -3783,7 +3826,7 @@ fun VideoPlayerScreen(
 
         // 底部信息卡
         val req = catchupRequest
-        Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        PlayerBannerLayer(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             val catchupConfig = req?.let {
                 CatchupConfiguration(it.startMillis, it.endMillis, catchupPositionMs)
             }
@@ -3814,7 +3857,11 @@ fun VideoPlayerScreen(
                 channelGroups.firstOrNull { g -> g.variants.any { it.channel.url == req.liveUrl } }
             } else playingGroup
 
-            val fpsResolution = FrameRateEstimator.resolve(videoFormat?.frameRate ?: -1f, inferredFrameRate, fallback = -1f)
+            // The channel badge describes the source. AFR and rendering diagnostics use output cadence.
+            val sourceFps = remember(videoFormat) {
+                videoFormat?.let { AvcFieldTiming.missingRate(it) ?: it.frameRate } ?: -1f
+            }
+            val fpsResolution = FrameRateEstimator.resolve(sourceFps, inferredFrameRate, fallback = -1f)
 
             ChannelInfoBanner(
                 state = if (playback.isInPipMode) InfoCardPolicy.State.HIDDEN else infoCardState,
@@ -3858,6 +3905,24 @@ fun VideoPlayerScreen(
             )
         }
     }
+}
+
+@Composable
+private fun PlayerLayers(content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    Box(modifier = Modifier.fillMaxSize(), content = content)
+}
+
+@Composable
+private fun PlayerBannerLayer(modifier: Modifier, content: @Composable () -> Unit) {
+    Box(modifier) { content() }
+}
+
+@Composable
+private fun PlayerSettingsLayer(
+    state: @Composable () -> SettingsUiState,
+    actions: @Composable () -> SettingsActions,
+) {
+    SettingsDrawer(state = state(), actions = actions())
 }
 
 private fun buildPrefetchLogoUrls(channels: List<Channel>, currentIndex: Int): List<String> {

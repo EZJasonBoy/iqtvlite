@@ -85,7 +85,10 @@ object FrameRateEstimator {
          */
         fun onFrameBatch(nowMs: Long, frameDelta: Int): Float? {
             if (frameDelta <= 0) return null
-            if (windowStart < 0L) { windowStart = nowMs; frames = 0 }
+            if (windowStart < 0L) {
+                windowStart = nowMs
+                return null // The first batch precedes the start of the measured interval.
+            }
             frames += frameDelta
             val elapsed = nowMs - windowStart
             if (elapsed >= windowMs) {
@@ -124,6 +127,11 @@ object FrameRateEstimator {
             if (prev == Long.MIN_VALUE) return null
             val delta = ptsUs - prev
             // 有效帧间隔：6ms (166fps) .. 100ms (10fps)，自动过滤切流跳变/重复帧/seek
+            if (delta < 0 || delta > 500_000L) {
+                reset()
+                lastPtsUs = ptsUs
+                return null
+            }
             if (delta !in 6_000L..100_000L) return null
             deltasUs[writePos] = delta
             writePos = (writePos + 1) % windowSize

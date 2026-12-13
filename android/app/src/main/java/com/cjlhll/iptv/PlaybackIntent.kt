@@ -53,6 +53,8 @@ data class StreamDefaults(val userAgent: String?, val headers: Map<String, Strin
     }
 }
 
+data class CatchupResume(val positionMs: Long, val playWhenReady: Boolean)
+
 data class PreparedPlayback(val revision: Long, val mediaId: String, val request: MediaPlaybackRequest, val endpoint: StreamEndpoint)
 data class PlaybackFailure(
     val playback: PreparedPlayback,
@@ -82,7 +84,11 @@ class PlaybackIntent {
     internal var liveAttempts = LiveSourcePolicy.Attempts()
         private set
 
+    internal val rebuildLadder = ZapRebuildPolicy.Ladder()
+    internal var rebuild: ((Boolean) -> Unit)? = null
+
     fun beginSelection(): Long {
+        rebuildLadder.clear()
         liveAttempts = LiveSourcePolicy.Attempts()
         unlistedLive = null
         selecting = true

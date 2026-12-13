@@ -2,7 +2,12 @@ package com.cjlhll.iptv
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import okhttp3.Callback
+import okhttp3.Response
+import java.io.IOException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -13,7 +18,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * 多线路并发竞速与指数退避冷却调度器（借鉴 SwiftTV Happy-Eyeballs 选路思想）：
- * - 历史健康线路（30 分钟内出过首帧且未冷却）按首帧耗时择优，零等待直连；
+ * - 历史健康线路（30 分钟内稳定播放且未冷却）按首帧耗时择优，零等待直连；
  * - 未知健康度的多线路频道并发探测最多 3 个不同主机（2.2s 超时，仅读响应头/前 4KB），
  *   首个 2xx 立刻锁定并取消其余请求；
  * - 失败线路按指数退避（30s → 60s → 180s → 300s）短期冷却，避免反复踩死链。
@@ -40,6 +45,7 @@ object StreamSourceRacer {
 
     private val probeClient: OkHttpClient by lazy {
         NetUtil.okHttpClient.newBuilder()
+            .callTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .connectTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .followRedirects(true)
@@ -175,39 +181,21 @@ object StreamSourceRacer {
         }
         return withContext(Dispatchers.IO) {
             val winner = CompletableDeferred<Int>()
-            val activeCalls = java.util.Collections.synchronizedList(ArrayList<Call>(candidates.size))
-            val result = try {
-                withTimeoutOrNull(PROBE_TIMEOUT_MS + 300L) {
-                    coroutineScope {
-                        val jobs = candidates.map { idx ->
-                            async {
-                                val endpoint = variants[idx]
-                                when (probeSingle(endpoint, activeCalls)) {
-                                    true -> {
-                                        // HTTP headers prove reachability only. Media3 records a real first frame.
-                                        if (winner.complete(idx)) {
-                                            synchronized(activeCalls) { activeCalls.forEach { runCatching { it.cancel() } } }
-                                        }
-                                    }
-                                    false -> {
-                                        if (!winner.isCompleted) {
-                                            recordFailure(endpoint)
-                                        }
-                                    }
-                                    null -> Unit
-                                }
-                            }
+            val result = withTimeoutOrNull(PROBE_TIMEOUT_MS + 300L) {
+                coroutineScope {
+                    val jobs = candidates.map { idx ->
+                        launch {
+                            val endpoint = variants[idx]
+                            if (probeSingle(endpoint)) winner.complete(idx)
+                            else if (!winner.isCompleted) recordFailure(endpoint)
                         }
-                        // 若全部失败则提前结束，不必干等超时
-                        async {
-                            jobs.forEach { it.join() }
-                            winner.complete(-1)
-                        }
-                        winner.await()
                     }
+                    launch {
+                        jobs.forEach { it.join() }
+                        winner.complete(-1)
+                    }
+                    winner.await().also { jobs.forEach { job -> job.cancel() } }
                 }
-            } finally {
-                synchronized(activeCalls) { activeCalls.forEach { runCatching { it.cancel() } } }
             }
             if (result != null && result in variants.indices) {
                 PlaybackDiagCenter.recordEvent("RACE", "winner=#${result + 1}/${variants.size}")
@@ -218,25 +206,25 @@ object StreamSourceRacer {
         }
     }
 
-    private fun probeSingle(
-        endpoint: StreamEndpoint,
-        activeCalls: MutableList<Call>,
-    ): Boolean? {
-        val request = endpoint.requestBuilder().header("Range", "bytes=0-4095").build()
-        val call = probeClient.newCall(request)
-        activeCalls.add(call)
-        return try {
-            call.execute().use { resp ->
-                if (resp.isSuccessful || resp.code == 206) {
-                    true
-                } else if (call.isCanceled()) {
-                    null
-                } else {
-                    false
+    // Cancellation belongs to this probe, never to the shared HTTP dispatcher or line health.
+    private suspend fun probeSingle(endpoint: StreamEndpoint): Boolean {
+        val request = try {
+            endpoint.requestBuilder().header("Range", "bytes=0-4095").build()
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        return suspendCancellableCoroutine { result ->
+            val call = probeClient.newCall(request)
+            result.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onResponse(call: Call, response: Response) {
+                    result.resume(response.use { it.isSuccessful })
                 }
-            }
-        } catch (_: Exception) {
-            if (call.isCanceled()) null else false
+
+                override fun onFailure(call: Call, e: IOException) {
+                    result.resume(false)
+                }
+            })
         }
     }
 }

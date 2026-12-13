@@ -50,8 +50,8 @@ class FrameRateEstimatorTest {
         assertNull(window.onFrameBatch(250L, 25))
         assertNull(window.onFrameBatch(500L, 25))
         assertNull(window.onFrameBatch(750L, 25))
-        val fps = window.onFrameBatch(1000L, 25)      // 累计 125 帧 / 1000ms = 125 → 钳到 MAX 120
-        assertEquals(FrameRateEstimator.MAX_FPS, fps!!, 0.01f)
+        val fps = window.onFrameBatch(1000L, 25)
+        assertEquals(100f, fps!!, 0.01f)
     }
 
     @Test
@@ -124,5 +124,27 @@ class FrameRateEstimatorTest {
             pts += 20_000L
         }
         assertEquals(50f, last!!, 0.05f)
+    }
+
+    @Test fun timestampDiscontinuityRelearnsNewRate() {
+        val pts = FrameRateEstimator.PtsFrameRateTracker()
+        repeat(30) { pts.onFramePtsUs(20_000L * it) }
+        assertNull(pts.onFramePtsUs(0L))
+        repeat(5) { assertNull(pts.onFramePtsUs((it+1) * 40_000L)) }
+        assertEquals(25f, pts.onFramePtsUs(240_000L)!!, 0.01f)
+    }
+
+    @Test fun diagnosticsKeepOutputSeparateFromSourceAndMode() {
+        PlaybackDiagCenter.onTune("test", "https://user:secret@example.org/private?token=123")
+        PlaybackDiagCenter.updateMeasuredFps(50f)
+        PlaybackDiagCenter.updateVideoFormat("video/avc", 1920, 1080, 25f)
+        PlaybackDiagCenter.updateAfr(true, 60f)
+        assertEquals(25f, PlaybackDiagCenter.sourceFps, 0f)
+        assertEquals(50f, PlaybackDiagCenter.videoFps, 0f)
+        assertEquals("https://example.org/…", PlaybackDiagCenter.streamUrl)
+        PlaybackDiagCenter.onTune("next", "udp://@239.1.1.1:1000")
+        assertEquals(0f, PlaybackDiagCenter.videoFps, 0f)
+        assertEquals(0f, PlaybackDiagCenter.sourceFps, 0f)
+        PlaybackDiagCenter.updateAfr(false, 0f)
     }
 }
