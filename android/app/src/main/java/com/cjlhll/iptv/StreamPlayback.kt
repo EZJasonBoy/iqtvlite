@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,6 +132,11 @@ object StreamPlayback {
 
     /** t40：当前 player 的渲染帧间隔推断 fps（无数据返回 null）。供信息卡帧率回退使用。 */
     fun inferredFrameRate(player: ExoPlayer?): Float? = player?.let { sessions[it]?.inferredFrameRate() }
+
+    // Only an explicit AFR request waits for a late PTS sample. The info card never waits.
+    suspend fun awaitFrameRate(player: ExoPlayer): Float? = sessions[player]?.let {
+        it.inferredFrameRate() ?: it.firstMeasuredFps.await()
+    }
 
     fun restore(context: Context, url: String, title: String): Channel {
         val prefs = context.getSharedPreferences("iptv_stream", Context.MODE_PRIVATE)
@@ -595,7 +601,8 @@ object StreamPlayback {
         private val reusableWindow = androidx.media3.common.Timeline.Window()
         @Volatile private var ptsMeasuredFps: Float? = null
         @Volatile private var inferredFps: Float? = null
-        @Volatile private var fpsLogged = false
+        @Volatile var firstMeasuredFps = CompletableDeferred<Float>()
+            private set
         fun inferredFrameRate(): Float? = ptsMeasuredFps ?: inferredFps
 
         override fun onVideoFrameAboutToBeRendered(
@@ -609,9 +616,11 @@ object StreamPlayback {
                 ptsMeasuredFps = measured
                 PlaybackDiagCenter.updateMeasuredFps(measured)
                 inferredFps = measured
-                if (!fpsLogged) {
-                    fpsLogged = true
-                    Log.i("IQTV-FPS", "pts_fps=${"%.2f".format(measured)} format_fps=${format.frameRate} size=${format.width}x${format.height}")
+                val first = firstMeasuredFps
+                if (!first.isCompleted && first.complete(measured)) {
+                    val sample = "pts_fps=${"%.2f".format(measured)} format_fps=${format.frameRate} size=${format.width}x${format.height}"
+                    Log.i("IQTV-FPS", sample)
+                    PlaybackDiagCenter.recordEvent("FPS", sample)
                 }
                 return
             }
@@ -702,7 +711,11 @@ object StreamPlayback {
             firstFrame = false
             audioStarted = false
             // 切台清空帧率测量器，避免旧流帧率污染新流。
-            ptsTracker.reset(); ptsMeasuredFps = null; fpsLogged = false; fpsWindow.reset(); inferredFps = null
+            ptsTracker.reset()
+            ptsMeasuredFps = null
+            firstMeasuredFps = CompletableDeferred()
+            fpsWindow.reset()
+            inferredFps = null
             bufferStart = 0L; bufferingMs = 0L; rebufferCount = 0; droppedFrames = 0
             emit("prepare", "at=$preparedAt")
         }

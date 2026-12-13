@@ -14,7 +14,6 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
-import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -1107,6 +1106,7 @@ fun VideoPlayerScreen(
     var channelDecoderVersion by remember { mutableIntStateOf(0) }
     val audioProcessor = remember { AudioSyncBoostProcessor() }
     val frameRateController = remember { FrameRateController() }
+    var renderedPlayback by remember { mutableStateOf<PreparedPlayback?>(null) }
 
     fun resolveChannelDecoderKey(ch: Channel?): String {
         ch ?: return ""
@@ -1290,6 +1290,10 @@ fun VideoPlayerScreen(
 
     fun prepareRequest(p: ExoPlayer, request: MediaPlaybackRequest, zapTracking: Boolean = true): PreparedPlayback? {
         if (request.streamUrl.isBlank()) return null
+        renderedPlayback = null
+        if (request.channel.radio) frameRateController.restoreDefault(context as? Activity)
+        inferredFrameRate = null
+        videoFormat = null
         playback.onPlaybackErrorChanged(null)
         rebuildState[0] = request
         val line = LiveSourcePolicy.line(request.channel)
@@ -1384,7 +1388,8 @@ fun VideoPlayerScreen(
     }
 
     fun releasePlayer() {
-        frameRateController.restoreDefault(context as? Activity, playerView.videoSurfaceView as? SurfaceView)
+        // Decoder rebuilds reuse the same window and SurfaceView. Keep their display timing.
+        renderedPlayback = null
         playbackIntent.suspendPlayer()
         playerView.player = null
         player?.let { StreamPlayback.release(it) }
@@ -1414,18 +1419,14 @@ fun VideoPlayerScreen(
         return text.contains("4K") || text.contains("UHD") || text.contains("2160") || text.contains("8K")
     }
 
-    fun isFormat4kOrHevc(fmt: Format?): Boolean {
-        if (fmt == null) return false
-        return fmt.width >= 2560 || fmt.height >= 1440
-    }
-
     /** 修复 P0-8 & 4K 花屏：软解降级或 4K/HEVC 切台时重建播放器以清理旧解码器 DPB 残留帧。 */
     fun ensureHardwarePlayerForNewZap(targetChannel: Channel? = null): ExoPlayer? {
         val chOverride = Prefs.getChannelDecoderOverride(context, resolveChannelDecoderKey(targetChannel))
         val wantSoft = Prefs.resolveEffectiveSoftVideo(Prefs.getVideoDecoderMode(context), chOverride)
-        val rebuild4k = Prefs.isRebuildOn4kZap(context) &&
-            (isLikely4kChannel(targetChannel) || isFormat4kOrHevc(videoFormat))
+        val rebuild4k = rebuildOn4kZap &&
+            (isLikely4kChannel(targetChannel) || player?.videoFormat?.let { it.width >= 2560 || it.height >= 1440 } == true)
         if (player != null && (playerUsesSoftVideo != wantSoft || rebuild4k)) {
+            PlaybackDiagCenter.recordEvent("ZAP", "rebuild anti4k=$rebuild4k soft=$wantSoft")
             releasePlayer()
             initializePlayer(softVideoOverride = wantSoft, prepareNow = false)
         }
@@ -1445,6 +1446,10 @@ fun VideoPlayerScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
+        val activity = context as? Activity
+        val stopObserving = if (activity != null) {
+            frameRateController.observeDisplay(activity, playerView)
+        } else null
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> initializePlayer()
@@ -1493,6 +1498,7 @@ fun VideoPlayerScreen(
                     remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    frameRateController.restoreDefault(activity)
                     releasePlayer()
                     exitInAppPip()
                 }
@@ -1501,10 +1507,28 @@ fun VideoPlayerScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            stopObserving?.invoke()
             lifecycleOwner.lifecycle.removeObserver(observer)
+            frameRateController.restoreDefault(activity)
             releasePlayer()
             exitInAppPip()
         }
+    }
+
+    // The info card's FPS poll is read-only. Replacing the media cancels the pending match.
+    LaunchedEffect(renderedPlayback, autoFrameRateEnabled, audioOnlyMode, videoFormat?.frameRate) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        if (!autoFrameRateEnabled || audioOnlyMode) {
+            frameRateController.restoreDefault(activity)
+            return@LaunchedEffect
+        }
+        val rendered = renderedPlayback ?: return@LaunchedEffect
+        delay(FrameRateController.DEBOUNCE_MS)
+        val activePlayer = player ?: return@LaunchedEffect
+        if (!playbackIntent.isCurrent(rendered)) return@LaunchedEffect
+        val fps = activePlayer.videoFormat?.frameRate?.takeIf { it > 0f }
+            ?: StreamPlayback.awaitFrameRate(activePlayer) ?: return@LaunchedEffect
+        if (playbackIntent.isCurrent(rendered)) frameRateController.match(activity, playerView, fps)
     }
 
     DisposableEffect(player) {
@@ -1520,17 +1544,11 @@ fun VideoPlayerScreen(
                 override fun onIsPlayingChanged(isPlaying: Boolean) = setScreenOn(isPlaying)
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     videoFormat = p.videoFormat
-                    val fps = videoFormat?.frameRate?.takeIf { it > 0f }
-                        ?: StreamPlayback.inferredFrameRate(p) ?: 0f
-                    frameRateController.onVideoFormatChanged(
-                        activity = activity,
-                        surfaceView = playerView.videoSurfaceView as? SurfaceView,
-                        enabled = autoFrameRateEnabled,
-                        videoFps = fps,
-                    )
                 }
                 override fun onRenderedFirstFrame() {
                     ZapTrace.onFirstFrame(SystemClock.elapsedRealtime())
+                    PlaybackDiagCenter.recordEvent("DISPLAY", "first frame afr=$autoFrameRateEnabled anti4k=$rebuildOn4kZap hz=${playerView.display?.refreshRate}")
+                    renderedPlayback = playbackIntent.active?.takeIf { it.mediaId == p.currentMediaItem?.mediaId }
                     firstFrameRendered = true
                     playerView.setKeepContentOnPlayerReset(true)
                     playerView.setShutterBackgroundColor(Color.TRANSPARENT)
@@ -1540,16 +1558,6 @@ fun VideoPlayerScreen(
                 }
                 override fun onTracksChanged(tracks: Tracks) {
                     videoFormat = p.videoFormat
-                    val fps = videoFormat?.frameRate?.takeIf { it > 0f }
-                        ?: StreamPlayback.inferredFrameRate(p) ?: 0f
-                    if (fps > 0f) {
-                        frameRateController.onVideoFormatChanged(
-                            activity = activity,
-                            surfaceView = playerView.videoSurfaceView as? SurfaceView,
-                            enabled = autoFrameRateEnabled,
-                            videoFps = fps,
-                        )
-                    }
                     audioTracks = TracksFlattening.audioTracks(tracks)
                     subtitleTracks = TracksFlattening.subtitleTracks(tracks)
                     if (subtitleOverrideGroup < 0 && !subtitleDisabled && subtitleTracks.isNotEmpty()) {
@@ -3429,19 +3437,6 @@ fun VideoPlayerScreen(
                 onToggleAutoFrameRate = { enabled ->
                     autoFrameRateEnabled = enabled
                     Prefs.setAutoFrameRateEnabled(context, enabled)
-                    if (!enabled) {
-                        frameRateController.restoreDefault(context as? Activity, playerView.videoSurfaceView as? SurfaceView)
-                        PlaybackDiagCenter.updateAfr(enabled = false, activeHz = 0f, matchedFps = 0f)
-                    } else {
-                        val fps = videoFormat?.frameRate?.takeIf { it > 0f }
-                            ?: StreamPlayback.inferredFrameRate(player) ?: 0f
-                        frameRateController.onVideoFormatChanged(
-                            activity = context as? Activity,
-                            surfaceView = playerView.videoSurfaceView as? SurfaceView,
-                            enabled = true,
-                            videoFps = fps,
-                        )
-                    }
                 },
                 onSelectAudioPassthroughMode = { mode ->
                     Prefs.setAudioPassthroughMode(context, mode)
@@ -3660,7 +3655,6 @@ fun VideoPlayerScreen(
                     dnsMode = Prefs.getDnsMode(context)
                     epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
                     autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
-                    frameRateController.restoreDefault(context as? Activity, playerView.videoSurfaceView as? SurfaceView)
                     audioOnlyMode = false
                     applyAudioOnlyTrackSelection(player, false)
                     syncAudioProcessorConfig()

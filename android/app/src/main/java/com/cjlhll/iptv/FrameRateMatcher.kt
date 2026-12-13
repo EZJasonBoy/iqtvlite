@@ -1,18 +1,11 @@
 package com.cjlhll.iptv
 
 import android.app.Activity
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.view.Display
-import android.view.Surface
-import android.view.SurfaceView
+import android.hardware.display.DisplayManager
+import android.util.Log
+import android.view.View
 import kotlin.math.abs
 
-/**
- * Pure Kotlin display-mode descriptor used by [FrameRateMatcher] so matching logic
- * stays unit-testable without an Android Display instance.
- */
 data class DisplayModeSpec(
     val modeId: Int,
     val width: Int,
@@ -20,215 +13,100 @@ data class DisplayModeSpec(
     val refreshRateHz: Float,
 )
 
-/**
- * Selects the lowest-jitter display refresh rate matching the stream frame rate
- * (exact 1x first, then integer multiple 2x..5x, keeping current resolution).
- */
 object FrameRateMatcher {
-    private const val MIN_VALID_FPS = 10f
-    private const val MAX_VALID_FPS = 120f
-    private const val EXACT_TOLERANCE_HZ = 0.12f
+    fun matches(hz: Float, fps: Float): Boolean {
+        if (fps !in 10f..120f) return false
+        val multiple = kotlin.math.round(hz / fps)
+        return multiple >= 1 && abs(hz / multiple - fps) <= 0.12f
+    }
 
+    // A 50 Hz display already renders 25 fps evenly. Switching to 25 Hz just blanks HDMI.
     fun selectBestDisplayMode(
         videoFps: Float,
         currentMode: DisplayModeSpec,
         supportedModes: List<DisplayModeSpec>,
     ): DisplayModeSpec? {
-        if (!videoFps.isFinite() || videoFps < MIN_VALID_FPS || videoFps > MAX_VALID_FPS) return null
-        if (supportedModes.isEmpty()) return null
-
-        val sameResModes = supportedModes.filter {
-            it.width == currentMode.width && it.height == currentMode.height && it.refreshRateHz > 0f
-        }
-        val pool = sameResModes.ifEmpty {
-            supportedModes.filter {
-                it.width >= currentMode.width && it.height >= currentMode.height && it.refreshRateHz > 0f
-            }
-        }
-        if (pool.isEmpty()) return null
-
-        var best: DisplayModeSpec? = null
-        var bestScore = Double.MAX_VALUE
-
-        for (candidate in pool) {
-            val hz = candidate.refreshRateHz
-            var candidateScore = Double.MAX_VALUE
-            for (mult in 1..5) {
-                val perFrameDiff = abs((hz / mult.toFloat()) - videoFps).toDouble()
-                if (perFrameDiff <= EXACT_TOLERANCE_HZ.toDouble()) {
-                    // Prefer 1x exact refresh rate first, then 2x (e.g. 25fps -> 50Hz, 29.97fps -> 59.94Hz),
-                    // with a tiny bonus for staying on the already-active mode to avoid unnecessary HDMI blanking.
-                    val multPenalty = (mult - 1) * 0.05
-                    val currentBonus = if (candidate.modeId == currentMode.modeId) -0.02 else 0.0
-                    val score = perFrameDiff + multPenalty + currentBonus
-                    if (score < candidateScore) {
-                        candidateScore = score
-                    }
-                }
-            }
-            if (candidateScore < bestScore) {
-                bestScore = candidateScore
-                best = candidate
-            }
-        }
-
-        val chosen = best ?: return null
-        return if (chosen.modeId == currentMode.modeId) null else chosen
+        if (matches(currentMode.refreshRateHz, videoFps)) return null
+        return supportedModes.asSequence()
+            .filter { it.width == currentMode.width && it.height == currentMode.height }
+            .filter { matches(it.refreshRateHz, videoFps) }
+            .minWithOrNull(compareBy<DisplayModeSpec>(
+                { kotlin.math.round(it.refreshRateHz / videoFps) },
+                { abs(it.refreshRateHz / kotlin.math.round(it.refreshRateHz / videoFps) - videoFps) },
+            ))
     }
 }
 
-/**
- * Debounced (1,200 ms) Auto Frame Rate controller that only commits a display mode switch
- * after stream FPS stabilizes, preventing HDMI blackouts while rapidly channel-surfing.
- */
-class FrameRateController(
-    private val handler: Handler = Handler(Looper.getMainLooper()),
-) {
-    private var pendingRunnable: Runnable? = null
-    @Volatile
-    private var lastAppliedFps: Float = 0f
-    @Volatile
-    private var lastAppliedHz: Float = 0f
-    @Volatile
-    private var lastModeId: Int? = null
+/** Media3 manages Surface hints. Explicit AFR controls only the main window mode. */
+class FrameRateController {
+    private var requestedModeId = 0
 
-    fun onVideoFormatChanged(
-        activity: Activity?,
-        surfaceView: SurfaceView?,
-        enabled: Boolean,
-        videoFps: Float,
-    ) {
-        cancelPending()
-        if (!enabled) {
-            if (lastModeId != null) {
-                restoreDefault(activity)
+    // Observe the actual HDMI/panel mode independently of our own requests. The
+    // system can ignore a hint, or change modes even when app AFR is disabled.
+    fun observeDisplay(activity: Activity, view: View): () -> Unit {
+        val manager = activity.getSystemService(DisplayManager::class.java)
+        var mode = view.display?.mode
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                val display = view.display ?: return
+                if (display.displayId != displayId) return
+                val next = display.mode
+                if (mode == next) return
+                mode = next
+                if (PlaybackDiagCenter.afrEnabled) {
+                    PlaybackDiagCenter.updateAfr(true, next.refreshRate, 0f)
+                }
+                report("display mode=${next.modeId} ${next.physicalWidth}x${next.physicalHeight}@${next.refreshRate}")
             }
+        }
+        manager.registerDisplayListener(listener, null)
+        return { manager.unregisterDisplayListener(listener) }
+    }
+
+    fun match(activity: Activity, view: View, fps: Float) {
+        val display = view.display ?: return
+        val current = display.mode
+        PlaybackDiagCenter.updateAfr(true, current.refreshRate, fps)
+
+        if (FrameRateMatcher.matches(current.refreshRate, fps)) return
+        val mode = FrameRateMatcher.selectBestDisplayMode(
+            fps, current.spec(), display.supportedModes.map { it.spec() },
+        )
+        if (mode == null) {
+            // Do not pin the new stream to the last channel's incompatible mode.
+            clearMode(activity)
             return
         }
-        if (activity == null || !videoFps.isFinite() || videoFps < 10f || videoFps > 120f) return
-        if (lastModeId != null && abs(lastAppliedFps - videoFps) <= 0.1f) return
-
-        val task = Runnable {
-            pendingRunnable = null
-            applyNow(activity, surfaceView, videoFps)
-        }
-        pendingRunnable = task
-        handler.postDelayed(task, DEBOUNCE_MS)
+        val window = activity.window
+        if (window.attributes.preferredDisplayModeId == mode.modeId) return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = mode.modeId }
+        requestedModeId = mode.modeId
+        report("fps=$fps mode=${mode.modeId} hz=${mode.refreshRateHz}")
     }
 
-    fun restoreDefault(activity: Activity?, surfaceView: SurfaceView? = null) {
-        cancelPending()
-        if (lastModeId == null && surfaceView == null) return
-        val hadMode = lastModeId != null
-        lastAppliedFps = 0f
-        lastAppliedHz = 0f
-        lastModeId = null
-        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
-            runCatching {
-                val lp = activity.window.attributes
-                if (lp.preferredDisplayModeId != 0) {
-                    lp.preferredDisplayModeId = 0
-                    activity.window.attributes = lp
-                }
-                if (Build.VERSION.SDK_INT >= 31) {
-                    val surface = surfaceView?.holder?.surface
-                    if (surface != null && surface.isValid) {
-                        surface.setFrameRate(
-                            0f,
-                            Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
-                            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
-                        )
-                    }
-                } else if (Build.VERSION.SDK_INT >= 30) {
-                    val surface = surfaceView?.holder?.surface
-                    if (surface != null && surface.isValid) {
-                        surface.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-                    }
-                }
+    fun restoreDefault(activity: Activity?) {
+        clearMode(activity)
+        PlaybackDiagCenter.updateAfr(false, 0f, 0f)
+    }
+
+    private fun clearMode(activity: Activity?) {
+        if (requestedModeId != 0) {
+            val window = activity?.window
+            if (window != null && window.attributes.preferredDisplayModeId == requestedModeId) {
+                window.attributes = window.attributes.apply { preferredDisplayModeId = 0 }
             }
-            if (hadMode) {
-                PlaybackDiagCenter.recordEvent("AFR", "Restored default display mode")
-            }
+            requestedModeId = 0
         }
     }
 
-    fun cancelPending() {
-        pendingRunnable?.let { handler.removeCallbacks(it) }
-        pendingRunnable = null
-    }
+    private fun android.view.Display.Mode.spec() =
+        DisplayModeSpec(modeId, physicalWidth, physicalHeight, refreshRate)
 
-    fun activeRefreshHz(): Float = lastAppliedHz
-
-    private fun applyNow(activity: Activity, surfaceView: SurfaceView?, videoFps: Float) {
-        if (activity.isFinishing || activity.isDestroyed) return
-
-        if (Build.VERSION.SDK_INT >= 31) {
-            val surface = surfaceView?.holder?.surface
-            if (surface != null && surface.isValid) {
-                runCatching {
-                    surface.setFrameRate(
-                        videoFps,
-                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                        Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
-                    )
-                }
-            }
-        } else if (Build.VERSION.SDK_INT >= 30) {
-            val surface = surfaceView?.holder?.surface
-            if (surface != null && surface.isValid) {
-                runCatching {
-                    surface.setFrameRate(
-                        videoFps,
-                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                    )
-                }
-            }
-        }
-
-        val display = runCatching {
-            if (Build.VERSION.SDK_INT >= 30) {
-                activity.display ?: @Suppress("DEPRECATION") activity.windowManager.defaultDisplay
-            } else {
-                @Suppress("DEPRECATION") activity.windowManager.defaultDisplay
-            }
-        }.getOrNull() ?: return
-
-        val activeMode = display.mode ?: return
-        val currentSpec = DisplayModeSpec(
-            modeId = activeMode.modeId,
-            width = activeMode.physicalWidth,
-            height = activeMode.physicalHeight,
-            refreshRateHz = activeMode.refreshRate,
-        )
-        val supportedSpecs = display.supportedModes.orEmpty().map { m ->
-            DisplayModeSpec(
-                modeId = m.modeId,
-                width = m.physicalWidth,
-                height = m.physicalHeight,
-                refreshRateHz = m.refreshRate,
-            )
-        }
-        val chosen = FrameRateMatcher.selectBestDisplayMode(videoFps, currentSpec, supportedSpecs)
-        if (chosen == null) {
-            lastAppliedFps = videoFps
-            lastAppliedHz = currentSpec.refreshRateHz
-            PlaybackDiagCenter.updateAfr(enabled = true, activeHz = currentSpec.refreshRateHz, matchedFps = videoFps)
-            return
-        }
-
-        val lp = activity.window.attributes
-        if (lp.preferredDisplayModeId != chosen.modeId) {
-            lp.preferredDisplayModeId = chosen.modeId
-            activity.window.attributes = lp
-        }
-        lastAppliedFps = videoFps
-        lastAppliedHz = chosen.refreshRateHz
-        lastModeId = chosen.modeId
-        PlaybackDiagCenter.updateAfr(enabled = true, activeHz = chosen.refreshRateHz, matchedFps = videoFps)
-        PlaybackDiagCenter.recordEvent(
-            "AFR",
-            "fps=${String.format(java.util.Locale.US, "%.2f", videoFps)} -> mode=${chosen.modeId} (${chosen.width}x${chosen.height}@${String.format(java.util.Locale.US, "%.2f", chosen.refreshRateHz)}Hz)"
-        )
+    private fun report(message: String) {
+        Log.i("IQTV-AFR", message)
+        PlaybackDiagCenter.recordEvent("AFR", message)
     }
 
     companion object {
