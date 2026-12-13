@@ -1,51 +1,76 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>IQTV Lite Wiki · 使用指南 / User Guide</title>
-  <link rel="icon" type="image/png" href="assets/icon-512.png" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Wiki</title>
+  <meta name="description" id="metaDescription" content="" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0a0d12" />
+  <link rel="icon" id="favicon" href="" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+  <a class="skip-link" href="#articleBody">跳到正文</a>
+
   <header class="topbar">
     <div class="topbar-left">
-      <button id="menuToggle" class="icon-btn mobile-only" aria-label="Toggle Menu">☰</button>
+      <button id="menuToggle" class="icon-btn mobile-only" type="button" aria-label="打开目录" aria-controls="sidebar" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <button id="mobileSearch" class="icon-btn mobile-only" type="button" aria-label="搜索文档">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
       <a class="brand" id="brandLink" href="#zh/home">
-        <img src="assets/logo-white-transparent.png" alt="IQTV Lite" class="brand-logo" />
+        <img id="brandLogo" class="brand-logo" src="" alt="" />
+        <span id="brandName" class="brand-name"></span>
+        <span class="brand-tag">Wiki</span>
       </a>
     </div>
+
     <div class="topbar-center">
-      <input id="searchInput" type="search" placeholder="搜索功能、快捷键、DoH、AFR、组播..." autocomplete="off" />
+      <button id="searchOpen" class="search-trigger" type="button" aria-label="搜索文档">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span id="searchTriggerText">搜索文档</span>
+        <kbd id="searchKbd">/</kbd>
+      </button>
     </div>
+
     <div class="topbar-right">
-      <button id="langToggle" class="pill-btn lang-text-btn" type="button" title="Switch to English">EN</button>
-      <a class="pill-btn ghost icon-svg-btn" id="repoLink" href="https://github.com/zqs1qiwan/iqtvlite" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub repository">
+      <button id="themeToggle" class="icon-btn" type="button" aria-label="切换主题" title="切换主题">
+        <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>
+        <svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 2.6v2.2M12 19.2v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.6 12h2.2M19.2 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+      <button id="langToggle" class="pill-btn lang-btn" type="button" title="Switch language">EN</button>
+      <a class="pill-btn ghost icon-svg-btn" id="repoLink" href="" target="_blank" rel="noopener" title="GitHub" aria-label="GitHub repository">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg>
       </a>
-      <div class="dl-dropdown">
-        <button class="pill-btn primary dl-toggle" id="topDlToggle" type="button"><span id="releaseLink">下载 APK</span> ▾</button>
-        <div class="dl-menu" id="topDlMenu">
-          <a href="https://github.com/zqs1qiwan/iqtvlite/releases/latest/download/IQTV-Lite-latest.apk" target="_blank" rel="noopener"><strong id="topDlUniT">通用版（推荐）</strong><span id="topDlUniD">Android 7.0+ · 64 位 + 32 位</span></a>
-          <a href="https://github.com/zqs1qiwan/iqtvlite/releases/download/legacy-latest/IQTV-Lite-android4-legacy-latest.apk" target="_blank" rel="noopener"><strong id="topDlLegacyT">老安卓 32 位</strong><span id="topDlLegacyD">Android 4.2 ~ 6.0</span></a>
-        </div>
+      <div class="dl-dropdown" id="dlDropdown">
+        <button class="pill-btn primary dl-toggle" id="topDlToggle" type="button"><span id="releaseLink">下载</span><span class="dl-caret">▾</span></button>
+        <div class="dl-menu" id="topDlMenu"></div>
       </div>
     </div>
   </header>
 
   <div class="layout">
-    <aside id="sidebar" class="sidebar">
-      <div class="sidebar-group-label" id="navHeading">文档目录</div>
+    <aside id="sidebar" class="sidebar" aria-label="文档目录">
+      <div class="sidebar-head">
+        <span class="sidebar-label" id="navHeading">文档目录</span>
+        <button id="sidebarClose" class="icon-btn mobile-only" type="button" aria-label="关闭目录">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
       <nav id="sidebarNav" class="nav-list"></nav>
       <div class="sidebar-footer">
-        <a id="altReadmeLink" href="https://github.com/zqs1qiwan/iqtvlite/blob/main/README.zh-CN.md" target="_blank" rel="noopener">仓库主页 (README)</a>
-        <span>·</span>
-        <a href="https://github.com/zqs1qiwan/iqtvlite/issues" target="_blank" rel="noopener">Issues</a>
+        <a id="altReadmeLink" href="" target="_blank" rel="noopener">仓库主页</a>
+        <span class="dot">·</span>
+        <a id="issuesLink" href="" target="_blank" rel="noopener">Issues</a>
       </div>
     </aside>
+    <div id="sidebarScrim" class="scrim" hidden></div>
 
     <main class="content-wrap">
-      <div id="searchResultsBanner" class="search-banner hidden"></div>
+      <div id="searchResultsBanner" class="search-banner hidden" aria-live="polite"></div>
       <div id="articleWrap" class="article-wrap">
         <article id="articleBody" class="article"></article>
       </div>
@@ -56,8 +81,29 @@
     </main>
   </div>
 
+  <div class="mobile-bar" id="mobileBar">
+    <button id="mobileNavBtn" class="mb-btn" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      <span>目录</span>
+    </button>
+    <a id="mobilePrev" class="mb-btn" href="#" aria-label="上一页">←</a>
+    <a id="mobileNext" class="mb-btn" href="#" aria-label="下一页">→</a>
+  </div>
+
+  <div id="searchOverlay" class="search-overlay hidden" role="dialog" aria-modal="true" aria-label="搜索文档">
+    <div class="search-panel">
+      <div class="search-field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m16 16 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <input id="searchInput" type="search" placeholder="搜索功能、设置、按键、报错..." autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="searchHits" />
+        <button id="searchClose" class="icon-btn" type="button" aria-label="关闭搜索">Esc</button>
+      </div>
+      <div id="searchHits" class="search-hits" role="listbox"></div>
+      <div class="search-foot"><kbd>↑</kbd><kbd>↓</kbd> <span id="searchFootSelect">选择</span> <kbd>Enter</kbd> <span id="searchFootOpen">打开</span> <kbd>Esc</kbd> <span id="searchFootClose">关闭</span></div>
+    </div>
+  </div>
+
   <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
-    <button id="lightboxClose" class="lightbox-close" aria-label="Close">×</button>
+    <button id="lightboxClose" class="lightbox-close" aria-label="关闭">×</button>
     <img id="lightboxImg" src="" alt="" />
     <div id="lightboxCaption" class="lightbox-caption"></div>
   </div>
