@@ -12,7 +12,14 @@ object M3uParser {
         val rows = result.getJSONArray("channels")
         val m3uExtras = HttpStreamAddress.extractM3uExtras(content)
         var rawStreamIdx = 0
-        val seenIds = HashSet<Long>(rows.length())
+        // Rust IDs already include the source. Disambiguate every occurrence of a repeated
+        // provider ID (including the first), so moving a row never transfers its identity.
+        val counts = HashMap<Long, Int>(rows.length())
+        for (i in 0 until rows.length()) {
+            val id = rows.getJSONObject(i).getLong("id")
+            counts[id] = (counts[id] ?: 0) + 1
+        }
+        val copies = HashMap<Long, Int>()
         return buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.getJSONObject(i)
@@ -23,12 +30,14 @@ object M3uParser {
                 text("url")?.let { urls.add(it) }
                 row.optJSONArray("altUrls")?.let { alts -> for (j in 0 until alts.length()) urls.add(alts.getString(j)) }
                 val baseId = row.getLong("id")
-                val uniqueChannelId = if (baseId != 0L && seenIds.add(baseId)) baseId else {
-                    val mixed = (baseId xor ((i + 1).toLong() * 0x9E3779B97F4A7C15UL.toLong())).let {
-                        if (it == 0L) (i + 1).toLong() else it
-                    }
-                    seenIds.add(mixed)
-                    mixed
+                val uniqueChannelId = if (baseId != 0L && counts[baseId] == 1) baseId else {
+                    val key = listOf(text("name"), text("group"), text("tvgName"), ua, text("referrer"),
+                        m3uExtras.perEntryHeaders.getOrNull(rawStreamIdx)?.toSortedMap()?.toString(),
+                        urls.sorted().joinToString("\n")).joinToString("\u0001") { it.orEmpty() }
+                    val distinct = RustBridge.stableId(baseId, key)
+                    val copy = copies[distinct] ?: 0
+                    copies[distinct] = copy + 1
+                    if (copy == 0) distinct else RustBridge.stableId(distinct, "copy:$copy")
                 }
                 for (url in urls) {
                     val idx = rawStreamIdx++
@@ -73,6 +82,7 @@ object M3uParser {
                         referrer = address.referrer,
                         customHeaders = address.headers,
                         entryIndex = i,
+                        catchupDays = row.optJSONObject("catchup")?.optInt("days")?.takeIf { it > 0 },
                         radio = row.optBoolean("radio", false),
                         groups = parsedGroups,
                     ))

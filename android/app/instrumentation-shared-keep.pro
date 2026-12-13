@@ -58,6 +58,16 @@
     androidx.media3.common.AudioAttributes$Builder setUsage(int);
 }
 -keep class androidx.media3.common.AudioAttributes
+-keep class androidx.media3.common.DataReader
+-keepclassmembers class androidx.media3.common.DataReader {
+    int read(byte[],int,int);
+}
+-keep class androidx.media3.common.Format$Builder
+-keepclassmembers class androidx.media3.common.Format$Builder {
+    <init>();
+    androidx.media3.common.Format build();
+    androidx.media3.common.Format$Builder setSampleMimeType(java.lang.String);
+}
 -keep class androidx.media3.common.Format
 -keepclassmembers class androidx.media3.common.Format {
     java.lang.String sampleMimeType;
@@ -66,6 +76,11 @@
 -keepclassmembers class androidx.media3.common.Player {
     void addAnalyticsListener(androidx.media3.exoplayer.analytics.AnalyticsListener);
     void setAudioAttributes(androidx.media3.common.AudioAttributes,boolean);
+}
+-keep class androidx.media3.common.util.ParsableByteArray
+-keepclassmembers class androidx.media3.common.util.ParsableByteArray {
+    <init>(byte[]);
+    void readBytes(byte[],int,int);
 }
 -keep class androidx.media3.common.util.UnstableApi
 -keep class androidx.media3.exoplayer.DecoderReuseEvaluation
@@ -82,6 +97,15 @@
 -keep class androidx.media3.exoplayer.analytics.AnalyticsListener$EventTime
 -keep class androidx.media3.exoplayer.analytics.AnalyticsListener
 -keep class androidx.media3.exoplayer.audio.AudioSink$AudioTrackConfig
+-keep class androidx.media3.extractor.TrackOutput$CryptoData
+-keep class androidx.media3.extractor.TrackOutput
+-keepclassmembers class androidx.media3.extractor.TrackOutput {
+    <init>(androidx.media3.extractor.TrackOutput);
+    void format(androidx.media3.common.Format);
+    void reset();
+    void sampleData(androidx.media3.common.util.ParsableByteArray,int);
+    void sampleMetadata(long,int,int,int,androidx.media3.extractor.TrackOutput$CryptoData);
+}
 -keep class androidx.tracing.Trace
 -keepclassmembers class androidx.tracing.Trace {
     void beginSection(java.lang.String);
@@ -89,6 +113,7 @@
     void forceEnableAppTracing();
 }
 -keep class com.cjlhll.iptv.AudioDiagnosticFields { *; }
+-keep class com.cjlhll.iptv.AvcTsTrackOutput { *; }
 -keep class com.cjlhll.iptv.CatchupPlayRequest { *; }
 -keep class com.cjlhll.iptv.Channel { *; }
 -keep class com.cjlhll.iptv.ChannelGrouper { *; }
@@ -96,15 +121,18 @@
 -keep class com.cjlhll.iptv.EpgLoadResult { *; }
 -keep class com.cjlhll.iptv.EpgProgram { *; }
 -keep class com.cjlhll.iptv.EpgRepository { *; }
+-keep class com.cjlhll.iptv.EpgSqlStore { *; }
 -keep class com.cjlhll.iptv.LiveOwnerView { *; }
 -keep class com.cjlhll.iptv.M3uParser { *; }
 -keep class com.cjlhll.iptv.MediaPlaybackRequest { *; }
+-keep class com.cjlhll.iptv.NowProgramUi { *; }
 -keep class com.cjlhll.iptv.PlaybackFailure { *; }
 -keep class com.cjlhll.iptv.PlaybackIntent$Companion { *; }
 -keep class com.cjlhll.iptv.PlaybackIntent { *; }
 -keep class com.cjlhll.iptv.PlaylistApplication { *; }
 -keep class com.cjlhll.iptv.PlaylistCommit { *; }
 -keep class com.cjlhll.iptv.PlaylistSelection { *; }
+-keep class com.cjlhll.iptv.Prefs { *; }
 -keep class com.cjlhll.iptv.PreparedPlayback { *; }
 -keep class com.cjlhll.iptv.ReturnToLive { *; }
 -keep class com.cjlhll.iptv.SourceConfigLanServer$Info { *; }
@@ -159,6 +187,8 @@
 -keepclassmembers class kotlin.Pair {
     java.lang.Object component1();
     java.lang.Object component2();
+    java.lang.Object getFirst();
+    java.lang.Object getSecond();
 }
 -keep class kotlin.ReplaceWith
 -keep class kotlin.Result$Companion
@@ -173,12 +203,21 @@
     java.lang.Object createFailure(java.lang.Throwable);
     void throwOnFailure(java.lang.Object);
 }
+-keep class kotlin.TuplesKt
+-keepclassmembers class kotlin.TuplesKt** {
+    kotlin.Pair to(java.lang.Object,java.lang.Object);
+}
 -keep class kotlin.Unit
 -keepclassmembers class kotlin.Unit {
     kotlin.Unit INSTANCE;
 }
+-keep class kotlin.collections.ArraysKt
+-keepclassmembers class kotlin.collections.ArraysKt** {
+    java.util.List toList(java.lang.Object[]);
+}
 -keep class kotlin.collections.CollectionsKt
 -keepclassmembers class kotlin.collections.CollectionsKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -189,6 +228,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__CollectionsJVMKt
 -keepclassmembers class kotlin.collections.CollectionsKt__CollectionsJVMKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -199,6 +239,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__CollectionsKt
 -keepclassmembers class kotlin.collections.CollectionsKt__CollectionsKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -209,6 +250,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__IterablesKt
 -keepclassmembers class kotlin.collections.CollectionsKt__IterablesKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -219,6 +261,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__IteratorsJVMKt
 -keepclassmembers class kotlin.collections.CollectionsKt__IteratorsJVMKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -229,6 +272,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__IteratorsKt
 -keepclassmembers class kotlin.collections.CollectionsKt__IteratorsKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -239,6 +283,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__MutableCollectionsJVMKt
 -keepclassmembers class kotlin.collections.CollectionsKt__MutableCollectionsJVMKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -249,6 +294,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__MutableCollectionsKt
 -keepclassmembers class kotlin.collections.CollectionsKt__MutableCollectionsKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -259,6 +305,7 @@
 }
 -keep class kotlin.collections.CollectionsKt__ReversedViewsKt
 -keepclassmembers class kotlin.collections.CollectionsKt__ReversedViewsKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -269,6 +316,7 @@
 }
 -keep class kotlin.collections.CollectionsKt___CollectionsJvmKt
 -keepclassmembers class kotlin.collections.CollectionsKt___CollectionsJvmKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -279,6 +327,7 @@
 }
 -keep class kotlin.collections.CollectionsKt___CollectionsKt
 -keepclassmembers class kotlin.collections.CollectionsKt___CollectionsKt** {
+    int collectionSizeOrDefault(java.lang.Iterable,int);
     java.lang.Object firstOrNull(java.util.List);
     java.lang.Object single(java.util.List);
     java.util.List emptyList();
@@ -286,6 +335,13 @@
     java.util.List listOf(java.lang.Object[]);
     java.util.List plus(java.util.Collection,java.lang.Object);
     java.util.List toMutableList(java.util.Collection);
+}
+-keep class kotlin.collections.MapsKt
+-keepclassmembers class kotlin.collections.MapsKt** {
+    int mapCapacity(int);
+    java.lang.Object getValue(java.util.Map,java.lang.Object);
+    java.util.Map emptyMap();
+    java.util.Map mapOf(kotlin.Pair);
 }
 -keep class kotlin.coroutines.AbstractCoroutineContextElement
 -keep class kotlin.coroutines.Continuation
@@ -441,6 +497,10 @@
     java.util.List values(java.lang.String);
     okhttp3.Headers$Builder newBuilder();
     okhttp3.Headers$Companion Companion;
+}
+-keep class kotlin.ranges.RangesKt
+-keepclassmembers class kotlin.ranges.RangesKt** {
+    int coerceAtLeast(int,int);
 }
 -keep class kotlin.reflect.KCallable
 -keepclassmembers class kotlin.reflect.KCallable {

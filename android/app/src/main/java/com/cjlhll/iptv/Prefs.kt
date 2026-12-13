@@ -145,16 +145,25 @@ object Prefs {
         return getPrefs(context).getString(KEY_PLAYLIST_FILE_NAME, null)
     }
 
-    fun setPlaylistFileName(context: Context, fileName: String) {
-        getPrefs(context).edit().putString(KEY_PLAYLIST_FILE_NAME, fileName).apply()
+    fun commitPlaylistRefresh(context: Context, fileName: String, version: Long) {
+        getPrefs(context).edit()
+            .putString(KEY_PLAYLIST_FILE_NAME, fileName)
+            .putLong(KEY_SOURCE_VERSION, version)
+            .apply()
     }
 
-    /** 单 Editor 原子提交源元组（live/epg/playlist 指针），避免三次 apply 的中间态（R03 边界）。 */
-    fun setSourceConfig(context: Context, live: String, epg: String, fileName: String) {
+    @Synchronized
+    fun activateSource(context: Context, source: PlaylistSource, fileName: String, version: Long, removeId: String?) {
+        val current = getSources(context)
+        val catalog = if (removeId == null) current else PlaylistSources.remove(current, removeId)
+        val updated = PlaylistSources.upsert(catalog, source)
         getPrefs(context).edit()
-            .putString(KEY_LIVE_SOURCE, live)
-            .putString(KEY_EPG_SOURCE, epg)
+            .putString(KEY_PLAYLIST_SOURCES, PlaylistSources.serialize(updated))
+            .putString(KEY_ACTIVE_SOURCE_ID, source.id)
+            .putString(KEY_LIVE_SOURCE, source.url)
+            .putString(KEY_EPG_SOURCE, source.epgUrl)
             .putString(KEY_PLAYLIST_FILE_NAME, fileName)
+            .putLong(KEY_SOURCE_VERSION, version)
             .apply()
     }
 
@@ -436,26 +445,14 @@ object Prefs {
         editor.apply()
     }
 
-    fun setActiveSource(
-        context: Context,
-        sourceId: String,
-        epgOverride: String? = null,
-    ): PlaylistSource? {
-        val list = getSources(context)
-        val target = list.firstOrNull { it.id == sourceId } ?: return null
-        val effectiveEpg = epgOverride?.trim()?.takeIf { it.isNotBlank() } ?: target.epgUrl
-        val fileName = PlaylistCache.fileNameForSource(target.url)
-        getPrefs(context).edit()
-            .putString(KEY_ACTIVE_SOURCE_ID, target.id)
-            .putString(KEY_LIVE_SOURCE, target.url)
-            .putString(KEY_EPG_SOURCE, effectiveEpg)
-            .putString(KEY_PLAYLIST_FILE_NAME, fileName)
-            .apply()
-        return target
+    /** Save a pending WebUI entry without redirecting startup to an untested playlist. */
+    fun saveCatalog(context: Context, sources: List<PlaylistSource>) {
+        getPrefs(context).edit().putString(KEY_PLAYLIST_SOURCES, PlaylistSources.serialize(sources)).apply()
     }
 
-    /** 将从 M3U 头自动识别到的 EPG 写回当前激活源与 `KEY_EPG_SOURCE`，避免 `setActiveSource` 覆盖成空串。 */
-    fun persistDetectedEpgForActiveSource(context: Context, detectedEpg: String) {
+    @Synchronized
+    fun persistDetectedEpgForActiveSource(context: Context, detectedEpg: String, expectedVersion: Long) {
+        if (getSourceVersion(context) != expectedVersion || getEpgSource(context).isNotBlank()) return
         val trimmed = detectedEpg.trim()
         if (trimmed.isBlank()) return
         setEpgSource(context, trimmed)

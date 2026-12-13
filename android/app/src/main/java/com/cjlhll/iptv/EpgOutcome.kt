@@ -5,12 +5,14 @@ sealed class EpgLoadResult {
     abstract val sourceId: String
 
     data class Success(override val sourceId: String, val data: EpgData) : EpgLoadResult()
+    data class Alternate(override val sourceId: String, val actualSource: String, val data: EpgData) : EpgLoadResult()
     data class CacheFallback(override val sourceId: String, val data: EpgData) : EpgLoadResult()
     data class Failure(override val sourceId: String, val reason: String?) : EpgLoadResult()
 
     val dataOrNull: EpgData?
         get() = when (this) {
             is Success -> data
+            is Alternate -> data
             is CacheFallback -> data
             is Failure -> null
         }

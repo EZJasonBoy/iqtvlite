@@ -151,10 +151,6 @@ fun MainScreen() {
                 userAgent = sourceUa,
             )
         }
-        val previousActiveId = Prefs.getActiveSourceId(context)
-        Prefs.saveSources(context, PlaylistSources.upsert(currentList, upsertItem), previousActiveId)
-        syncInputsFromPrefs()
-
         sourceCall?.cancel()
         sourceJob?.cancel()
         requestGeneration += 1
@@ -203,14 +199,11 @@ fun MainScreen() {
                     return@launch
                 }
                 val committed = withContext(Dispatchers.IO) {
-                    SourceStore.commitSource(context, trimmedUrl, effectiveEpg, content, expectedVersion)
+                    SourceStore.activate(context, upsertItem.copy(epgUrl = effectiveEpg), content, expectedVersion)
                 }
                 if (generation != requestGeneration) return@launch
                 if (!committed) throw IOException("Unable to save playlist cache")
-                Prefs.saveSources(context, PlaylistSources.upsert(Prefs.getSources(context), upsertItem), upsertItem.id)
-                if (trimmedEpg.isBlank() && effectiveEpg.isNotBlank()) {
-                    Prefs.persistDetectedEpgForActiveSource(context, effectiveEpg)
-                }
+                syncInputsFromPrefs()
                 val (lastUrl, lastTitle) = if (Prefs.isResumeLastChannel(context)) {
                     Prefs.getLastChannel(context)
                 } else {

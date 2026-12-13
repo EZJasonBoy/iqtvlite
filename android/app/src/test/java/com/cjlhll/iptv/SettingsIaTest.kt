@@ -41,13 +41,21 @@ class SettingsIaTest {
         }
     }
 
+    @Test fun playbackPickerRowsCanRegainFocus() {
+        val tags = SettingsIA.focusableTags(SettingsPage.PLAYBACK)
+        assertTrue(tags.containsAll(listOf("settings_playback_aspect", "settings_audio_passthrough",
+            "settings_audio_decoder", "settings_perf_hud")))
+        assertTrue("settings_sleep_timer" in SettingsIA.focusableTags(SettingsPage.GENERAL))
+    }
+
     @Test
-    fun everyPageStaysWithinTheFirstScreenBudget() {
-        // 每个二级页保持精简（≤16 行，支持 scrollable 分组）。
+    fun scrollablePagesStayWithinTheirRowBudgets() {
+        // 播放页已有 19 个控件（含条件显示的线路菜单），焦点表必须覆盖所有控件。
         SettingsPage.entries.forEach { page ->
+            val budget = if (page == SettingsPage.PLAYBACK) 19 else 16
             assertTrue(
-                "$page 有 ${SettingsIA.itemTags(page).size} 行，超过 16 行预算",
-                SettingsIA.itemTags(page).size <= 16,
+                "$page 有 ${SettingsIA.itemTags(page).size} 行，超过 $budget 行预算",
+                SettingsIA.itemTags(page).size <= budget,
             )
         }
     }

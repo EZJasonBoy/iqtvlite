@@ -3,7 +3,7 @@
 
   var state = { lang: "zh", pageId: "home", section: "" };
   var openGroups = {};
-  var searchIndex = null;
+  var searchIndexes = {};
   var searchActive = 0;
   var latestVersion = "";
   var THEME_KEY = "wiki-theme";
@@ -93,8 +93,11 @@
      --------------------------------------------------------- */
   function parseHash() {
     var raw = (window.location.hash || "").replace(/^#/, "");
-    if (!raw) return;
-    var parts = raw.split("/");
+    var parts = raw.split("/").map(function (part) {
+      try { return decodeURIComponent(part); } catch (e) { return part; }
+    });
+    state.pageId = "home";
+    state.section = "";
     if (parts[0] === "zh" || parts[0] === "en") {
       state.lang = parts[0];
       if (parts[1]) state.pageId = parts[1];
@@ -106,7 +109,7 @@
   }
 
   function setHash(lang, pageId, section) {
-    var h = "#" + lang + "/" + pageId + (section ? "/" + section : "");
+    var h = "#" + lang + "/" + pageId + (section ? "/" + encodeURIComponent(section) : "");
     if (window.location.hash === h) {
       renderAll();
       return;
@@ -201,7 +204,6 @@
     if (footSelect) footSelect.textContent = m.searchSelect || (isZh ? "选择" : "select");
     if (footOpen) footOpen.textContent = m.searchOpenHint || (isZh ? "打开" : "open");
     if (footClose) footClose.textContent = m.searchCloseHint || (isZh ? "关闭" : "close");
-    searchIndex = null;
     applyLatestVersion();
   }
 
@@ -230,7 +232,10 @@
     var m = meta();
     if (!m.releasesApi || !window.fetch) return;
     var cached = "";
-    try { cached = sessionStorage.getItem("wiki_latest_ver") || ""; } catch (e) {}
+    try {
+      if (Date.now() - Number(sessionStorage.getItem("wiki_latest_at")) < 300000)
+        cached = sessionStorage.getItem("wiki_latest_ver") || "";
+    } catch (e) {}
     if (cached) {
       latestVersion = cached;
       applyLatestVersion();
@@ -242,7 +247,7 @@
         var tag = data && typeof data.tag_name === "string" ? data.tag_name.trim() : "";
         if (!/^v?\d+\.\d+/.test(tag)) return;
         latestVersion = tag;
-        try { sessionStorage.setItem("wiki_latest_ver", tag); } catch (e) {}
+        try { sessionStorage.setItem("wiki_latest_ver", tag); sessionStorage.setItem("wiki_latest_at", Date.now()); } catch (e) {}
         applyLatestVersion();
       })
       .catch(function () {});
@@ -351,8 +356,9 @@
   function addHeadingAnchors() {
     var used = {};
     articleBody.querySelectorAll("h2, h3").forEach(function (h) {
-      if (h.id) return;
-      h.id = uniqueId(slugify(h.textContent), used);
+      // Keep links shared before stable bilingual section IDs were introduced.
+      var legacyId = uniqueId(slugify(h.textContent), used);
+      if (state.section === legacyId) state.section = h.id;
       var a = document.createElement("a");
       a.className = "anchor";
       a.href = "#" + state.lang + "/" + state.pageId + "/" + h.id;
@@ -444,8 +450,8 @@
 
     if (state.section) {
       var target = document.getElementById(state.section);
-      if (target) {
-        setTimeout(function () { target.scrollIntoView({ block: "start" }); }, 40);
+      if (target && articleBody.contains(target)) {
+        requestAnimationFrame(function () { target.scrollIntoView({ block: "start" }); });
         return;
       }
     }
@@ -545,19 +551,18 @@
      Search
      --------------------------------------------------------- */
   function textOf(root) {
-    var html = String(root.innerHTML || "").replace(/<\/(p|li|tr|td|th|h[1-6]|div|pre|table|ul|ol)>/gi, " ");
-    var tmp = document.createElement("div");
-    tmp.innerHTML = html;
-    return (tmp.textContent || "").replace(/\s+/g, " ").trim();
+    return (root.textContent || "").replace(/\s+/g, " ").trim();
   }
 
   function buildSearchIndex() {
-    if (searchIndex) return searchIndex;
+    if (searchIndexes[state.lang]) return searchIndexes[state.lang];
     var pages = currentPages();
     var items = [];
     pages.forEach(function (page) {
-      var container = document.createElement("div");
-      container.innerHTML = page.html || "";
+      // Detached template content does not download every screenshot on the first keystroke.
+      var template = document.createElement("template");
+      template.innerHTML = page.html || "";
+      var container = template.content;
       var title = page.title || "";
       var sections = container.querySelectorAll("h2");
       if (!sections.length) {
@@ -568,7 +573,7 @@
         return;
       }
       sections.forEach(function (h, i) {
-        var id = h.id || slugify(h.textContent);
+        var id = h.id;
         var buf = [];
         var node = h.nextElementSibling;
         while (node && node.tagName !== "H2") {
@@ -581,7 +586,10 @@
         });
       });
     });
-    searchIndex = items;
+    items.forEach(function (item) {
+      item.haystack = (item.pageTitle + " " + item.sectionTitle + " " + item.text).toLowerCase();
+    });
+    searchIndexes[state.lang] = items;
     return items;
   }
 
@@ -592,7 +600,7 @@
     var terms = q.split(/\s+/).filter(Boolean);
     var hits = [];
     items.forEach(function (item) {
-      var hay = (item.pageTitle + " " + item.sectionTitle + " " + item.text).toLowerCase();
+      var hay = item.haystack;
       var score = 0;
       var all = true;
       terms.forEach(function (t) {

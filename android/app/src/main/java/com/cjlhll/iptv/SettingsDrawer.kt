@@ -3174,7 +3174,7 @@ private fun SettingsPlaybackPage(
             RowGap()
             SettingsToggleRow(
                 title = t("自动帧率匹配 (AFR)", "Auto Frame Rate (AFR)"),
-                subtitle = t("按片源自动匹配 25/50/60Hz 刷新率", "Matches TV refresh rate to stream"),
+                subtitle = t("按片源匹配刷新率，部分电视可能短暂黑屏", "Matching refresh rate may briefly blank the screen"),
                 checked = autoFrameRateEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_auto_frame_rate"),

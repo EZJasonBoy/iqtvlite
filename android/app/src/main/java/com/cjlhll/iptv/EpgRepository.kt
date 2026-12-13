@@ -60,7 +60,7 @@ object EpgRepository {
         if (!force && !hasSql && raw.exists()) {
             val migrated = runCatching {
                 val parsed = XmlTvParser.parseFile(raw)
-                EpgSqlStore.replaceAll(context, source, parsed)
+                if (!EpgSqlStore.replaceAll(context, source, parsed)) return@runCatching false
                 legacySer.delete()
                 true
             }.getOrDefault(false)
@@ -95,22 +95,23 @@ object EpgRepository {
                 }
                 return XmlTvParser.parseFile(candidate)
             }
-            val parsed = try {
-                downloadAndParse(source)
+            val (actual, parsed) = try {
+                source to downloadAndParse(source)
             } catch (primaryErr: Exception) {
                 val fallbackUrl = BackgroundSourceUpdater.DEFAULT_FALLBACK_EPG_URL
                 if (source.equals(fallbackUrl, ignoreCase = true) || hasSql) {
                     throw primaryErr
                 }
                 Log.w("EPG", "primary EPG failed (${primaryErr.message}), falling back to default EPG")
-                downloadAndParse(fallbackUrl)
+                fallbackUrl to downloadAndParse(fallbackUrl)
             }
-            if (!EpgSqlStore.replaceAll(context, source, parsed)) {
+            if (!EpgSqlStore.replaceAll(context, actual, parsed, requestedSource = source)) {
                 return@withContext EpgLoadResult.Failure(source, "source changed before commit")
             }
             // 清理占空间的旧版 Java .ser 文件
             if (legacySer.exists()) runCatching { legacySer.delete() }
-            EpgLoadResult.Success(source, SQL_READY_SENTINEL)
+            if (actual == source) EpgLoadResult.Success(source, SQL_READY_SENTINEL)
+            else EpgLoadResult.Alternate(source, actual, SQL_READY_SENTINEL)
         } catch (e: Exception) {
             Log.w("EPG", "refresh failed type=${e.javaClass.simpleName}")
             if (hasSql || EpgSqlStore.ensureIndexLoaded(context, source)) {

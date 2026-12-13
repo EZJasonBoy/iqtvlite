@@ -40,6 +40,31 @@ internal object LiveSourcePolicy {
             .takeIf { it >= 0 }
     }
 
+    /** One budget per user selection. Retrying or rebuilding a player keeps that budget. */
+    sealed interface Recovery {
+        data class Switch(val from: Int, val to: Int) : Recovery
+        data object Refresh : Recovery
+        data object Stop : Recovery
+    }
+
+    class Attempts {
+        private val tried = mutableSetOf<Line>()
+        private var refreshed = false
+
+        fun onFailure(group: ChannelGroup?, failed: Line, errorCode: String): Recovery {
+            if (group != null && group.variants.size > 1) {
+                val from = group.variants.indexOfFirst { line(it.channel) == failed }
+                if (from < 0) return Recovery.Stop
+                tried.add(failed)
+                val to = nextIndex(group, from, tried) ?: return Recovery.Stop
+                return Recovery.Switch(from, to)
+            }
+            if (refreshed || errorCode == "FIRST_FRAME_TIMEOUT") return Recovery.Stop
+            refreshed = true
+            return Recovery.Refresh
+        }
+    }
+
     fun hasSevereLoss(sample: RtpDiagnostics.Snapshot, streamUrl: String): Boolean =
         streamUrl.startsWith("rtp://", ignoreCase = true) && sample.uri == streamUrl &&
             sample.receivedPackets >= 100 && sample.lossPercent >= FirstFrameWatchdogPolicy.SEVERE_RTP_LOSS_PERCENT
@@ -53,8 +78,19 @@ internal object LiveSourcePolicy {
         return "${playlist.length}:$playlist${group.key}"
     }
 
-    fun preferredIndex(context: Context, group: ChannelGroup): Int? =
-        preferredIndex(group, preferences(context).getString(key(context, group), null))
+    fun preferredIndex(context: Context, group: ChannelGroup): Int? {
+        if (group.variants.size < 2) return null
+        val prefs = preferences(context)
+        val current = key(context, group)
+        val saved = prefs.getString(current, null)
+        if (saved != null || !group.key.startsWith("station:")) return preferredIndex(group, saved)
+        // Old row numbers are only a lookup hint. Require a matching full stream fingerprint.
+        val old = current.removeSuffix(group.key) + "entry:${group.defaultChannel.entryIndex}"
+        val fingerprint = prefs.getString(old, null) ?: return null
+        val index = preferredIndex(group, fingerprint) ?: return null
+        prefs.edit().putString(current, fingerprint).apply()
+        return index
+    }
 
     fun remember(context: Context, group: ChannelGroup, line: Line) {
         val prefs = preferences(context)

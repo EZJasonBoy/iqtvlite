@@ -28,13 +28,13 @@ class ChannelSearchEngineTest {
     @Test
     fun pinyinInitialsMatchChineseSatelliteChannels() {
         val groups = makeGroups()
-        val numbers = groups.mapIndexed { i, g -> g.defaultChannel.url to (i + 1) }.toMap()
+        val index = ChannelSearchEngine.Index(groups)
 
-        val bj = ChannelSearchEngine.search(groups, numbers, "bjws")
+        val bj = index.search("bjws")
         assertTrue(bj.isNotEmpty())
         assertEquals("北京卫视", bj.first().channel.title)
 
-        val hn = ChannelSearchEngine.search(groups, numbers, "HNWS")
+        val hn = index.search("HNWS")
         assertTrue(hn.isNotEmpty())
         assertEquals("湖南卫视4K", hn.first().channel.title)
     }
@@ -42,17 +42,17 @@ class ChannelSearchEngineTest {
     @Test
     fun keywordAndNumberSearchRankExactFirst() {
         val groups = makeGroups()
-        val numbers = groups.mapIndexed { i, g -> g.defaultChannel.url to (i + 1) }.toMap()
+        val index = ChannelSearchEngine.Index(groups)
 
-        val cctv5 = ChannelSearchEngine.search(groups, numbers, "cctv5")
+        val cctv5 = index.search("cctv5")
         assertEquals("CCTV-5 体育", cctv5.first().channel.title)
 
-        val exactNum = ChannelSearchEngine.search(groups, numbers, "5")
+        val exactNum = index.search("5")
         assertEquals(5, exactNum.first().channelNumber)
         assertEquals("CCTV-16 奥林匹克", exactNum.first().channel.title)
 
-        val grp = ChannelSearchEngine.search(groups, numbers, "卫视频道")
+        val grp = index.search("卫视频道")
         assertEquals(2, grp.size)
-        assertTrue(ChannelSearchEngine.search(groups, numbers, "   ").isEmpty())
+        assertTrue(index.search("   ").isEmpty())
     }
 }

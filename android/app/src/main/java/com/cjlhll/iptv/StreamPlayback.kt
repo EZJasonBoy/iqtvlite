@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -59,7 +60,7 @@ object StreamPlayback {
     }
     private val sessions = java.util.WeakHashMap<ExoPlayer, Metrics>()
     /** 记录无标准后缀但经链式 302 指向 HLS/DASH 的地址（URL -> MIME），下次切台 0ms 直走对应 MediaSource。 */
-    private val streamMimeHintCache = LinkedHashMap<String, String>()
+    private val streamMimeHintCache = LinkedHashMap<StreamEndpoint, String>()
 
     internal fun nextMimeFallback(
         streamUrl: String,
@@ -110,11 +111,11 @@ object StreamPlayback {
         currentMimeHint = if (alreadyHlsHinted) androidx.media3.common.MimeTypes.APPLICATION_M3U8 else null,
     ) == androidx.media3.common.MimeTypes.APPLICATION_M3U8
 
-    private fun cachedMimeHint(url: String): String? = synchronized(streamMimeHintCache) {
+    private fun cachedMimeHint(url: StreamEndpoint): String? = synchronized(streamMimeHintCache) {
         streamMimeHintCache[url]
     }
 
-    private fun rememberMimeHint(url: String, mimeType: String) = synchronized(streamMimeHintCache) {
+    private fun rememberMimeHint(url: StreamEndpoint, mimeType: String) = synchronized(streamMimeHintCache) {
         if (streamMimeHintCache.size >= 256 && !streamMimeHintCache.containsKey(url)) {
             val it = streamMimeHintCache.entries.iterator()
             if (it.hasNext()) {
@@ -125,12 +126,17 @@ object StreamPlayback {
         streamMimeHintCache[url] = mimeType
     }
 
-    private fun clearMimeHint(url: String) = synchronized(streamMimeHintCache) {
+    private fun clearMimeHint(url: StreamEndpoint) = synchronized(streamMimeHintCache) {
         streamMimeHintCache.remove(url)
     }
 
     /** t40：当前 player 的渲染帧间隔推断 fps（无数据返回 null）。供信息卡帧率回退使用。 */
     fun inferredFrameRate(player: ExoPlayer?): Float? = player?.let { sessions[it]?.inferredFrameRate() }
+
+    // Only an explicit AFR request waits for a late PTS sample. The info card never waits.
+    suspend fun awaitFrameRate(player: ExoPlayer): Float? = sessions[player]?.let {
+        it.inferredFrameRate() ?: it.firstMeasuredFps.await()
+    }
 
     fun restore(context: Context, url: String, title: String): Channel {
         val prefs = context.getSharedPreferences("iptv_stream", Context.MODE_PRIVATE)
@@ -178,10 +184,8 @@ object StreamPlayback {
     /** 应用内画中画辅助播放器准备：共享 UA / Header 规则，静音且跳过主路径探针与看门狗。 */
     fun prepareAuxiliaryMutedPlayer(player: ExoPlayer, context: Context, channel: Channel) {
         val req = MediaPlaybackRequest(channel)
-        val activeSrcUa = Prefs.getActiveSource(context)?.userAgent?.takeIf { it.isNotBlank() }
-        val globalUa = activeSrcUa ?: Prefs.getGlobalUserAgent(context).takeIf { it.isNotBlank() }
-        val globalHeaders = PlaylistSources.parseCustomHeaders(Prefs.getGlobalCustomHeaders(context))
-        val headers = req.httpHeaders(globalUserAgent = globalUa, globalCustomHeaders = globalHeaders)
+        val endpoint = StreamDefaults.current(context).resolve(req)
+        val headers = endpoint.headers
         val experiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
         val http: androidx.media3.datasource.DataSource.Factory =
             if (JingcaiExperiment.usePlatformHttpDataSource(experiment)) {
@@ -203,7 +207,7 @@ object StreamPlayback {
             .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, true)
             .build()
         val auxItem = MediaItem.Builder().setUri(req.streamUrl).apply {
-            cachedMimeHint(req.streamUrl)?.let { setMimeType(it) }
+            cachedMimeHint(endpoint)?.let { setMimeType(it) }
         }.build()
         player.setMediaSource(createMediaSource(factory, dataSourceFactory, auxItem))
         player.prepare()
@@ -237,7 +241,7 @@ object StreamPlayback {
                 onFailure: (PlaybackFailure) -> Unit = {}): PreparedPlayback {
         val channel = request.channel
         val streamUrl = request.streamUrl
-        RtpDiagnostics.reset()
+        val rtpSession = RtpDiagnostics.beginMain()
         val headersJson = org.json.JSONObject(channel.customHeaders).toString()
         context.getSharedPreferences("iptv_stream", Context.MODE_PRIVATE).edit()
             .putString("url", channel.url)
@@ -254,10 +258,8 @@ object StreamPlayback {
         }
         val channelId = channel.id.takeIf { it != 0L } ?: RustBridge.stableId(RustBridge.stableId(0, Prefs.getLiveSource(context)), channel.tvgId ?: channel.url)
         val id = "c${channelId}-l${channel.url.hashCode().toUInt()}-s${sequence.incrementAndGet()}"
-        val activeSrcUa = Prefs.getActiveSource(context)?.userAgent?.takeIf { it.isNotBlank() }
-        val globalUa = activeSrcUa ?: Prefs.getGlobalUserAgent(context).takeIf { it.isNotBlank() }
-        val globalHeaders = PlaylistSources.parseCustomHeaders(Prefs.getGlobalCustomHeaders(context))
-        val headers = request.httpHeaders(globalUserAgent = globalUa, globalCustomHeaders = globalHeaders)
+        val endpoint = StreamDefaults.current(context).resolve(request)
+        val headers = endpoint.headers
         // t231: one at a time, all default OFF (see JingcaiExperiment).
         val experiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
         val http: androidx.media3.datasource.DataSource.Factory =
@@ -317,7 +319,7 @@ object StreamPlayback {
                 }
             }
         }
-        val upstreamFactory = IptvStreamDataSourceFactory(context, http)
+        val upstreamFactory = IptvStreamDataSourceFactory(context, http, rtpSession)
         val mediaDataSourceFactory: androidx.media3.datasource.DataSource.Factory =
             if (pipeline != null || probe != null || BuildConfig.DEBUG) {
                 androidx.media3.datasource.DataSource.Factory {
@@ -336,7 +338,7 @@ object StreamPlayback {
                 experimentalParseSubtitlesDuringExtraction(true)
             }
         }
-        val initialMimeHint = cachedMimeHint(streamUrl)
+        val initialMimeHint = cachedMimeHint(endpoint)
         val item = MediaItem.Builder()
             .setUri(streamUrl)
             .setMediaId(id)
@@ -344,7 +346,7 @@ object StreamPlayback {
                 if (initialMimeHint != null) setMimeType(initialMimeHint)
             }
             .build()
-        val prepared = intent.prepared(request.copy(channel=channel.copy(id=channelId)), id)
+        val prepared = intent.prepared(request.copy(channel=channel.copy(id=channelId)), id, endpoint)
         val appLanguage = Prefs.getAppLanguage(context)
         fun timeout(rebuffer: Boolean = false) {
             if (!intent.isCurrent(prepared) || player.currentMediaItem?.mediaId != prepared.mediaId) return
@@ -357,7 +359,7 @@ object StreamPlayback {
             ))
         }
         val mimeFallback: (String) -> Unit = { nextMime ->
-            rememberMimeHint(streamUrl, nextMime)
+            rememberMimeHint(endpoint, nextMime)
             val retryItem = MediaItem.Builder()
                 .setUri(streamUrl)
                 .setMediaId(id)
@@ -595,7 +597,8 @@ object StreamPlayback {
         private val reusableWindow = androidx.media3.common.Timeline.Window()
         @Volatile private var ptsMeasuredFps: Float? = null
         @Volatile private var inferredFps: Float? = null
-        @Volatile private var fpsLogged = false
+        @Volatile var firstMeasuredFps = CompletableDeferred<Float>()
+            private set
         fun inferredFrameRate(): Float? = ptsMeasuredFps ?: inferredFps
 
         override fun onVideoFrameAboutToBeRendered(
@@ -609,9 +612,11 @@ object StreamPlayback {
                 ptsMeasuredFps = measured
                 PlaybackDiagCenter.updateMeasuredFps(measured)
                 inferredFps = measured
-                if (!fpsLogged) {
-                    fpsLogged = true
-                    Log.i("IQTV-FPS", "pts_fps=${"%.2f".format(measured)} format_fps=${format.frameRate} size=${format.width}x${format.height}")
+                val first = firstMeasuredFps
+                if (!first.isCompleted && first.complete(measured)) {
+                    val sample = "pts_fps=${"%.2f".format(measured)} format_fps=${format.frameRate} size=${format.width}x${format.height}"
+                    Log.i("IQTV-FPS", sample)
+                    PlaybackDiagCenter.recordEvent("FPS", sample)
                 }
                 return
             }
@@ -702,7 +707,11 @@ object StreamPlayback {
             firstFrame = false
             audioStarted = false
             // 切台清空帧率测量器，避免旧流帧率污染新流。
-            ptsTracker.reset(); ptsMeasuredFps = null; fpsLogged = false; fpsWindow.reset(); inferredFps = null
+            ptsTracker.reset()
+            ptsMeasuredFps = null
+            firstMeasuredFps = CompletableDeferred()
+            fpsWindow.reset()
+            inferredFps = null
             bufferStart = 0L; bufferingMs = 0L; rebufferCount = 0; droppedFrames = 0
             emit("prepare", "at=$preparedAt")
         }
@@ -845,7 +854,7 @@ object StreamPlayback {
                     return
                 }
                 if (currentMimeHint != null) {
-                    clearMimeHint(currentBinding.request.streamUrl)
+                    clearMimeHint(currentBinding.endpoint)
                 }
             }
             PlaybackDiagCenter.recordError("EXO", error.errorCodeName)
@@ -919,7 +928,7 @@ object StreamPlayback {
             firstFrameAt = SystemClock.elapsedRealtime()
             val ttff = (firstFrameAt - preparedAt).coerceAtLeast(0L)
             PlaybackDiagCenter.onFirstFrame(ttff)
-            StreamSourceRacer.recordSuccess(binding?.request?.streamUrl, ttff)
+            binding?.let { StreamSourceRacer.recordSuccess(it.endpoint, ttff) }
             emit("first_frame", "ttff_ms=$ttff rendered_at=$renderTimeMs")
         }
         override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {

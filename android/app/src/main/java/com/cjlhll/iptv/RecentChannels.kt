@@ -113,23 +113,8 @@ object RecentChannels {
     fun resolve(
         entries: List<Entry>,
         groups: List<ChannelGroup>,
-    ): List<Triple<Entry, ChannelGroup, Channel>> {
-        if (entries.isEmpty() || groups.isEmpty()) return emptyList()
-        val byKey = HashMap<String, Int>()
-        groups.forEachIndexed { index, g -> byKey[g.key] = index }
-        val byUrl = HashMap<String, Int>()
-        groups.forEachIndexed { index, g -> g.variants.forEach { byUrl.putIfAbsent(it.channel.url, index) } }
-
-        return entries.mapNotNull { e ->
-            val groupIndex: Int? = byKey[e.groupKey]
-                ?: if (e.groupKey.startsWith("url:")) byUrl[e.groupKey.removePrefix("url:")] else null
-                ?: byUrl[e.fallbackUrl]
-            if (groupIndex == null) return@mapNotNull null
-            val group = groups[groupIndex]
-            val variant = e.variantIndex.coerceIn(0, (group.variants.size - 1).coerceAtLeast(0))
-            Triple(e, group, group.variants[variant].channel)
-        }
-    }
+    ): List<Triple<Entry, ChannelGroup, Channel>> =
+        resolveOne(entries, groups).map { Triple(it.entry, it.group, it.channel) }
 
     /** One entry resolved to a concrete group/variant/channel (all indices valid). */
     data class Resolved(
@@ -147,16 +132,31 @@ object RecentChannels {
      */
     fun resolveOne(entries: List<Entry>, groups: List<ChannelGroup>): List<Resolved> {
         if (entries.isEmpty() || groups.isEmpty()) return emptyList()
+        val wanted = entries.mapTo(HashSet()) { it.groupKey }
+        val urls = entries.filterNot { it.groupKey.startsWith("station:") }.mapTo(HashSet()) { it.fallbackUrl }
         val byKey = HashMap<String, Int>()
-        groups.forEachIndexed { i, g -> byKey[g.key] = i }
-        val byUrl = HashMap<String, Int>()
-        groups.forEachIndexed { i, g -> g.variants.forEach { byUrl.putIfAbsent(it.channel.url, i) } }
-
+        val byUrl = HashMap<String, MutableList<Int>>()
+        groups.forEachIndexed { i, group ->
+            if (group.key in wanted && !group.key.startsWith("entry:")) byKey[group.key] = i
+            for (variant in group.variants) {
+                val url = variant.channel.url
+                if (url !in urls) continue
+                val candidates = byUrl.getOrPut(url) { ArrayList() }
+                if (candidates.lastOrNull() != i) candidates.add(i)
+            }
+        }
+        fun legacyIndex(e: Entry): Int? {
+            // A source-scoped identity must never fall through to another source's URL.
+            if (e.groupKey.startsWith("station:")) return null
+            val candidates = byUrl[e.fallbackUrl] ?: return null
+            if (candidates.size == 1 && !e.groupKey.startsWith("entry:")) return candidates.first()
+            return candidates.singleOrNull { i ->
+                val group = groups[i]
+                group.displayTitle == e.title || group.variants.any { it.channel.title == e.title }
+            }
+        }
         return entries.mapNotNull { e ->
-            val groupIndex: Int? = byKey[e.groupKey]
-                ?: if (e.groupKey.startsWith("url:")) byUrl[e.groupKey.removePrefix("url:")] else null
-                ?: byUrl[e.fallbackUrl]
-            if (groupIndex == null) return@mapNotNull null
+            val groupIndex = byKey[e.groupKey] ?: legacyIndex(e) ?: return@mapNotNull null
             val group = groups[groupIndex]
             if (group.variants.isEmpty()) return@mapNotNull null
             val variantIndex = group.variants.indexOfFirst { it.channel.url == e.fallbackUrl }
@@ -164,7 +164,7 @@ object RecentChannels {
                 // the stored index is only meaningful while it still exists; otherwise play the
                 // group's default line rather than an arbitrary clamped one.
                 ?: e.variantIndex.takeIf { it in group.variants.indices }
-                ?: 0
+                ?: group.defaultVariantIndex
             Resolved(e, group, groupIndex, variantIndex, group.variants[variantIndex].channel)
         }
     }

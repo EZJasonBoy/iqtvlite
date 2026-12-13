@@ -14,7 +14,6 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
-import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -944,8 +943,6 @@ fun VideoPlayerScreen(
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var playerUsesSoftVideo by remember { mutableStateOf(false) }
     var pipPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
-    var pipGroupIndex by remember { mutableIntStateOf(-1) }
-    var pipVariantIndex by remember { mutableIntStateOf(0) }
     var pipChannel by remember { mutableStateOf<Channel?>(null) }
     val inAppPipActive = pipChannel != null
     LaunchedEffect(inAppPipActive) { playback.onInAppPipActiveChanged(inAppPipActive) }
@@ -956,8 +953,6 @@ fun VideoPlayerScreen(
         playback.pipPlayerView?.player = null
         playback.pipContainerView?.visibility = View.GONE
         playback.pipLabelView?.text = ""
-        pipGroupIndex = -1
-        pipVariantIndex = 0
         pipChannel = null
         runCatching { old?.release() }
     }
@@ -970,15 +965,9 @@ fun VideoPlayerScreen(
     var catchupRetryCount by remember { mutableIntStateOf(0) }
     var videoFormat by remember { mutableStateOf<Format?>(null) }
 
-    var measuredLatencyByUrl by remember { mutableStateOf<Map<String, Int?>>(emptyMap()) }
-    var probingUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
-
     var channelGroups by remember { mutableStateOf<List<ChannelGroup>>(emptyList()) }
     var currentGroupIndex by remember { mutableIntStateOf(0) }
     var currentVariantIndex by remember { mutableIntStateOf(0) }
-    val triedLiveLines = remember { mutableSetOf<LiveSourcePolicy.Line>() }
-    var selectionRecoveryEpoch by remember { mutableIntStateOf(0) }
-    var recoveryRefreshedEpoch by remember { mutableIntStateOf(-1) }
     var variantRaceJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(channelGroups) { sidebarController.setChannelGroups(channelGroups) }
@@ -1107,9 +1096,11 @@ fun VideoPlayerScreen(
     var channelDecoderVersion by remember { mutableIntStateOf(0) }
     val audioProcessor = remember { AudioSyncBoostProcessor() }
     val frameRateController = remember { FrameRateController() }
+    var renderedPlayback by remember { mutableStateOf<PreparedPlayback?>(null) }
 
     fun resolveChannelDecoderKey(ch: Channel?): String {
         ch ?: return ""
+        if (ch.id != 0L) return "station:${ch.id}"
         val gIdx = ChannelGrouper.findGroupIndexByUrl(channelGroups, ch.url)
         return (if (gIdx != null) channelGroups[gIdx].key else null)
             ?: ch.url.substringBefore('|').trim()
@@ -1136,9 +1127,9 @@ fun VideoPlayerScreen(
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled)
             .build()
     }
-    LaunchedEffect(globalUserAgent, globalCustomHeaders, sources, activeSourceId) {
-        val activeUa = sources.firstOrNull { it.id == activeSourceId }?.userAgent?.takeIf { it.isNotBlank() } ?: globalUserAgent
-        SourceLatencyProber.updateRequestDefaults(activeUa, PlaylistSources.parseCustomHeaders(globalCustomHeaders))
+    val streamDefaults = remember(globalUserAgent, globalCustomHeaders, sources, activeSourceId) {
+        val ua = sources.firstOrNull { it.id == activeSourceId }?.userAgent?.takeIf { it.isNotBlank() }
+        StreamDefaults(ua ?: globalUserAgent, PlaylistSources.parseCustomHeaders(globalCustomHeaders))
     }
     val visibleSources = remember(sources) { PlaylistSources.visibleSources(sources) }
     var sourceSwitchJob by remember { mutableStateOf<Job?>(null) }
@@ -1282,6 +1273,14 @@ fun VideoPlayerScreen(
 
     fun liveSelection() = PlaylistSelection(channelGroups, currentGroupIndex, selectedLiveNow())
 
+    fun resumeVariant(group: ChannelGroup, fallback: Int = group.defaultVariantIndex): Int {
+        if (group.variants.size < 2) return fallback
+        val preferred = LiveSourcePolicy.preferredIndex(context, group) ?: fallback
+        val defaults = StreamDefaults.current(context)
+        if (!StreamSourceRacer.isCoolingDown(defaults.resolve(group.variants[preferred].channel))) return preferred
+        return StreamSourceRacer.pickFastVariantIndex(group.variants.map { defaults.resolve(it.channel) }, fallback)
+    }
+
     fun groupIndexForLine(line: LiveSourcePolicy.Line): Int? {
         fun ChannelGroup.containsLine() = variants.any { LiveSourcePolicy.line(it.channel) == line }
         return currentGroupIndex.takeIf { channelGroups.getOrNull(it)?.containsLine() == true }
@@ -1290,6 +1289,10 @@ fun VideoPlayerScreen(
 
     fun prepareRequest(p: ExoPlayer, request: MediaPlaybackRequest, zapTracking: Boolean = true): PreparedPlayback? {
         if (request.streamUrl.isBlank()) return null
+        renderedPlayback = null
+        if (request.channel.radio) frameRateController.restoreDefault(context as? Activity)
+        inferredFrameRate = null
+        videoFormat = null
         playback.onPlaybackErrorChanged(null)
         rebuildState[0] = request
         val line = LiveSourcePolicy.line(request.channel)
@@ -1384,7 +1387,8 @@ fun VideoPlayerScreen(
     }
 
     fun releasePlayer() {
-        frameRateController.restoreDefault(context as? Activity, playerView.videoSurfaceView as? SurfaceView)
+        // Decoder rebuilds reuse the same window and SurfaceView. Keep their display timing.
+        renderedPlayback = null
         playbackIntent.suspendPlayer()
         playerView.player = null
         player?.let { StreamPlayback.release(it) }
@@ -1414,18 +1418,14 @@ fun VideoPlayerScreen(
         return text.contains("4K") || text.contains("UHD") || text.contains("2160") || text.contains("8K")
     }
 
-    fun isFormat4kOrHevc(fmt: Format?): Boolean {
-        if (fmt == null) return false
-        return fmt.width >= 2560 || fmt.height >= 1440
-    }
-
     /** 修复 P0-8 & 4K 花屏：软解降级或 4K/HEVC 切台时重建播放器以清理旧解码器 DPB 残留帧。 */
     fun ensureHardwarePlayerForNewZap(targetChannel: Channel? = null): ExoPlayer? {
         val chOverride = Prefs.getChannelDecoderOverride(context, resolveChannelDecoderKey(targetChannel))
         val wantSoft = Prefs.resolveEffectiveSoftVideo(Prefs.getVideoDecoderMode(context), chOverride)
-        val rebuild4k = Prefs.isRebuildOn4kZap(context) &&
-            (isLikely4kChannel(targetChannel) || isFormat4kOrHevc(videoFormat))
+        val rebuild4k = rebuildOn4kZap &&
+            (isLikely4kChannel(targetChannel) || player?.videoFormat?.let { it.width >= 2560 || it.height >= 1440 } == true)
         if (player != null && (playerUsesSoftVideo != wantSoft || rebuild4k)) {
+            PlaybackDiagCenter.recordEvent("ZAP", "rebuild anti4k=$rebuild4k soft=$wantSoft")
             releasePlayer()
             initializePlayer(softVideoOverride = wantSoft, prepareNow = false)
         }
@@ -1445,6 +1445,10 @@ fun VideoPlayerScreen(
     }
 
     DisposableEffect(lifecycleOwner) {
+        val activity = context as? Activity
+        val stopObserving = if (activity != null) {
+            frameRateController.observeDisplay(activity, playerView)
+        } else null
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> initializePlayer()
@@ -1493,6 +1497,7 @@ fun VideoPlayerScreen(
                     remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    frameRateController.restoreDefault(activity)
                     releasePlayer()
                     exitInAppPip()
                 }
@@ -1501,10 +1506,28 @@ fun VideoPlayerScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            stopObserving?.invoke()
             lifecycleOwner.lifecycle.removeObserver(observer)
+            frameRateController.restoreDefault(activity)
             releasePlayer()
             exitInAppPip()
         }
+    }
+
+    // The info card's FPS poll is read-only. Replacing the media cancels the pending match.
+    LaunchedEffect(renderedPlayback, autoFrameRateEnabled, audioOnlyMode, videoFormat?.frameRate) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        if (!autoFrameRateEnabled || audioOnlyMode) {
+            frameRateController.restoreDefault(activity)
+            return@LaunchedEffect
+        }
+        val rendered = renderedPlayback ?: return@LaunchedEffect
+        delay(FrameRateController.DEBOUNCE_MS)
+        val activePlayer = player ?: return@LaunchedEffect
+        if (!playbackIntent.isCurrent(rendered)) return@LaunchedEffect
+        val fps = activePlayer.videoFormat?.frameRate?.takeIf { it > 0f }
+            ?: StreamPlayback.awaitFrameRate(activePlayer) ?: return@LaunchedEffect
+        if (playbackIntent.isCurrent(rendered)) frameRateController.match(activity, playerView, fps)
     }
 
     DisposableEffect(player) {
@@ -1520,17 +1543,11 @@ fun VideoPlayerScreen(
                 override fun onIsPlayingChanged(isPlaying: Boolean) = setScreenOn(isPlaying)
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     videoFormat = p.videoFormat
-                    val fps = videoFormat?.frameRate?.takeIf { it > 0f }
-                        ?: StreamPlayback.inferredFrameRate(p) ?: 0f
-                    frameRateController.onVideoFormatChanged(
-                        activity = activity,
-                        surfaceView = playerView.videoSurfaceView as? SurfaceView,
-                        enabled = autoFrameRateEnabled,
-                        videoFps = fps,
-                    )
                 }
                 override fun onRenderedFirstFrame() {
                     ZapTrace.onFirstFrame(SystemClock.elapsedRealtime())
+                    PlaybackDiagCenter.recordEvent("DISPLAY", "first frame afr=$autoFrameRateEnabled anti4k=$rebuildOn4kZap hz=${playerView.display?.refreshRate}")
+                    renderedPlayback = playbackIntent.active?.takeIf { it.mediaId == p.currentMediaItem?.mediaId }
                     firstFrameRendered = true
                     playerView.setKeepContentOnPlayerReset(true)
                     playerView.setShutterBackgroundColor(Color.TRANSPARENT)
@@ -1540,16 +1557,6 @@ fun VideoPlayerScreen(
                 }
                 override fun onTracksChanged(tracks: Tracks) {
                     videoFormat = p.videoFormat
-                    val fps = videoFormat?.frameRate?.takeIf { it > 0f }
-                        ?: StreamPlayback.inferredFrameRate(p) ?: 0f
-                    if (fps > 0f) {
-                        frameRateController.onVideoFormatChanged(
-                            activity = activity,
-                            surfaceView = playerView.videoSurfaceView as? SurfaceView,
-                            enabled = autoFrameRateEnabled,
-                            videoFps = fps,
-                        )
-                    }
                     audioTracks = TracksFlattening.audioTracks(tracks)
                     subtitleTracks = TracksFlattening.subtitleTracks(tracks)
                     if (subtitleOverrideGroup < 0 && !subtitleDisabled && subtitleTracks.isNotEmpty()) {
@@ -1633,7 +1640,6 @@ fun VideoPlayerScreen(
             initial = mode == PlaylistUpdateMode.Initial,
             recovery = mode == PlaylistUpdateMode.Recovery,
         )
-        SourceLatencyProber.updateChannels(ChannelGrouper.allChannels(update.groups))
         channelGroups = update.groups
         policy.groupIndex?.let { currentGroupIndex = it }
         policy.variantIndex?.let { currentVariantIndex = it }
@@ -1708,13 +1714,11 @@ fun VideoPlayerScreen(
     }
 
     LaunchedEffect(Unit) {
-        BackgroundSourceUpdater.playlistUpdated.collectLatest { fileName ->
-            if (fileName != Prefs.getPlaylistFileName(context)) return@collectLatest
-            applyPlaylistContent(
-                playbackIntent.ticket(),
-                PlaylistUpdateMode.Background,
-                { withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) } },
-                { Prefs.getPlaylistFileName(context) == fileName },
+        BackgroundSourceUpdater.playlistUpdated.collectLatest { update ->
+            playbackIntent.updatePlaylist(
+                playbackIntent.ticket(), { liveSelection() }, { update }, { it.groups },
+                recovery = false, stillValid = { update.current(context) },
+                apply = { commitPlaylist(it, PlaylistUpdateMode.Background) },
             )
         }
     }
@@ -1759,55 +1763,43 @@ fun VideoPlayerScreen(
                 }
                 continue
             }
-            StreamSourceRacer.recordFailure(failed.request.channel.url)
-            val activeEpoch = selectionRecoveryEpoch
+            StreamSourceRacer.recordFailure(failed.endpoint)
             val failedLine = LiveSourcePolicy.line(failed.request.channel)
-            val groupIndex = groupIndexForLine(failedLine)
-            if (groupIndex != null && !playbackIntent.retainsUnlistedLive) {
-                val group = channelGroups[groupIndex]
-                if (group.variants.size > 1) {
-                    val failedIdx = group.variants.indexOfFirst { LiveSourcePolicy.line(it.channel) == failedLine }
-                    triedLiveLines.add(failedLine)
-                    val nextIdx = LiveSourcePolicy.nextIndex(group, failedIdx, triedLiveLines)
-                    if (nextIdx != null) {
-                        val fromLabel = group.variants[failedIdx].qualityLabel
-                        val nextVariant = group.variants[nextIdx]
-                        Log.i("IQTV-PLAY", "Live failover ${failedIdx + 1}->${nextIdx + 1}/${group.variants.size} code=${failure.errorCodeName}")
-                        Toast.makeText(context, AppStrings.tr(
-                            appLanguage,
-                            "${fromLabel}线路播放失败，正在切换至${nextVariant.qualityLabel}",
-                            "Could not play $fromLabel. Switching to ${nextVariant.qualityLabel}.",
-                        ), Toast.LENGTH_SHORT).show()
-                        channelSwitch.show()
-                        currentGroupIndex = groupIndex
-                        currentVariantIndex = nextIdx
-                        StreamPlayback.onUserZap()
-                        val nextPlayer = ensureHardwarePlayerForNewZap(nextVariant.channel)
-                        if (nextPlayer != null) prepareRequest(nextPlayer, MediaPlaybackRequest(nextVariant.channel))
-                        continue
-                    }
+            val groupIndex = if (playbackIntent.retainsUnlistedLive) null else groupIndexForLine(failedLine)
+            val group = groupIndex?.let { channelGroups[it] }
+            when (val action = playbackIntent.liveAttempts.onFailure(group, failedLine, failure.errorCodeName)) {
+                is LiveSourcePolicy.Recovery.Switch -> {
+                    val variants = checkNotNull(group).variants
+                    val fromLabel = variants[action.from].qualityLabel
+                    val nextVariant = variants[action.to]
+                    Log.i("IQTV-PLAY", "Live failover ${action.from + 1}->${action.to + 1}/${variants.size} code=${failure.errorCodeName}")
+                    Toast.makeText(context, AppStrings.tr(
+                        appLanguage,
+                        "${fromLabel}线路播放失败，正在切换至${nextVariant.qualityLabel}",
+                        "Could not play $fromLabel. Switching to ${nextVariant.qualityLabel}.",
+                    ), Toast.LENGTH_SHORT).show()
+                    channelSwitch.show()
+                    currentGroupIndex = checkNotNull(groupIndex)
+                    currentVariantIndex = action.to
+                    val nextPlayer = ensureHardwarePlayerForNewZap(nextVariant.channel)
+                    if (nextPlayer != null) prepareRequest(nextPlayer, MediaPlaybackRequest(nextVariant.channel))
+                    continue
+                }
+                LiveSourcePolicy.Recovery.Stop -> {
                     stopWithTerminalError(p, failed, failure)
                     continue
                 }
+                LiveSourcePolicy.Recovery.Refresh -> Unit
             }
-            if (recoveryRefreshedEpoch == activeEpoch || failure.errorCodeName == "FIRST_FRAME_TIMEOUT") {
-                stopWithTerminalError(p, failed, failure)
-                continue
-            }
-            recoveryRefreshedEpoch = activeEpoch
             channelSwitch.show()
             val source = Prefs.getLiveSource(context)
             val recovered = playbackIntent.recover(
                 failure,
                 { liveSelection() },
                 {
-                    val refreshed = BackgroundSourceUpdater.refreshPlaylistUrgent(context)
-                    if (!playbackIntent.isCurrent(failed) || !refreshed) null
-                    else Prefs.getPlaylistFileName(context)?.let { file ->
-                        withContext(Dispatchers.IO) { PlaylistCache.read(context, file) }
-                    }
+                    BackgroundSourceUpdater.refresh(context, source)?.takeIf { it.current(context) }
                 },
-                { parsePlaylist(it, source) },
+                { it.groups },
                 { player === p && p.currentMediaItem?.mediaId == failed.mediaId && Prefs.getLiveSource(context) == source },
                 { commitPlaylist(it, PlaylistUpdateMode.Recovery) },
             )
@@ -1882,8 +1874,16 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 当前节目批量查询（SQLite 索引查询；仅在 EPG 就绪/数据更新/时间跨越 30s/频道列表/偏移变化时执行）
-    LaunchedEffect(epgData, epgVersion, nowMillis, channelGroups, epgOffsetMinutes) {
+    // Fullscreen playback needs no guide query. The banner only needs the playing station.
+    val guideGroups = remember(channelGroups, drawerOpen, playingGroup, needsClockTick) {
+        when {
+            drawerOpen -> channelGroups
+            needsClockTick -> listOfNotNull(playingGroup)
+            else -> emptyList()
+        }
+    }
+    LaunchedEffect(epgData, epgVersion, nowMillis, guideGroups, epgOffsetMinutes) {
+        if (guideGroups.isEmpty()) return@LaunchedEffect
         val data = epgData
         if (data == null || channelGroups.isEmpty()) {
             nowProgramByUrl = emptyMap()
@@ -1894,10 +1894,10 @@ fun VideoPlayerScreen(
         val shiftedNow = queryNow - offsetMs
         val map = withContext(Dispatchers.IO) {
             if (EpgRepository.isSqlBacked(data)) {
-                EpgSqlStore.queryNowPrograms(context, channelGroups, queryNow)
+                EpgSqlStore.queryNowPrograms(context, guideGroups, queryNow)
             } else {
                 buildMap {
-                    for (group in channelGroups) {
+                    for (group in guideGroups) {
                         val displayChannel = group.defaultChannel
                         val t = data.nowProgramTitle(displayChannel, shiftedNow)
                         if (!t.isNullOrBlank()) {
@@ -1954,19 +1954,17 @@ fun VideoPlayerScreen(
         if (p != null) prepareRequest(p, request) else playbackIntent.retain(request)
     }
 
-    fun playGroupVariant(groupIndex: Int, variantIndex: Int, armZap: Boolean = true) {
+    fun playGroupVariant(groupIndex: Int, variantIndex: Int, selectedAt: Long = SystemClock.elapsedRealtime()) {
         val group = channelGroups.getOrNull(groupIndex) ?: return
         val channel = group.variants.getOrNull(variantIndex)?.channel ?: return
         variantRaceJob?.cancel()
         variantRaceJob = null
-        triedLiveLines.clear()
-        selectionRecoveryEpoch += 1
         ZapPreconnect.cancel()
         MulticastPrewarm.cancel()
         StreamPlayback.onUserZap()
         syncAudioProcessorConfig()
-        if (armZap && Log.isLoggable(ZAP_TAG, Log.DEBUG)) {
-            ZapTrace.onZapRequested(ZapTrace.groupKey(groupIndex), SystemClock.elapsedRealtime())
+        if (Log.isLoggable(ZAP_TAG, Log.DEBUG)) {
+            ZapTrace.onZapRequested(ZapTrace.groupKey(groupIndex), selectedAt)
         }
         playbackIntent.beginSelection()
         catchupRequest = null
@@ -1990,47 +1988,30 @@ fun VideoPlayerScreen(
         }
     }
 
-    /**
-     * 修复 Perf-2：切台热路径不再同步阻塞等待 SourceLatencyProber 测速！
-     * 优先选已知延迟最低且健康的线路，无缓存时立即起播默认线路（0ms 额外等待），
-     * 若实际起播失败由 playbackErrorEvents 自动无缝切备用线路。
-     */
     fun playGroupAuto(groupIndex: Int) {
+        val selectedAt = SystemClock.elapsedRealtime()
         variantRaceJob?.cancel()
         variantRaceJob = null
         val group = channelGroups.getOrNull(groupIndex) ?: return
-        if (group.variants.isEmpty()) return
+        if (group.variants.size == 1) {
+            playGroupVariant(groupIndex, 0, selectedAt)
+            return
+        }
+        val lines = group.variants.map { streamDefaults.resolve(it.channel) }
         val preferred = LiveSourcePolicy.preferredIndex(context, group)
-        if (preferred != null) {
-            playGroupVariant(groupIndex, preferred, armZap = true)
-            return
-        }
-        if (group.variants.size == 1 || StreamSourceRacer.hasRecentHealthy(group.variants)) {
-            val bestIdx = StreamSourceRacer.pickFastVariantIndex(group.variants, group.defaultVariantIndex)
-            playGroupVariant(groupIndex, bestIdx, armZap = true)
-            return
-        }
-        val cachedReachable = group.variants.indexOfFirst { v ->
-            !StreamSourceRacer.isCoolingDown(v.channel.url) &&
-                SourceLatencyProber.hasFreshCache(v.channel.url) &&
-                SourceLatencyProber.cachedLatencyMs(v.channel.url) != null
-        }
-        if (cachedReachable >= 0) {
-            playGroupVariant(groupIndex, cachedReachable, armZap = true)
+        val immediate = StreamSourceRacer.immediateIndex(lines, group.defaultVariantIndex, preferred)
+        if (immediate != null) {
+            playGroupVariant(groupIndex, immediate, selectedAt)
             return
         }
         channelSwitch.show()
         val ticket = playbackIntent.beginSelection()
         variantRaceJob = scope.launch {
-            val winnerIdx = StreamSourceRacer.raceBestVariantIndex(
-                variants = group.variants,
-                defaultIndex = group.defaultVariantIndex,
-                globalUserAgent = globalUserAgent,
-                globalCustomHeaders = globalCustomHeaders,
-            )
+            val winner = StreamSourceRacer.raceBestVariantIndex(lines, group.defaultVariantIndex)
             variantRaceJob = null
             if (playbackIntent.matches(ticket) && channelGroups.getOrNull(groupIndex) === group) {
-                playGroupVariant(groupIndex, winnerIdx, armZap = true)
+                PlaybackDiagCenter.recordEvent("ZAP", "selection_ms=${SystemClock.elapsedRealtime() - selectedAt}")
+                playGroupVariant(groupIndex, winner, selectedAt)
             }
         }
     }
@@ -2104,7 +2085,6 @@ fun VideoPlayerScreen(
         val gs = channelGroups
         val live = playbackIntent.liveOwner(gs, currentGroupIndex, currentVariantIndex)
         val gIdx = live.groupIndex
-        val vIdx = live.variantIndex.coerceAtLeast(0)
         val ch = live.channel ?: return
         if (gIdx !in gs.indices) return
         val pipView = playback.pipPlayerView ?: return
@@ -2134,8 +2114,6 @@ fun VideoPlayerScreen(
             }
         })
         pipPlayer = p
-        pipGroupIndex = gIdx
-        pipVariantIndex = vIdx
         pipChannel = ch
         pipView.player = p
         playback.pipLabelView?.text = formatPipLabel(ch)
@@ -2152,14 +2130,15 @@ fun VideoPlayerScreen(
     fun swapInAppPip(): Boolean {
         val p = pipPlayer ?: return false
         val gs = channelGroups
-        val oldPipG = pipGroupIndex
-        val oldPipV = pipVariantIndex
         val oldPipCh = pipChannel ?: return false
         val live = playbackIntent.liveOwner(gs, currentGroupIndex, currentVariantIndex)
         val oldMainG = live.groupIndex
-        val oldMainV = live.variantIndex.coerceAtLeast(0)
         val oldMainCh = live.channel ?: return false
-        if (oldPipG !in gs.indices || oldMainG !in gs.indices) return false
+        val (oldPipG, oldPipV) = ChannelGrouper.positionOfLine(gs, oldPipCh) ?: run {
+            Toast.makeText(context, AppStrings.tr(appLanguage, "小窗线路已从列表移除", "PiP stream is no longer listed"), Toast.LENGTH_SHORT).show()
+            return true
+        }
+        if (oldMainG !in gs.indices) return false
         if (oldMainG == oldPipG && oldMainCh.url == oldPipCh.url) {
             Toast.makeText(
                 context,
@@ -2169,11 +2148,9 @@ fun VideoPlayerScreen(
             return true
         }
         p.stop()
-        pipGroupIndex = oldMainG
-        pipVariantIndex = oldMainV
         pipChannel = oldMainCh
         playback.pipLabelView?.text = formatPipLabel(oldMainCh)
-        playGroupVariant(oldPipG, oldPipV, armZap = true)
+        playGroupVariant(oldPipG, oldPipV)
         uiController.showInfoCard(focused = false)
         StreamPlayback.prepareAuxiliaryMutedPlayer(p, context, oldMainCh)
         return true
@@ -2336,7 +2313,7 @@ fun VideoPlayerScreen(
         val target = RecentChannels.previousResolved(recentEntries, channelGroups, currentGroupKey) ?: return false
         if (target.groupIndex !in channelGroups.indices || target.variantIndex !in target.group.variants.indices) return false
         lastChannelSwitchAt = now
-        playGroupVariant(target.groupIndex, LiveSourcePolicy.preferredIndex(context, target.group) ?: target.variantIndex, armZap = true)
+        playGroupVariant(target.groupIndex, resumeVariant(target.group, target.variantIndex))
         uiController.showInfoCard(focused = false)
         return true
     }
@@ -2380,10 +2357,9 @@ fun VideoPlayerScreen(
         if (item.groupIndex !in channelGroups.indices) return false
         val group = channelGroups[item.groupIndex]
         if (group.variants.isEmpty()) return false
-        val variant = LiveSourcePolicy.preferredIndex(context, group)
-            ?: item.variantIndex.takeIf { it in group.variants.indices } ?: group.defaultVariantIndex
+        val variant = resumeVariant(group, item.variantIndex.takeIf { it in group.variants.indices } ?: group.defaultVariantIndex)
         sidebarController.closeDrawer()
-        playGroupVariant(item.groupIndex, variant, armZap = true)
+        playGroupVariant(item.groupIndex, variant)
         return true
     }
 
@@ -2547,30 +2523,24 @@ fun VideoPlayerScreen(
     val qualityDialogGroupIndex = qualityOverlay?.groupIndex ?: playingGroupIndex
     val qualityDialogGroup = channelGroups.getOrNull(qualityDialogGroupIndex)
     var lastQualitySelection by remember(qualityOverlay) { mutableStateOf<LiveSourcePolicy.Line?>(null) }
-    val qualityVariants = remember(qualityDialogGroup, qualityDialogGroupIndex, playingGroupIndex, playingVariantIndex, measuredLatencyByUrl, probingUrls) {
-        qualityDialogGroup?.variants?.takeIf { it.size > 1 }?.mapIndexed { index, variant ->
-            val u = variant.channel.url
+    val qualityLines = remember(qualityDialogOpen, qualityDialogGroup, streamDefaults) {
+        if (qualityDialogOpen) qualityDialogGroup?.variants.orEmpty().map { streamDefaults.resolve(it.channel) }
+        else emptyList()
+    }
+    var latencies by remember(qualityLines) { mutableStateOf<Map<StreamEndpoint, Int?>?>(null) }
+    val qualityVariants = remember(qualityDialogGroup, qualityLines, qualityDialogGroupIndex, playingGroupIndex, playingVariantIndex, latencies) {
+        val group = qualityDialogGroup ?: return@remember emptyList<SourceVariantUi>()
+        qualityLines.mapIndexed { index, line ->
             SourceVariantUi(
-                label = variant.qualityLabel,
-                latencyMs = measuredLatencyByUrl[u] ?: SourceLatencyProber.cachedLatencyMs(u),
-                probing = u in probingUrls,
+                label = group.variants[index].qualityLabel,
+                latencyMs = latencies?.get(line) ?: SourceLatencyProber.cachedLatencyMs(line),
+                probing = latencies == null,
                 selected = qualityDialogGroupIndex == playingGroupIndex && index == playingVariantIndex,
             )
-        }.orEmpty()
-    }
-
-    LaunchedEffect(qualityDialogOpen, qualityDialogGroupIndex) {
-        if (!qualityDialogOpen) return@LaunchedEffect
-        val group = channelGroups.getOrNull(qualityDialogGroupIndex) ?: return@LaunchedEffect
-        val urls = group.variants.map { it.channel.url }
-        if (urls.isEmpty()) return@LaunchedEffect
-        probingUrls = probingUrls + urls
-        try {
-            val results = SourceLatencyProber.probeAll(urls, force = true)
-            if (results.isNotEmpty()) measuredLatencyByUrl = measuredLatencyByUrl + results
-        } finally {
-            probingUrls = probingUrls - urls.toSet()
         }
+    }
+    LaunchedEffect(qualityLines) {
+        if (qualityLines.isNotEmpty()) latencies = SourceLatencyProber.probeAll(qualityLines)
     }
 
     val logoCacheSummary by produceState(initialValue = "", settingsDrawerOpen, logoCacheTick, appLanguage) {
@@ -2585,7 +2555,7 @@ fun VideoPlayerScreen(
     }
 
     // ── 多源热切换（支持选台抽屉播放源列 & 设置多源管理） ──────────────────
-    fun switchToSource(source: PlaylistSource, closeSettingsAfter: Boolean = false) {
+    fun switchToSource(source: PlaylistSource, closeSettingsAfter: Boolean = false, removeId: String? = null) {
         if (source.url.isBlank()) return
         sourceSwitchJob?.cancel()
         val prevEpg = Prefs.getEpgSource(context)
@@ -2597,14 +2567,13 @@ fun VideoPlayerScreen(
 
         sourceSwitchJob = scope.launch {
             try {
+                val expectedVersion = SourceStore.beginChange(context)
                 val fileName = PlaylistCache.fileNameForSource(source.url)
                 val cachedContent = withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) }
-                var expectedVersion = 0L
                 val fromNetwork: Boolean
                 val resolvedContent: String
                 if (cachedContent.isNullOrBlank()) {
                     fromNetwork = true
-                    expectedVersion = SourceStore.beginChange(context)
                     val client = NetUtil.okHttpClient.newBuilder()
                         .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
                         .build()
@@ -2642,40 +2611,24 @@ fun VideoPlayerScreen(
                 }
                 val effectiveEpg = source.epgUrl.ifBlank { detectedEpg }
 
-                if (fromNetwork) {
-                    val committed = withContext(Dispatchers.IO) {
-                        SourceStore.commitSource(context, source.url, effectiveEpg, resolvedContent, expectedVersion)
-                    }
-                    if (!committed) throw java.io.IOException("Unable to commit switched playlist")
-                } else {
-                    Prefs.setLiveSource(context, source.url)
-                    Prefs.setPlaylistFileName(context, fileName)
+                val committed = withContext(Dispatchers.IO) {
+                    SourceStore.activate(context, source.copy(epgUrl = effectiveEpg),
+                        resolvedContent.takeIf { fromNetwork }, expectedVersion, removeId)
                 }
-                Prefs.setActiveSource(context, source.id, epgOverride = effectiveEpg)
-                if (source.epgUrl.isBlank() && effectiveEpg.isNotBlank()) {
-                    Prefs.persistDetectedEpgForActiveSource(context, effectiveEpg)
-                } else {
-                    Prefs.setEpgSource(context, effectiveEpg)
-                }
+                if (!committed) throw java.io.IOException("Unable to commit switched playlist")
                 sources = Prefs.getSources(context)
                 activeSourceId = source.id
-                SourceLatencyProber.updateRequestDefaults(
-                    source.userAgent.ifBlank { globalUserAgent },
-                    PlaylistSources.parseCustomHeaders(globalCustomHeaders),
-                )
-
-                SourceLatencyProber.updateChannels(ChannelGrouper.allChannels(parsedGroups))
+                exitInAppPip()
                 channelGroups = parsedGroups
                 currentGroupIndex = 0
                 val firstGroup = parsedGroups.first()
-                currentVariantIndex = LiveSourcePolicy.preferredIndex(context, firstGroup) ?: firstGroup.defaultVariantIndex
+                currentVariantIndex = resumeVariant(firstGroup)
                 sidebarController.selectGroup(SidebarState.ALL_GROUP, resetFocus = true)
                 val firstChannel = firstGroup.variants[currentVariantIndex].channel
                 catchupRequest = null
                 variantRaceJob?.cancel()
                 variantRaceJob = null
-                triedLiveLines.clear()
-                selectionRecoveryEpoch += 1
+                StreamPlayback.onUserZap()
                 playbackIntent.beginSelection()
                 val activePlayer = ensureHardwarePlayerForNewZap(firstChannel)
                 if (activePlayer != null) {
@@ -3141,18 +3094,7 @@ fun VideoPlayerScreen(
                             epgUrl = epg,
                             enabled = true,
                         )
-                        val updated = PlaylistSources.upsert(sources, savedItem)
-                        Prefs.saveSources(context, updated, savedItem.id)
-                        sources = Prefs.getSources(context)
-                        activeSourceId = savedItem.id
                         switchToSource(savedItem, closeSettingsAfter = false)
-                        notifySettings(
-                            if (existing != null) {
-                                AppStrings.tr(appLanguage, "已更新播放源「$finalName」", "Updated \"$finalName\"")
-                            } else {
-                                AppStrings.tr(appLanguage, "已添加并切换到「$finalName」", "Added & switched to \"$finalName\"")
-                            },
-                        )
                     }
                 },
                 onDeleteSource = { id ->
@@ -3170,14 +3112,13 @@ fun VideoPlayerScreen(
                         } else {
                             updated.firstOrNull { it.id == activeSourceId }
                         }
-                        val nextActiveId = nextActive?.id ?: activeSourceId
-                        Prefs.saveSources(context, updated, nextActiveId)
-                        sources = Prefs.getSources(context)
-                        activeSourceId = Prefs.getActiveSourceId(context)
                         if (removedActive && nextActive != null) {
-                            switchToSource(nextActive, closeSettingsAfter = false)
+                            switchToSource(nextActive, closeSettingsAfter = false, removeId = id)
+                        } else {
+                            Prefs.saveSources(context, updated, activeSourceId)
+                            sources = Prefs.getSources(context)
+                            notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
                         }
-                        notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
                     }
                 },
                 onSaveGlobalCustomHeaders = { raw ->
@@ -3429,19 +3370,6 @@ fun VideoPlayerScreen(
                 onToggleAutoFrameRate = { enabled ->
                     autoFrameRateEnabled = enabled
                     Prefs.setAutoFrameRateEnabled(context, enabled)
-                    if (!enabled) {
-                        frameRateController.restoreDefault(context as? Activity, playerView.videoSurfaceView as? SurfaceView)
-                        PlaybackDiagCenter.updateAfr(enabled = false, activeHz = 0f, matchedFps = 0f)
-                    } else {
-                        val fps = videoFormat?.frameRate?.takeIf { it > 0f }
-                            ?: StreamPlayback.inferredFrameRate(player) ?: 0f
-                        frameRateController.onVideoFormatChanged(
-                            activity = context as? Activity,
-                            surfaceView = playerView.videoSurfaceView as? SurfaceView,
-                            enabled = true,
-                            videoFps = fps,
-                        )
-                    }
                 },
                 onSelectAudioPassthroughMode = { mode ->
                     Prefs.setAudioPassthroughMode(context, mode)
@@ -3660,7 +3588,6 @@ fun VideoPlayerScreen(
                     dnsMode = Prefs.getDnsMode(context)
                     epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
                     autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
-                    frameRateController.restoreDefault(context as? Activity, playerView.videoSurfaceView as? SurfaceView)
                     audioOnlyMode = false
                     applyAudioOnlyTrackSelection(player, false)
                     syncAudioProcessorConfig()
@@ -3799,7 +3726,6 @@ fun VideoPlayerScreen(
         ChannelSearchDialog(
             visible = searchDialogOpen && !playback.isInPipMode,
             groups = channelGroups,
-            channelNumbers = channelNumbersMap,
             lang = appLanguage,
             textScale = uiScale.textScale,
             currentGroupIndex = currentGroupIndex,
@@ -3848,7 +3774,7 @@ fun VideoPlayerScreen(
                         uiController.closeQualityDialog()
                     } else {
                         lastQualitySelection = line
-                        playGroupVariant(qualityDialogGroupIndex, variantIndex, armZap = true)
+                        playGroupVariant(qualityDialogGroupIndex, variantIndex)
                     }
                 }
             },

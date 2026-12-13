@@ -29,6 +29,19 @@ object CatchupHelper {
     fun formatCstYmdHms(i: Instant): String =
         i.atOffset(ZoneOffset.ofHours(8)).format(YMDHMS)
 
+    private fun mode(raw: String?) = when (raw?.trim()?.lowercase()) {
+        "append" -> CatchupMode.APPEND
+        "default" -> CatchupMode.DEFAULT
+        else -> CatchupMode.NONE
+    }
+
+    fun available(channel: Channel, startMs: Long, endMs: Long, nowMs: Long): Boolean {
+        if (endMs > nowMs || startMs >= endMs) return false
+        if (channel.catchupSource.isNullOrBlank() || mode(channel.catchupMode) == CatchupMode.NONE) return false
+        val days = channel.catchupDays ?: return true
+        return startMs >= nowMs - days * 86_400_000L
+    }
+
     fun buildCatchupUrl(
         liveUrl: String,
         modeRaw: String?,
@@ -38,12 +51,7 @@ object CatchupHelper {
     ): String? {
         debugLog("buildCatchupUrl: modeRaw=$modeRaw, start=$start, stop=$stop")
 
-        val mode = when (modeRaw?.lowercase()) {
-            "append" -> CatchupMode.APPEND
-            "default" -> CatchupMode.DEFAULT
-            else -> CatchupMode.NONE
-        }
-
+        val mode = mode(modeRaw)
         if (mode == CatchupMode.NONE) {
             debugLog("Mode is NONE or unknown: $modeRaw")
             return null

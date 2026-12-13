@@ -80,7 +80,8 @@ object ChannelGrouper {
                 listOfNotNull(pickGroupTitle(members) ?: resolveGroup(defaultChannel))
             }
             ChannelGroup(
-                key = pickPrimaryKey(allKeys),
+                key = if (defaultChannel.entryIndex >= 0 && defaultChannel.id != 0L)
+                    "station:${defaultChannel.id}" else pickPrimaryKey(allKeys),
                 displayTitle = displayTitleForGroup(members, defaultChannel),
                 logoUrl = logoUrl,
                 group = resolvedGroups.firstOrNull(),
@@ -96,6 +97,16 @@ object ChannelGrouper {
         return groups.indexOfFirst { group ->
             group.variants.any { it.channel.url == url }
         }.takeIf { it >= 0 }
+    }
+
+    /** Resolve the small window against today's playlist before either player is stopped. */
+    fun positionOfLine(groups: List<ChannelGroup>, owner: Channel): Pair<Int, Int>? {
+        val line = LiveSourcePolicy.line(owner)
+        groups.forEachIndexed { i, group ->
+            val v = group.variants.indexOfFirst { it.channel.id == owner.id && LiveSourcePolicy.line(it.channel) == line }
+            if (v >= 0) return i to v
+        }
+        return null
     }
 
     fun findVariantIndexByUrl(group: ChannelGroup, url: String?): Int {
@@ -114,6 +125,12 @@ object ChannelGrouper {
         if (groups.isEmpty()) return 0 to 0
 
         if (!lastUrl.isNullOrBlank()) {
+            if (!lastTitle.isNullOrBlank()) {
+                groups.forEachIndexed { i, group ->
+                    val v = group.variants.indexOfFirst { it.channel.url == lastUrl && it.channel.title == lastTitle }
+                    if (v >= 0) return i to v
+                }
+            }
             findGroupIndexByUrl(groups, lastUrl)?.let { groupIndex ->
                 val group = groups[groupIndex]
                 return groupIndex to findVariantIndexByUrl(group, lastUrl)

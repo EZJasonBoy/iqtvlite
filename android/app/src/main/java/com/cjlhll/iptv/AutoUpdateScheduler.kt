@@ -101,8 +101,8 @@ object AutoUpdateScheduler {
                     if (epg.isNotBlank() && Prefs.isEpgUpdateOnPlaylistChange(appContext)) {
                         attempted = true
                         val data = runCatching { BackgroundSourceUpdater.refreshEpg(appContext, epg) }.getOrNull()
-                        onEpgResult(appContext, data != null)
-                        if (data == null) allOk = false
+                        onEpgResult(appContext, data?.isNetworkSuccess == true)
+                        if (data?.isNetworkSuccess != true) allOk = false
                     }
                 } finally {
                     startupDone = true
@@ -140,10 +140,11 @@ object AutoUpdateScheduler {
                 if (epg) {
                     val source = BackgroundSourceUpdater.resolveOrDetectEpgSource(appContext)
                     val data = if (source.isBlank()) null else BackgroundSourceUpdater.refreshEpg(appContext, source)
-                    val ok = data != null
+                    val ok = data?.isNetworkSuccess == true
                     onEpgResult(appContext, ok)
                     _events.tryEmit(
                         if (ok) AppStrings.tr(lang, "EPG 已更新", "EPG updated")
+                        else if (data is EpgLoadResult.Alternate) AppStrings.tr(lang, "正在使用备用节目单", "Using alternate guide")
                         else AppStrings.tr(lang, "EPG 更新失败", "EPG update failed")
                     )
                 }
@@ -207,7 +208,7 @@ object AutoUpdateScheduler {
                     if (source.isNotBlank()) {
                         Log.i(TAG, "epg auto refresh (startup=$startup)")
                         val data = BackgroundSourceUpdater.refreshEpg(context, source)
-                        onEpgResult(context, data != null)
+                        onEpgResult(context, data?.isNetworkSuccess == true)
                     }
                 }
             }
