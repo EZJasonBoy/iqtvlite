@@ -485,14 +485,10 @@ class SourceConfigLanServer(
             val groups = runCatching {
                 ChannelGrouper.group(M3uParser.parse(content, liveSource))
             }.getOrDefault(emptyList())
-            val numbers = ChannelGrouper.globalNumberByUrl(groups)
             val results = if (query.isEmpty()) {
-                groups.take(50).mapIndexed { idx, g ->
-                    val ch = g.defaultChannel
-                    ChannelSearchResult(idx, ch, numbers[ch.url] ?: (idx + 1))
-                }
+                groups.take(50).mapIndexed(ChannelSearchEngine::row)
             } else {
-                ChannelSearchEngine.search(groups, numbers, query, limit = 60)
+                ChannelSearchEngine.Index(groups).search(query)
             }
             val arr = JSONArray().apply {
                 results.forEach { item ->

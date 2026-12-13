@@ -919,7 +919,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 val now = System.currentTimeMillis()
                 when {
                     prog.endMillis <= now -> {
-                        val catchupUrl = CatchupHelper.buildCatchupUrl(
+                        val catchupUrl = if (!CatchupHelper.available(ch, prog.startMillis, prog.endMillis, now)) null
+                        else CatchupHelper.buildCatchupUrl(
                             liveUrl = ch.url,
                             modeRaw = ch.catchupMode,
                             sourceTemplate = ch.catchupSource,
@@ -1780,8 +1781,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
             val now = System.currentTimeMillis()
             val ch = currentFocusedChannel()
-            val hasCatchup = ch != null && !ch.catchupMode.isNullOrBlank() &&
-                ch.catchupMode.lowercase() != "none" && !ch.catchupSource.isNullOrBlank()
+            val hasCatchup = ch != null && CatchupHelper.available(ch, prog.startMillis, prog.endMillis, now)
 
             when {
                 prog.startMillis <= now && now < prog.endMillis -> {

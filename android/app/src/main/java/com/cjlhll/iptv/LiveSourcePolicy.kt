@@ -53,8 +53,19 @@ internal object LiveSourcePolicy {
         return "${playlist.length}:$playlist${group.key}"
     }
 
-    fun preferredIndex(context: Context, group: ChannelGroup): Int? =
-        preferredIndex(group, preferences(context).getString(key(context, group), null))
+    fun preferredIndex(context: Context, group: ChannelGroup): Int? {
+        if (group.variants.size < 2) return null
+        val prefs = preferences(context)
+        val current = key(context, group)
+        val saved = prefs.getString(current, null)
+        if (saved != null || !group.key.startsWith("station:")) return preferredIndex(group, saved)
+        // Old row numbers are only a lookup hint. Require a matching full stream fingerprint.
+        val old = current.removeSuffix(group.key) + "entry:${group.defaultChannel.entryIndex}"
+        val fingerprint = prefs.getString(old, null) ?: return null
+        val index = preferredIndex(group, fingerprint) ?: return null
+        prefs.edit().putString(current, fingerprint).apply()
+        return index
+    }
 
     fun remember(context: Context, group: ChannelGroup, line: Line) {
         val prefs = preferences(context)

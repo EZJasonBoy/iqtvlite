@@ -1,15 +1,12 @@
 package com.cjlhll.iptv
 
-import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -17,7 +14,6 @@ import java.util.concurrent.TimeUnit
  * 对播放源做连通性/延迟探测。M3U 里的 response-time 大量为占位 120ms，不可信。
  */
 object SourceLatencyProber {
-    private const val TAG = "SourceLatencyProber"
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
     private const val PROBE_TIMEOUT_MS = 2_000L
 
@@ -26,45 +22,8 @@ object SourceLatencyProber {
         val probedAt: Long,
     )
 
-    private val cache = ConcurrentHashMap<String, CacheEntry>()
-    private val channels = ConcurrentHashMap<String, Channel>()
-    @Volatile private var defaultGlobalUa: String? = null
-    @Volatile private var defaultGlobalHeaders: Map<String, String> = emptyMap()
+    private val cache = ConcurrentHashMap<StreamEndpoint, CacheEntry>()
 
-    fun updateRequestDefaults(
-        globalUserAgent: String?,
-        globalCustomHeaders: Map<String, String>,
-    ) {
-        val nextUa = globalUserAgent?.trim()?.takeIf { it.isNotEmpty() }
-        if (nextUa != defaultGlobalUa || globalCustomHeaders != defaultGlobalHeaders) {
-            cache.clear()
-        }
-        defaultGlobalUa = nextUa
-        defaultGlobalHeaders = HashMap(globalCustomHeaders)
-    }
-
-    fun updateChannels(values: List<Channel>) {
-        val updated = values.associateBy { it.url }
-        for ((url, old) in channels) {
-            val next = updated[url]
-            if (next?.userAgent != old.userAgent || next?.referrer != old.referrer || next?.customHeaders != old.customHeaders) {
-                cache.remove(url)
-            }
-        }
-        channels.clear(); channels.putAll(updated)
-    }
-    private fun request(url: String): Request.Builder {
-        val channel = channels[url] ?: Channel(title = "", url = url)
-        val merged = MediaPlaybackRequest(channel).httpHeaders(
-            globalUserAgent = defaultGlobalUa,
-            globalCustomHeaders = defaultGlobalHeaders,
-        )
-        return Request.Builder().url(url).apply {
-            merged.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) header(k, v)
-            }
-        }
-    }
     private val probeSemaphore = Semaphore(6)
 
     private val client: OkHttpClient by lazy {
@@ -79,56 +38,36 @@ object SourceLatencyProber {
             .build()
     }
 
-    fun cachedLatencyMs(url: String): Int? {
-        val entry = cache[url] ?: return null
-        if (System.currentTimeMillis() - entry.probedAt > CACHE_TTL_MS) return null
-        return entry.latencyMs
-    }
+    fun cachedLatencyMs(endpoint: StreamEndpoint): Int? =
+        cache[endpoint]?.takeIf { System.currentTimeMillis() - it.probedAt <= CACHE_TTL_MS }?.latencyMs
 
-    fun hasFreshCache(url: String): Boolean {
-        val entry = cache[url] ?: return false
-        return System.currentTimeMillis() - entry.probedAt <= CACHE_TTL_MS
-    }
-
-    suspend fun probe(url: String, force: Boolean = false): Int? = withContext(Dispatchers.IO) {
-        if (url.isBlank()) return@withContext null
-        if (!force) {
-            cachedLatencyMs(url)?.let { return@withContext it }
-            if (hasFreshCache(url)) return@withContext null
-        }
-
-        probeSemaphore.withPermit {
-            if (!force) {
-                cachedLatencyMs(url)?.let { return@withPermit it }
-                if (hasFreshCache(url)) return@withPermit null
+    // Only the visible line picker triggers probes. Bound history across subscription changes.
+    suspend fun probeAll(endpoints: List<StreamEndpoint>): Map<StreamEndpoint, Int?> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        cache.entries.removeIf { now - it.value.probedAt > CACHE_TTL_MS }
+        endpoints.distinct().map { endpoint ->
+            async {
+                probeSemaphore.withPermit {
+                    val latency = measure(endpoint)
+                    cache[endpoint] = CacheEntry(latency, System.currentTimeMillis())
+                    endpoint to latency
+                }
             }
-            measure(url).also { ms ->
-                cache[url] = CacheEntry(ms, System.currentTimeMillis())
-                Log.d(TAG, "probe $ms ms line=${url.hashCode()}")
-            }
-        }
-    }
-
-    suspend fun probeAll(urls: List<String>, force: Boolean = false): Map<String, Int?> = coroutineScope {
-        urls.distinct().map { url ->
-            async { url to probe(url, force) }
         }.awaitAll().toMap()
     }
 
-    private fun measure(url: String): Int? {
+    private fun measure(endpoint: StreamEndpoint): Int? {
+        val url = endpoint.url
         val startNs = System.nanoTime()
-        val lower = url.trim().lowercase()
+        val lower = url.lowercase()
         val ok = when {
             lower.startsWith("rtp://") || lower.startsWith("udp://") ->
                 runCatching { probeMulticastUdp(url) }.getOrDefault(false)
             lower.startsWith("rtsp://") -> runCatching { probeTcpConnect(url, 554) }.getOrDefault(false)
-            else -> runCatching { tryHead(url) }.getOrDefault(false) ||
-                runCatching { tryGetSample(url) }.getOrDefault(false)
+            else -> runCatching { tryHead(endpoint) }.getOrDefault(false) ||
+                runCatching { tryGetSample(endpoint) }.getOrDefault(false)
         }
-        if (!ok) {
-            Log.d(TAG, "probe failed line=${url.hashCode()}")
-            return null
-        }
+        if (!ok) return null
         return ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
     }
 
@@ -183,8 +122,8 @@ object SourceLatencyProber {
         }
     }
 
-    private fun tryHead(url: String): Boolean {
-        val request = request(url)
+    private fun tryHead(endpoint: StreamEndpoint): Boolean {
+        val request = endpoint.requestBuilder()
             .head()
             .build()
         client.newCall(request).execute().use { response ->
@@ -193,8 +132,8 @@ object SourceLatencyProber {
         }
     }
 
-    private fun tryGetSample(url: String): Boolean {
-        val request = request(url)
+    private fun tryGetSample(endpoint: StreamEndpoint): Boolean {
+        val request = endpoint.requestBuilder()
             .get()
             .header("Range", "bytes=0-1023")
             .build()
@@ -207,7 +146,4 @@ object SourceLatencyProber {
             return true
         }
     }
-
-    private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 }

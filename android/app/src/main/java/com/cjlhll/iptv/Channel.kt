@@ -19,4 +19,5 @@ data class Channel(
     val entryIndex: Int = -1,
     val radio: Boolean = false,
     val groups: List<String> = emptyList(),
+    val catchupDays: Int? = null,
 )

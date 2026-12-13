@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -92,7 +94,6 @@ private fun keyToSearchDigit(key: Key): Char? = when (key) {
 fun ChannelSearchDialog(
     visible: Boolean,
     groups: List<ChannelGroup>,
-    channelNumbers: Map<String, Int>,
     lang: AppLang,
     textScale: Float,
     currentGroupIndex: Int = -1,
@@ -104,15 +105,15 @@ fun ChannelSearchDialog(
 
     var query by remember { mutableStateOf("") }
     val firstKeyRequester = remember { FocusRequester() }
-    val results = remember(query, groups, channelNumbers) {
-        if (query.isBlank()) {
-            groups.take(40).mapIndexed { idx, g ->
-                val ch = g.defaultChannel
-                ChannelSearchResult(idx, ch, channelNumbers[ch.url] ?: (idx + 1))
-            }
-        } else {
-            ChannelSearchEngine.search(groups, channelNumbers, query, limit = 60)
+    var index by remember(groups) { mutableStateOf<ChannelSearchEngine.Index?>(null) }
+    LaunchedEffect(visible, groups) {
+        if (visible && index == null) {
+            index = withContext(Dispatchers.Default) { ChannelSearchEngine.Index(groups) }
         }
+    }
+    val results = remember(query, groups, index) {
+        if (query.isBlank()) groups.take(40).mapIndexed(ChannelSearchEngine::row)
+        else index?.search(query).orEmpty()
     }
 
     LaunchedEffect(visible) {

@@ -12,10 +12,7 @@ class StreamSourceRacerTest {
         StreamSourceRacer.clearForTest()
     }
 
-    private fun variant(url: String) = ChannelVariant(
-        channel = Channel(title = "CCTV-1", url = url),
-        qualityLabel = "源",
-    )
+    private fun variant(url: String) = StreamEndpoint(url, emptyMap())
 
     @Test
     fun picksFastestRecentHealthyVariantAndSkipsCoolingDown() {
@@ -25,12 +22,12 @@ class StreamSourceRacerTest {
             variant("http://fast.example.com/3.m3u8"),
         )
         val t0 = 1_000_000L
-        StreamSourceRacer.recordFailure(variants[0].channel.url, nowMs = t0)
-        StreamSourceRacer.recordSuccess(variants[1].channel.url, ttffMs = 1200L, nowMs = t0)
-        StreamSourceRacer.recordSuccess(variants[2].channel.url, ttffMs = 320L, nowMs = t0)
+        StreamSourceRacer.recordFailure(variants[0], nowMs = t0)
+        StreamSourceRacer.recordSuccess(variants[1], ttffMs = 1200L, nowMs = t0)
+        StreamSourceRacer.recordSuccess(variants[2], ttffMs = 320L, nowMs = t0)
 
-        assertTrue(StreamSourceRacer.isCoolingDown(variants[0].channel.url, nowMs = t0 + 5_000L))
-        assertFalse(StreamSourceRacer.isCoolingDown(variants[0].channel.url, nowMs = t0 + 31_000L))
+        assertTrue(StreamSourceRacer.isCoolingDown(variants[0], nowMs = t0 + 5_000L))
+        assertFalse(StreamSourceRacer.isCoolingDown(variants[0], nowMs = t0 + 31_000L))
         assertTrue(StreamSourceRacer.hasRecentHealthy(variants, nowMs = t0 + 5_000L))
         assertEquals(2, StreamSourceRacer.pickFastVariantIndex(variants, defaultIndex = 0, nowMs = t0 + 5_000L))
     }
@@ -45,7 +42,7 @@ class StreamSourceRacerTest {
             variant("http://h4.example.com/e.m3u8"),
         )
         val t0 = 2_000_000L
-        StreamSourceRacer.recordFailure(variants[2].channel.url, nowMs = t0)
+        StreamSourceRacer.recordFailure(variants[2], nowMs = t0)
 
         val candidates = StreamSourceRacer.selectRaceCandidates(variants, nowMs = t0 + 1_000L)
         assertEquals(listOf(0, 3, 4), candidates)

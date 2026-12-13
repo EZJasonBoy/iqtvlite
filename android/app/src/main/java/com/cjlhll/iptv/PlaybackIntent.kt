@@ -32,7 +32,28 @@ data class MediaPlaybackRequest(val channel: Channel, val streamUrl: String = ch
         channel.referrer?.trim()?.takeIf { it.isNotEmpty() }?.let { put("Referer", it) }
     }
 }
-data class PreparedPlayback(val revision: Long, val mediaId: String, val request: MediaPlaybackRequest)
+/** One resolved media request, shared by player, reachability and health caches. */
+data class StreamEndpoint(val url: String, val headers: Map<String, String>) {
+    fun requestBuilder() = okhttp3.Request.Builder().url(url).apply {
+        headers.forEach { (key, value) -> header(key, value) }
+    }
+}
+
+data class StreamDefaults(val userAgent: String?, val headers: Map<String, String>) {
+    fun resolve(request: MediaPlaybackRequest) =
+        StreamEndpoint(request.streamUrl, request.httpHeaders(userAgent, headers))
+
+    fun resolve(channel: Channel) = resolve(MediaPlaybackRequest(channel))
+
+    companion object {
+        fun current(context: android.content.Context) = StreamDefaults(
+            Prefs.getActiveSource(context)?.userAgent?.takeIf { it.isNotBlank() } ?: Prefs.getGlobalUserAgent(context),
+            PlaylistSources.parseCustomHeaders(Prefs.getGlobalCustomHeaders(context)),
+        )
+    }
+}
+
+data class PreparedPlayback(val revision: Long, val mediaId: String, val request: MediaPlaybackRequest, val endpoint: StreamEndpoint)
 data class PlaybackFailure(
     val playback: PreparedPlayback,
     val errorCodeName: String = "",
@@ -63,9 +84,13 @@ class PlaybackIntent {
     fun canApply(ticket: Long) = matches(ticket) && !selecting
     fun isCurrent(playback: PreparedPlayback) = canApply(playback.revision) && active == playback
     fun retain(value: MediaPlaybackRequest) { revision++; selecting=false; request=value; active=null }
-    fun prepared(value: MediaPlaybackRequest, mediaId: String): PreparedPlayback {
+    fun prepared(
+        value: MediaPlaybackRequest,
+        mediaId: String,
+        endpoint: StreamEndpoint = StreamEndpoint(value.streamUrl, value.httpHeaders()),
+    ): PreparedPlayback {
         revision++; selecting=false; request=value
-        return PreparedPlayback(revision, mediaId, value).also { active=it }
+        return PreparedPlayback(revision, mediaId, value, endpoint).also { active=it }
     }
     fun suspendPlayer() { revision++; selecting=false; active=null }
 

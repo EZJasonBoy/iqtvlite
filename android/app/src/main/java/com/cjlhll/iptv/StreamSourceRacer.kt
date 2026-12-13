@@ -8,7 +8,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
@@ -34,13 +33,13 @@ object StreamSourceRacer {
     )
 
     private val lock = Any()
-    private val records = object : LinkedHashMap<String, HealthRecord>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, HealthRecord>?): Boolean =
+    private val records = object : LinkedHashMap<StreamEndpoint, HealthRecord>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<StreamEndpoint, HealthRecord>?): Boolean =
             size > MAX_RECORDS
     }
 
     private val probeClient: OkHttpClient by lazy {
-        NetUtil.ipv4OkHttpClient.newBuilder()
+        NetUtil.okHttpClient.newBuilder()
             .connectTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .followRedirects(true)
@@ -50,11 +49,9 @@ object StreamSourceRacer {
 
     internal fun clearForTest() = synchronized(lock) { records.clear() }
 
-    fun recordSuccess(url: String?, ttffMs: Long, nowMs: Long = System.currentTimeMillis()) {
-        val k = url?.trim().orEmpty()
-        if (k.isEmpty()) return
+    fun recordSuccess(endpoint: StreamEndpoint, ttffMs: Long, nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
-            records[k] = HealthRecord(
+            records[endpoint] = HealthRecord(
                 failCount = 0,
                 cooldownUntilMs = 0L,
                 lastTtffMs = ttffMs.coerceAtLeast(1L),
@@ -63,14 +60,12 @@ object StreamSourceRacer {
         }
     }
 
-    fun recordFailure(url: String?, nowMs: Long = System.currentTimeMillis()) {
-        val k = url?.trim().orEmpty()
-        if (k.isEmpty()) return
+    fun recordFailure(endpoint: StreamEndpoint, nowMs: Long = System.currentTimeMillis()) {
         synchronized(lock) {
-            val prev = records[k]
+            val prev = records[endpoint]
             val nextFails = (prev?.failCount ?: 0) + 1
             val backoff = BACKOFF_MS[(nextFails - 1).coerceIn(0, BACKOFF_MS.lastIndex)]
-            records[k] = HealthRecord(
+            records[endpoint] = HealthRecord(
                 failCount = nextFails,
                 cooldownUntilMs = nowMs + backoff,
                 lastTtffMs = prev?.lastTtffMs ?: Long.MAX_VALUE,
@@ -79,21 +74,31 @@ object StreamSourceRacer {
         }
     }
 
-    fun isCoolingDown(url: String?, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val k = url?.trim().orEmpty()
-        if (k.isEmpty()) return false
+    fun isCoolingDown(endpoint: StreamEndpoint, nowMs: Long = System.currentTimeMillis()): Boolean {
         return synchronized(lock) {
-            val rec = records[k] ?: return false
+            val rec = records[endpoint] ?: return false
             rec.cooldownUntilMs > nowMs
         }
     }
 
+    fun immediateIndex(
+        variants: List<StreamEndpoint>, defaultIndex: Int, preferred: Int?,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int? {
+        if (preferred != null && !isCoolingDown(variants[preferred], nowMs)) return preferred
+        if (hasRecentHealthy(variants, nowMs)) return pickFastVariantIndex(variants, defaultIndex, nowMs)
+        val reachable = variants.indices.filter { !isCoolingDown(variants[it], nowMs) }
+        if (reachable.size == 1) return reachable.first()
+        return reachable.mapNotNull { i -> SourceLatencyProber.cachedLatencyMs(variants[i])?.let { i to it } }
+            .minByOrNull { it.second }?.first
+    }
+
     /** 是否已存在近期验证健康的线路（有则无需竞速，零等待直接起播）。 */
-    fun hasRecentHealthy(variants: List<ChannelVariant>, nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun hasRecentHealthy(variants: List<StreamEndpoint>, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (variants.size <= 1) return true
         return synchronized(lock) {
             variants.any { v ->
-                val rec = records[v.channel.url.trim()] ?: return@any false
+                val rec = records[v] ?: return@any false
                 rec.cooldownUntilMs <= nowMs &&
                     rec.lastSuccessMs > 0L &&
                     (nowMs - rec.lastSuccessMs) <= RECENT_HEALTHY_WINDOW_MS
@@ -103,7 +108,7 @@ object StreamSourceRacer {
 
     /** 同步择优：近期健康最低首帧优先 → 首个未冷却线路 → 默认线路。 */
     fun pickFastVariantIndex(
-        variants: List<ChannelVariant>,
+        variants: List<StreamEndpoint>,
         defaultIndex: Int,
         nowMs: Long = System.currentTimeMillis(),
     ): Int {
@@ -114,8 +119,7 @@ object StreamSourceRacer {
             var bestTtff = Long.MAX_VALUE
             var firstNonCoolingIdx = -1
             for (i in variants.indices) {
-                val url = variants[i].channel.url.trim()
-                val rec = records[url]
+                val rec = records[variants[i]]
                 val cooling = rec != null && rec.cooldownUntilMs > nowMs
                 if (!cooling && firstNonCoolingIdx < 0) {
                     firstNonCoolingIdx = i
@@ -137,16 +141,16 @@ object StreamSourceRacer {
 
     /** 从候选线路中挑选最多 3 个不同主机的非冷却 HTTP(S) 线路用于并发竞速。 */
     internal fun selectRaceCandidates(
-        variants: List<ChannelVariant>,
+        variants: List<StreamEndpoint>,
         nowMs: Long = System.currentTimeMillis(),
     ): List<Int> {
         val picked = ArrayList<Int>(MAX_CONCURRENT_HOSTS)
         val seenHosts = HashSet<String>(MAX_CONCURRENT_HOSTS)
         for (i in variants.indices) {
             if (picked.size >= MAX_CONCURRENT_HOSTS) break
-            val url = variants[i].channel.url.trim()
+            val url = variants[i].url
             if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) continue
-            if (isCoolingDown(url, nowMs)) continue
+            if (isCoolingDown(variants[i], nowMs)) continue
             val host = runCatching { URI(url).host?.lowercase() }.getOrNull().orEmpty().ifEmpty { url }
             if (seenHosts.add(host)) {
                 picked.add(i)
@@ -159,10 +163,8 @@ object StreamSourceRacer {
      * 并发竞速测通：最多同时探测 3 个不同主机，首个返回 2xx/206 的线路胜出并立刻取消其余探测。
      */
     suspend fun raceBestVariantIndex(
-        variants: List<ChannelVariant>,
+        variants: List<StreamEndpoint>,
         defaultIndex: Int,
-        globalUserAgent: String,
-        globalCustomHeaders: String,
     ): Int {
         if (variants.size <= 1 || hasRecentHealthy(variants)) {
             return pickFastVariantIndex(variants, defaultIndex)
@@ -179,18 +181,17 @@ object StreamSourceRacer {
                     coroutineScope {
                         val jobs = candidates.map { idx ->
                             async {
-                                val ch = variants[idx].channel
-                                val startMs = System.currentTimeMillis()
-                                when (probeSingle(ch, globalUserAgent, globalCustomHeaders, activeCalls)) {
+                                val endpoint = variants[idx]
+                                when (probeSingle(endpoint, activeCalls)) {
                                     true -> {
-                                        recordSuccess(ch.url, (System.currentTimeMillis() - startMs).coerceAtLeast(1L))
+                                        // HTTP headers prove reachability only. Media3 records a real first frame.
                                         if (winner.complete(idx)) {
                                             synchronized(activeCalls) { activeCalls.forEach { runCatching { it.cancel() } } }
                                         }
                                     }
                                     false -> {
                                         if (!winner.isCompleted) {
-                                            recordFailure(ch.url)
+                                            recordFailure(endpoint)
                                         }
                                     }
                                     null -> Unit
@@ -218,26 +219,11 @@ object StreamSourceRacer {
     }
 
     private fun probeSingle(
-        channel: Channel,
-        globalUserAgent: String,
-        globalCustomHeaders: String,
+        endpoint: StreamEndpoint,
         activeCalls: MutableList<Call>,
     ): Boolean? {
-        val mergedHeaders = LinkedHashMap<String, String>()
-        mergedHeaders.putAll(PlaylistSources.parseCustomHeaders(globalCustomHeaders))
-        val effectiveUa = channel.userAgent?.takeIf { it.isNotBlank() }
-            ?: globalUserAgent.takeIf { it.isNotBlank() }
-            ?: HttpStreamAddress.DEFAULT_USER_AGENT
-        mergedHeaders["User-Agent"] = effectiveUa
-        channel.referrer?.takeIf { it.isNotBlank() }?.let { mergedHeaders["Referer"] = it }
-        mergedHeaders.putAll(channel.customHeaders)
-        val reqBuilder = Request.Builder()
-            .url(channel.url)
-            .header("Range", "bytes=0-4095")
-        mergedHeaders.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank()) reqBuilder.header(k, v)
-        }
-        val call = probeClient.newCall(reqBuilder.build())
+        val request = endpoint.requestBuilder().header("Range", "bytes=0-4095").build()
+        val call = probeClient.newCall(request)
         activeCalls.add(call)
         return try {
             call.execute().use { resp ->

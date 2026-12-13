@@ -70,45 +70,45 @@ object ChannelSearchEngine {
         return sb.toString()
     }
 
-    fun search(
-        groups: List<ChannelGroup>,
-        channelNumbers: Map<String, Int>,
-        query: String,
-        limit: Int = 60,
-    ): List<ChannelSearchResult> {
-        val raw = query.trim()
-        if (raw.isEmpty() || groups.isEmpty()) return emptyList()
-        val lower = raw.lowercase(Locale.US)
-        val compact = lower.filter { it.isLetterOrDigit() }
+    fun row(index: Int, group: ChannelGroup) =
+        ChannelSearchResult(index, group.defaultChannel, index + 1)
 
-        val scored = ArrayList<Pair<Int, ChannelSearchResult>>()
-        for (idx in groups.indices) {
-            val g = groups[idx]
-            val ch = g.defaultChannel
-            val num = channelNumbers[ch.url] ?: (idx + 1)
-            val numStr = num.toString()
-            val titleLower = ch.title.lowercase(Locale.US)
-            val titleCompact = titleLower.filter { it.isLetterOrDigit() }
-            val py by lazy(LazyThreadSafetyMode.NONE) { pinyinInitials(ch.title) }
-            val groupLower = (ch.group ?: g.group).orEmpty().lowercase(Locale.US)
+    /** Input is the full playlist in dial order. Never derive a number from a stream URL. */
+    class Index(groups: List<ChannelGroup>) {
+        private class Item(val result: ChannelSearchResult, group: ChannelGroup) {
+            val number = result.channelNumber.toString()
+            val title = result.channel.title.lowercase(Locale.US)
+            val compact = title.filter(Char::isLetterOrDigit)
+            val initials = pinyinInitials(title)
+            val category = (result.channel.group ?: group.group).orEmpty().lowercase(Locale.US)
 
-            val score = when {
-                numStr == lower -> 100
-                numStr.startsWith(lower) -> 92
-                titleLower.startsWith(lower) -> 88
-                compact.isNotEmpty() && titleCompact.startsWith(compact) -> 84
-                compact.isNotEmpty() && py.startsWith(compact) -> 78
-                titleLower.contains(lower) -> 72
-                compact.isNotEmpty() && titleCompact.contains(compact) -> 66
-                compact.isNotEmpty() && py.contains(compact) -> 60
-                groupLower.contains(lower) -> 45
-                else -> 0
-            }
-            if (score > 0) {
-                scored.add(score to ChannelSearchResult(idx, ch, num))
+            fun rank(q: String, key: String): Int = when {
+                number == q -> 0
+                number.startsWith(q) -> 1
+                title.startsWith(q) -> 2
+                key.isNotEmpty() && compact.startsWith(key) -> 3
+                key.isNotEmpty() && initials.startsWith(key) -> 4
+                title.contains(q) -> 5
+                key.isNotEmpty() && compact.contains(key) -> 6
+                key.isNotEmpty() && initials.contains(key) -> 7
+                category.contains(q) -> 8
+                else -> -1
             }
         }
-        scored.sortWith(compareByDescending<Pair<Int, ChannelSearchResult>> { it.first }.thenBy { it.second.channelNumber })
-        return scored.take(limit).map { it.second }
+
+        private val items = groups.mapIndexed { i, group -> Item(row(i, group), group) }
+
+        fun search(query: String, limit: Int = 60): List<ChannelSearchResult> {
+            val q = query.trim().lowercase(Locale.US)
+            if (q.isEmpty() || limit <= 0) return emptyList()
+            val key = q.filter(Char::isLetterOrDigit)
+            // Each bucket is already in channel order. Only its first 'limit' rows can win.
+            val buckets = Array(9) { ArrayList<ChannelSearchResult>() }
+            for (item in items) {
+                val rank = item.rank(q, key)
+                if (rank >= 0 && buckets[rank].size < limit) buckets[rank].add(item.result)
+            }
+            return buckets.asSequence().flatten().take(limit).toList()
+        }
     }
 }
