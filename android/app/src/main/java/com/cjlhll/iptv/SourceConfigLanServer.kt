@@ -132,7 +132,7 @@ class SourceConfigLanServer(
                             userAgent = existing?.userAgent.orEmpty(),
                         )
                         val updated = PlaylistSources.upsert(current, item)
-                        Prefs.saveSources(appContext, updated, item.id)
+                        Prefs.saveCatalog(appContext, updated)
                         onStateChanged()
                     }
                     onPush(live, epg)
@@ -386,11 +386,12 @@ class SourceConfigLanServer(
             val sanitized = if (updated.any { it.enabled }) updated else {
                 updated.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
             }
-            Prefs.saveSources(appContext, sanitized, activeId.ifBlank { null })
+            if (playNow) Prefs.saveCatalog(appContext, sanitized)
+            else Prefs.saveSources(appContext, sanitized, activeId.ifBlank { null })
             onStateChanged()
 
             if (playNow) {
-                val active = Prefs.getActiveSource(appContext)
+                val active = PlaylistSources.activeSource(sanitized, activeId)
                 if (active != null) {
                     if (onSwitchAndPlay != null) {
                         onSwitchAndPlay.invoke(active)
@@ -440,12 +441,6 @@ class SourceConfigLanServer(
             val detectedEpg = HttpStreamAddress.extractM3uExtras(content).headerEpgUrl.orEmpty()
             val effectiveEpg = requestedEpg.ifBlank { detectedEpg }.ifBlank { Prefs.getEpgSource(appContext) }
 
-            val committed = runBlocking {
-                SourceStore.commitSource(appContext, localUrl, effectiveEpg, content)
-            }
-            if (!committed) return jsonError("电视端保存本地播放列表失败")
-
-            val current = Prefs.getSources(appContext)
             val item = PlaylistSource(
                 id = id,
                 name = rawName.ifBlank { cleanBaseName.ifBlank { "本地上传" } },
@@ -454,7 +449,10 @@ class SourceConfigLanServer(
                 enabled = true,
                 userAgent = "",
             )
-            Prefs.saveSources(appContext, PlaylistSources.upsert(current, item), item.id)
+            val committed = runBlocking {
+                SourceStore.activate(appContext, item, content, SourceStore.beginChange(appContext))
+            }
+            if (!committed) return jsonError("电视端保存本地播放列表失败")
             AutoUpdateScheduler.onSourceChanged(appContext, playlistAlreadyFresh = true)
             onStateChanged()
 

@@ -42,6 +42,24 @@ class LiveSourcePolicyTest {
     }
 
     @Test
+    fun retriesAndRebuildsKeepOneBudgetUntilTheNextSelection() {
+        val a = Channel("News", "https://example.test/a")
+        val b = a.copy(url = "https://example.test/b")
+        val owner = PlaybackIntent()
+        val line = LiveSourcePolicy.line(a)
+        owner.beginSelection()
+        assertEquals(LiveSourcePolicy.Recovery.Switch(0, 1), owner.liveAttempts.onFailure(group(a, b), line, "FIRST_FRAME_TIMEOUT"))
+        owner.prepared(MediaPlaybackRequest(b), "b")
+        assertEquals(LiveSourcePolicy.Recovery.Stop, owner.liveAttempts.onFailure(group(b, a), LiveSourcePolicy.line(b), "HTTP"))
+        owner.beginSelection()
+        assertEquals(LiveSourcePolicy.Recovery.Refresh, owner.liveAttempts.onFailure(group(a), line, "HTTP"))
+        owner.prepared(MediaPlaybackRequest(a), "retry")
+        assertEquals(LiveSourcePolicy.Recovery.Stop, owner.liveAttempts.onFailure(group(a), line, "HTTP"))
+        owner.beginSelection()
+        assertEquals(LiveSourcePolicy.Recovery.Stop, owner.liveAttempts.onFailure(null, line, "FIRST_FRAME_TIMEOUT"))
+    }
+
+    @Test
     fun earlyLossCheckRequiresAUsableSampleFromTheActiveRtpLine() {
         val url = "rtp://239.3.1.249:8001"
         val sample = RtpDiagnostics.Snapshot(uri = url, receivedPackets = 256, lostPackets = 131, lossPercent = 33)

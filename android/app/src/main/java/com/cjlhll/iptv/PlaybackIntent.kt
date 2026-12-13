@@ -79,7 +79,15 @@ class PlaybackIntent {
     var active: PreparedPlayback? = null
         private set
     fun ticket(): Long = revision
-    fun beginSelection(): Long { unlistedLive=null; selecting = true; return ++revision }
+    internal var liveAttempts = LiveSourcePolicy.Attempts()
+        private set
+
+    fun beginSelection(): Long {
+        liveAttempts = LiveSourcePolicy.Attempts()
+        unlistedLive = null
+        selecting = true
+        return ++revision
+    }
     fun matches(ticket: Long) = ticket == revision
     fun canApply(ticket: Long) = matches(ticket) && !selecting
     fun isCurrent(playback: PreparedPlayback) = canApply(playback.revision) && active == playback
@@ -164,11 +172,11 @@ class PlaybackIntent {
     /** Production pipeline used by both cache updates and failed-session refreshes.
      * No suspend point exists between the last guard and the synchronous commit callback.
      */
-    suspend fun updatePlaylist(
+    suspend fun <T : Any> updatePlaylist(
         ticket: Long,
         selection: () -> PlaylistSelection,
-        load: suspend () -> String?,
-        parse: suspend (String) -> List<ChannelGroup>,
+        load: suspend () -> T?,
+        parse: suspend (T) -> List<ChannelGroup>,
         recovery: Boolean,
         stillValid: () -> Boolean = { true },
         apply: (PlaylistApplication) -> Unit,
@@ -217,11 +225,11 @@ class PlaybackIntent {
         return true
     }
 
-    suspend fun recover(
+    suspend fun <T : Any> recover(
         failure: PlaybackFailure,
         selection: () -> PlaylistSelection,
-        load: suspend () -> String?,
-        parse: suspend (String) -> List<ChannelGroup>,
+        load: suspend () -> T?,
+        parse: suspend (T) -> List<ChannelGroup>,
         stillValid: () -> Boolean = { true },
         apply: (PlaylistApplication) -> Unit,
     ): Boolean {

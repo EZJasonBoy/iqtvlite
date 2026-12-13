@@ -13,14 +13,47 @@ class SourceIntegrityTest {
         val data = mutableMapOf("A.m3u" to "old")
         override fun getLiveSource() = source
         override fun getPlaylistFileName() = file
-        override fun commitSource(live: String, epg: String, fileName: String) { source = live; file = fileName }
-        override fun setPlaylistFileName(fileName: String) { file = fileName }
+        override fun activate(source: PlaylistSource, fileName: String, version: Long, removeId: String?) {
+            this.source = source.url
+            file = fileName
+            revision = version
+        }
+        override fun commitRefresh(fileName: String, version: Long) {
+            file = fileName
+            revision = version
+        }
         override fun getVersion() = revision
         override fun setVersion(revision: Long) { this.revision = revision }
         override fun fileNameFor(sourceUrl: String) = "$sourceUrl.m3u"
         override fun writeAtomic(fileName: String, content: String): Boolean { if (!writable) return false; data[fileName] = content; return true }
         override fun read(fileName: String) = data[fileName]
     }
+    private suspend fun SourceRepository.commitSource(live: String, epg: String, content: String, expected: Long = currentVersion()) =
+        activate(PlaylistSource(live, live, live, epg), content, expected)
+
+    @Test fun onlyOneConcurrentRefreshCanPublishForAVersion() = runBlocking {
+        val store = Store()
+        val repo = SourceRepository(store, store)
+        val ticket = repo.currentVersion()
+        assertTrue(repo.commitBackground(ticket, "A", "new"))
+        assertFalse(repo.commitBackground(ticket, "A", "late"))
+        assertEquals(ticket + 1, repo.currentVersion())
+        assertEquals("new", store.read(store.file))
+    }
+
+    @Test fun cachedSwitchAlsoInvalidatesInFlightRefresh() = runBlocking {
+        val store = Store().apply { data["B.m3u"] = "cached"; writable = false }
+        val repo = SourceRepository(store, store)
+        val initial = repo.currentVersion()
+        for (url in listOf("B", "A")) {
+            assertTrue(repo.activate(PlaylistSource(url, url, url), null, repo.beginChange()))
+            assertEquals("$url.m3u", store.file)
+        }
+        store.writable = true
+        assertFalse(repo.commitBackground(initial, "A", "stale"))
+        assertEquals("old", store.read(store.file))
+    }
+
     @Test fun staleBackgroundCannotOverwriteNewSourceOrAba() = runBlocking {
         val store = Store()
         val repo = SourceRepository(store, store)

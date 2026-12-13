@@ -24,7 +24,7 @@ class NativeBoundaryTest {
         override fun getFilesDir(): java.io.File = java.io.File(super.getFilesDir(), "native-boundary-test").apply { mkdirs() }
         override fun getCacheDir(): java.io.File = java.io.File(super.getCacheDir(), "native-boundary-test").apply { mkdirs() }
     }
-    private val xml = """<tv><channel id="c1"><display-name>中文台</display-name></channel><programme channel="c1" start="20261118080000 +0800" stop="20261118090000 +0800"><title>早间新闻</title></programme></tv>"""
+    private val xml = """<tv><channel id="c1"><display-name>中文台</display-name></channel><programme channel="c1" start="20991118080000 +0800" stop="20991118090000 +0800"><title>早间新闻</title></programme></tv>"""
     private fun gzip(body: String): ByteArray = ByteArrayOutputStream().apply {
         GZIPOutputStream(this).use { it.write(body.toByteArray(Charsets.UTF_8)) }
     }.toByteArray()
@@ -67,17 +67,51 @@ class NativeBoundaryTest {
         assertNotEquals(channels[0].id, M3uParser.parse(m3u, "other-source")[0].id)
     }
 
+    @Test fun repeatedProviderIdsSurviveReordering() {
+        val a = "#EXTINF:-1 tvg-id=\"same\",A\nhttp://example/a\n"
+        val b = "#EXTINF:-1 tvg-id=\"same\",B\nhttp://example/b\n"
+        fun ids(content: String) = M3uParser.parse("#EXTM3U\n" + content, "source").associate { it.title to it.id }
+        assertNotEquals(ids(a + b)["A"], ids(a + b)["B"])
+        assertEquals(ids(a + b), ids(b + a))
+    }
+
+    @Test fun alternateGuideHistoryIsNotMergedWithPrimary() {
+        val source = "https://primary.test/epg"
+        Prefs.setEpgSource(context, source)
+        val now = System.currentTimeMillis()
+        val ch = Channel("Guide", "http://test", tvgId = "c1")
+        val groups = ChannelGrouper.group(listOf(ch))
+        fun guide(vararg programs: EpgProgram) = EpgData(mapOf("c1" to programs.toList()), emptyMap())
+        val old = EpgProgram("c1", now - 60000, now - 1000, "Old", null)
+        val current = EpgProgram("c1", now - 1000, now + 60000, "Current", null)
+        val next = EpgProgram("c1", now + 60000, now + 120000, "Next", null)
+        val alternate = "https://alternate.test/epg"
+        assertTrue(EpgSqlStore.replaceAll(context, alternate, guide(old), source))
+        assertFalse(EpgSqlStore.hasSource(context, source))
+        assertTrue(EpgSqlStore.replaceAll(context, source, guide(current, next)))
+        assertEquals(listOf(current, next), EpgSqlStore.queryChannelPrograms(context, ch))
+        val row = EpgSqlStore.queryNowPrograms(context, groups, now).getValue(ch.url)
+        assertEquals("Current", row.title)
+        assertEquals("Next", row.nextTitle)
+        assertNull(EpgSqlStore.queryNowPrograms(context, groups, next.startMillis).getValue(ch.url).nextTitle)
+    }
+
     @Test fun encodedAndBareGzipAreDecodedExactlyOnce() = runBlocking {
         MockWebServer().use { server ->
             server.start()
             server.enqueue(MockResponse().setHeader("Content-Encoding", "gzip").setBody(Buffer().write(gzip(xml))))
             server.enqueue(MockResponse().setHeader("Content-Type", "application/gzip").setBody(Buffer().write(gzip(xml))))
-            val encoded = EpgRepository.loadStructured(context, server.url("/encoded").toString(), true)
-            val bare = EpgRepository.loadStructured(context, server.url("/bare").toString(), true)
-            assertTrue(encoded.isNetworkSuccess)
-            assertTrue(bare.isNetworkSuccess)
-            val a = encoded.dataOrNull!!.programsByChannelId["c1"]!!.single()
-            val b = bare.dataOrNull!!.programsByChannelId["c1"]!!.single()
+            val ch = Channel("中文台", "http://test", tvgId = "c1")
+            suspend fun readGuide(path: String): EpgProgram {
+                val source = server.url(path).toString()
+                Prefs.setEpgSource(context, source)
+                val result = EpgRepository.loadStructured(context, source, true)
+                assertTrue(result.isNetworkSuccess)
+                assertTrue(EpgRepository.isSqlBacked(result.dataOrNull))
+                return EpgSqlStore.queryChannelPrograms(context, ch).single()
+            }
+            val a = readGuide("/encoded")
+            val b = readGuide("/bare")
             assertEquals(a, b)
             assertEquals("早间新闻", a.title)
             assertEquals(28800, a.sourceOffsetSeconds)
@@ -91,6 +125,7 @@ class NativeBoundaryTest {
             server.start()
             server.enqueue(MockResponse().setBody(xml).setBodyDelay(1, TimeUnit.SECONDS))
             val source = server.url("/cancelled").toString()
+            Prefs.setEpgSource(context, source)
             val first = async { EpgRepository.loadStructured(context, source, true) }
             val second = async { EpgRepository.loadStructured(context, source, true) }
             // Yield the runBlocking thread while both suspend on their shared IO job.

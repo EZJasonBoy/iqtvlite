@@ -51,6 +51,19 @@ class PlaylistRegressionTest {
         StreamSourceRacer.clearForTest()
     }
 
+    @Test fun oldAndSecondarySocketsCannotOverwriteMainLoss() {
+        val old = RtpDiagnostics.beginMain()
+        val pip = RtpDiagnostics.Session()
+        val main = RtpDiagnostics.beginMain()
+        main.record("rtp://main", 200, 150, 75, 0)
+        pip.record("rtp://pip", 100, 0, 0, 0)
+        old.record("rtp://old", 100, 0, 0, 0)
+        assertEquals(75, RtpDiagnostics.currentLossPercent())
+        assertEquals("rtp://main", RtpDiagnostics.snapshot().uri)
+        assertEquals("rtp://pip", pip.snapshot().uri)
+        RtpDiagnostics.beginMain()
+    }
+
     @Test fun catchupRequiresSupportedModeTemplateAndTimeWindow() {
         val ch = a.copy(catchupMode = "append", catchupSource = "?utc={begin_ts}", catchupDays = 1)
         val now = 172_800_000L

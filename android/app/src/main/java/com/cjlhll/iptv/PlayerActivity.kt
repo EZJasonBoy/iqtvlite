@@ -968,9 +968,6 @@ fun VideoPlayerScreen(
     var channelGroups by remember { mutableStateOf<List<ChannelGroup>>(emptyList()) }
     var currentGroupIndex by remember { mutableIntStateOf(0) }
     var currentVariantIndex by remember { mutableIntStateOf(0) }
-    val triedLiveLines = remember { mutableSetOf<LiveSourcePolicy.Line>() }
-    var selectionRecoveryEpoch by remember { mutableIntStateOf(0) }
-    var recoveryRefreshedEpoch by remember { mutableIntStateOf(-1) }
     var variantRaceJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     LaunchedEffect(channelGroups) { sidebarController.setChannelGroups(channelGroups) }
@@ -1275,6 +1272,14 @@ fun VideoPlayerScreen(
     }
 
     fun liveSelection() = PlaylistSelection(channelGroups, currentGroupIndex, selectedLiveNow())
+
+    fun resumeVariant(group: ChannelGroup, fallback: Int = group.defaultVariantIndex): Int {
+        if (group.variants.size < 2) return fallback
+        val preferred = LiveSourcePolicy.preferredIndex(context, group) ?: fallback
+        val defaults = StreamDefaults.current(context)
+        if (!StreamSourceRacer.isCoolingDown(defaults.resolve(group.variants[preferred].channel))) return preferred
+        return StreamSourceRacer.pickFastVariantIndex(group.variants.map { defaults.resolve(it.channel) }, fallback)
+    }
 
     fun groupIndexForLine(line: LiveSourcePolicy.Line): Int? {
         fun ChannelGroup.containsLine() = variants.any { LiveSourcePolicy.line(it.channel) == line }
@@ -1709,13 +1714,11 @@ fun VideoPlayerScreen(
     }
 
     LaunchedEffect(Unit) {
-        BackgroundSourceUpdater.playlistUpdated.collectLatest { fileName ->
-            if (fileName != Prefs.getPlaylistFileName(context)) return@collectLatest
-            applyPlaylistContent(
-                playbackIntent.ticket(),
-                PlaylistUpdateMode.Background,
-                { withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) } },
-                { Prefs.getPlaylistFileName(context) == fileName },
+        BackgroundSourceUpdater.playlistUpdated.collectLatest { update ->
+            playbackIntent.updatePlaylist(
+                playbackIntent.ticket(), { liveSelection() }, { update }, { it.groups },
+                recovery = false, stillValid = { update.current(context) },
+                apply = { commitPlaylist(it, PlaylistUpdateMode.Background) },
             )
         }
     }
@@ -1761,54 +1764,42 @@ fun VideoPlayerScreen(
                 continue
             }
             StreamSourceRacer.recordFailure(failed.endpoint)
-            val activeEpoch = selectionRecoveryEpoch
             val failedLine = LiveSourcePolicy.line(failed.request.channel)
-            val groupIndex = groupIndexForLine(failedLine)
-            if (groupIndex != null && !playbackIntent.retainsUnlistedLive) {
-                val group = channelGroups[groupIndex]
-                if (group.variants.size > 1) {
-                    val failedIdx = group.variants.indexOfFirst { LiveSourcePolicy.line(it.channel) == failedLine }
-                    triedLiveLines.add(failedLine)
-                    val nextIdx = LiveSourcePolicy.nextIndex(group, failedIdx, triedLiveLines)
-                    if (nextIdx != null) {
-                        val fromLabel = group.variants[failedIdx].qualityLabel
-                        val nextVariant = group.variants[nextIdx]
-                        Log.i("IQTV-PLAY", "Live failover ${failedIdx + 1}->${nextIdx + 1}/${group.variants.size} code=${failure.errorCodeName}")
-                        Toast.makeText(context, AppStrings.tr(
-                            appLanguage,
-                            "${fromLabel}线路播放失败，正在切换至${nextVariant.qualityLabel}",
-                            "Could not play $fromLabel. Switching to ${nextVariant.qualityLabel}.",
-                        ), Toast.LENGTH_SHORT).show()
-                        channelSwitch.show()
-                        currentGroupIndex = groupIndex
-                        currentVariantIndex = nextIdx
-                        StreamPlayback.onUserZap()
-                        val nextPlayer = ensureHardwarePlayerForNewZap(nextVariant.channel)
-                        if (nextPlayer != null) prepareRequest(nextPlayer, MediaPlaybackRequest(nextVariant.channel))
-                        continue
-                    }
+            val groupIndex = if (playbackIntent.retainsUnlistedLive) null else groupIndexForLine(failedLine)
+            val group = groupIndex?.let { channelGroups[it] }
+            when (val action = playbackIntent.liveAttempts.onFailure(group, failedLine, failure.errorCodeName)) {
+                is LiveSourcePolicy.Recovery.Switch -> {
+                    val variants = checkNotNull(group).variants
+                    val fromLabel = variants[action.from].qualityLabel
+                    val nextVariant = variants[action.to]
+                    Log.i("IQTV-PLAY", "Live failover ${action.from + 1}->${action.to + 1}/${variants.size} code=${failure.errorCodeName}")
+                    Toast.makeText(context, AppStrings.tr(
+                        appLanguage,
+                        "${fromLabel}线路播放失败，正在切换至${nextVariant.qualityLabel}",
+                        "Could not play $fromLabel. Switching to ${nextVariant.qualityLabel}.",
+                    ), Toast.LENGTH_SHORT).show()
+                    channelSwitch.show()
+                    currentGroupIndex = checkNotNull(groupIndex)
+                    currentVariantIndex = action.to
+                    val nextPlayer = ensureHardwarePlayerForNewZap(nextVariant.channel)
+                    if (nextPlayer != null) prepareRequest(nextPlayer, MediaPlaybackRequest(nextVariant.channel))
+                    continue
+                }
+                LiveSourcePolicy.Recovery.Stop -> {
                     stopWithTerminalError(p, failed, failure)
                     continue
                 }
+                LiveSourcePolicy.Recovery.Refresh -> Unit
             }
-            if (recoveryRefreshedEpoch == activeEpoch || failure.errorCodeName == "FIRST_FRAME_TIMEOUT") {
-                stopWithTerminalError(p, failed, failure)
-                continue
-            }
-            recoveryRefreshedEpoch = activeEpoch
             channelSwitch.show()
             val source = Prefs.getLiveSource(context)
             val recovered = playbackIntent.recover(
                 failure,
                 { liveSelection() },
                 {
-                    val refreshed = BackgroundSourceUpdater.refreshPlaylistUrgent(context)
-                    if (!playbackIntent.isCurrent(failed) || !refreshed) null
-                    else Prefs.getPlaylistFileName(context)?.let { file ->
-                        withContext(Dispatchers.IO) { PlaylistCache.read(context, file) }
-                    }
+                    BackgroundSourceUpdater.refresh(context, source)?.takeIf { it.current(context) }
                 },
-                { parsePlaylist(it, source) },
+                { it.groups },
                 { player === p && p.currentMediaItem?.mediaId == failed.mediaId && Prefs.getLiveSource(context) == source },
                 { commitPlaylist(it, PlaylistUpdateMode.Recovery) },
             )
@@ -1883,8 +1874,16 @@ fun VideoPlayerScreen(
         }
     }
 
-    // 当前节目批量查询（SQLite 索引查询；仅在 EPG 就绪/数据更新/时间跨越 30s/频道列表/偏移变化时执行）
-    LaunchedEffect(epgData, epgVersion, nowMillis, channelGroups, epgOffsetMinutes) {
+    // Fullscreen playback needs no guide query. The banner only needs the playing station.
+    val guideGroups = remember(channelGroups, drawerOpen, playingGroup, needsClockTick) {
+        when {
+            drawerOpen -> channelGroups
+            needsClockTick -> listOfNotNull(playingGroup)
+            else -> emptyList()
+        }
+    }
+    LaunchedEffect(epgData, epgVersion, nowMillis, guideGroups, epgOffsetMinutes) {
+        if (guideGroups.isEmpty()) return@LaunchedEffect
         val data = epgData
         if (data == null || channelGroups.isEmpty()) {
             nowProgramByUrl = emptyMap()
@@ -1895,10 +1894,10 @@ fun VideoPlayerScreen(
         val shiftedNow = queryNow - offsetMs
         val map = withContext(Dispatchers.IO) {
             if (EpgRepository.isSqlBacked(data)) {
-                EpgSqlStore.queryNowPrograms(context, channelGroups, queryNow)
+                EpgSqlStore.queryNowPrograms(context, guideGroups, queryNow)
             } else {
                 buildMap {
-                    for (group in channelGroups) {
+                    for (group in guideGroups) {
                         val displayChannel = group.defaultChannel
                         val t = data.nowProgramTitle(displayChannel, shiftedNow)
                         if (!t.isNullOrBlank()) {
@@ -1960,8 +1959,6 @@ fun VideoPlayerScreen(
         val channel = group.variants.getOrNull(variantIndex)?.channel ?: return
         variantRaceJob?.cancel()
         variantRaceJob = null
-        triedLiveLines.clear()
-        selectionRecoveryEpoch += 1
         ZapPreconnect.cancel()
         MulticastPrewarm.cancel()
         StreamPlayback.onUserZap()
@@ -2316,7 +2313,7 @@ fun VideoPlayerScreen(
         val target = RecentChannels.previousResolved(recentEntries, channelGroups, currentGroupKey) ?: return false
         if (target.groupIndex !in channelGroups.indices || target.variantIndex !in target.group.variants.indices) return false
         lastChannelSwitchAt = now
-        playGroupVariant(target.groupIndex, LiveSourcePolicy.preferredIndex(context, target.group) ?: target.variantIndex)
+        playGroupVariant(target.groupIndex, resumeVariant(target.group, target.variantIndex))
         uiController.showInfoCard(focused = false)
         return true
     }
@@ -2360,8 +2357,7 @@ fun VideoPlayerScreen(
         if (item.groupIndex !in channelGroups.indices) return false
         val group = channelGroups[item.groupIndex]
         if (group.variants.isEmpty()) return false
-        val variant = LiveSourcePolicy.preferredIndex(context, group)
-            ?: item.variantIndex.takeIf { it in group.variants.indices } ?: group.defaultVariantIndex
+        val variant = resumeVariant(group, item.variantIndex.takeIf { it in group.variants.indices } ?: group.defaultVariantIndex)
         sidebarController.closeDrawer()
         playGroupVariant(item.groupIndex, variant)
         return true
@@ -2559,7 +2555,7 @@ fun VideoPlayerScreen(
     }
 
     // ── 多源热切换（支持选台抽屉播放源列 & 设置多源管理） ──────────────────
-    fun switchToSource(source: PlaylistSource, closeSettingsAfter: Boolean = false) {
+    fun switchToSource(source: PlaylistSource, closeSettingsAfter: Boolean = false, removeId: String? = null) {
         if (source.url.isBlank()) return
         sourceSwitchJob?.cancel()
         val prevEpg = Prefs.getEpgSource(context)
@@ -2571,14 +2567,13 @@ fun VideoPlayerScreen(
 
         sourceSwitchJob = scope.launch {
             try {
+                val expectedVersion = SourceStore.beginChange(context)
                 val fileName = PlaylistCache.fileNameForSource(source.url)
                 val cachedContent = withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) }
-                var expectedVersion = 0L
                 val fromNetwork: Boolean
                 val resolvedContent: String
                 if (cachedContent.isNullOrBlank()) {
                     fromNetwork = true
-                    expectedVersion = SourceStore.beginChange(context)
                     val client = NetUtil.okHttpClient.newBuilder()
                         .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
                         .build()
@@ -2616,35 +2611,24 @@ fun VideoPlayerScreen(
                 }
                 val effectiveEpg = source.epgUrl.ifBlank { detectedEpg }
 
-                if (fromNetwork) {
-                    val committed = withContext(Dispatchers.IO) {
-                        SourceStore.commitSource(context, source.url, effectiveEpg, resolvedContent, expectedVersion)
-                    }
-                    if (!committed) throw java.io.IOException("Unable to commit switched playlist")
-                } else {
-                    Prefs.setLiveSource(context, source.url)
-                    Prefs.setPlaylistFileName(context, fileName)
+                val committed = withContext(Dispatchers.IO) {
+                    SourceStore.activate(context, source.copy(epgUrl = effectiveEpg),
+                        resolvedContent.takeIf { fromNetwork }, expectedVersion, removeId)
                 }
-                Prefs.setActiveSource(context, source.id, epgOverride = effectiveEpg)
-                if (source.epgUrl.isBlank() && effectiveEpg.isNotBlank()) {
-                    Prefs.persistDetectedEpgForActiveSource(context, effectiveEpg)
-                } else {
-                    Prefs.setEpgSource(context, effectiveEpg)
-                }
+                if (!committed) throw java.io.IOException("Unable to commit switched playlist")
                 sources = Prefs.getSources(context)
                 activeSourceId = source.id
                 exitInAppPip()
                 channelGroups = parsedGroups
                 currentGroupIndex = 0
                 val firstGroup = parsedGroups.first()
-                currentVariantIndex = LiveSourcePolicy.preferredIndex(context, firstGroup) ?: firstGroup.defaultVariantIndex
+                currentVariantIndex = resumeVariant(firstGroup)
                 sidebarController.selectGroup(SidebarState.ALL_GROUP, resetFocus = true)
                 val firstChannel = firstGroup.variants[currentVariantIndex].channel
                 catchupRequest = null
                 variantRaceJob?.cancel()
                 variantRaceJob = null
-                triedLiveLines.clear()
-                selectionRecoveryEpoch += 1
+                StreamPlayback.onUserZap()
                 playbackIntent.beginSelection()
                 val activePlayer = ensureHardwarePlayerForNewZap(firstChannel)
                 if (activePlayer != null) {
@@ -3110,18 +3094,7 @@ fun VideoPlayerScreen(
                             epgUrl = epg,
                             enabled = true,
                         )
-                        val updated = PlaylistSources.upsert(sources, savedItem)
-                        Prefs.saveSources(context, updated, savedItem.id)
-                        sources = Prefs.getSources(context)
-                        activeSourceId = savedItem.id
                         switchToSource(savedItem, closeSettingsAfter = false)
-                        notifySettings(
-                            if (existing != null) {
-                                AppStrings.tr(appLanguage, "已更新播放源「$finalName」", "Updated \"$finalName\"")
-                            } else {
-                                AppStrings.tr(appLanguage, "已添加并切换到「$finalName」", "Added & switched to \"$finalName\"")
-                            },
-                        )
                     }
                 },
                 onDeleteSource = { id ->
@@ -3139,14 +3112,13 @@ fun VideoPlayerScreen(
                         } else {
                             updated.firstOrNull { it.id == activeSourceId }
                         }
-                        val nextActiveId = nextActive?.id ?: activeSourceId
-                        Prefs.saveSources(context, updated, nextActiveId)
-                        sources = Prefs.getSources(context)
-                        activeSourceId = Prefs.getActiveSourceId(context)
                         if (removedActive && nextActive != null) {
-                            switchToSource(nextActive, closeSettingsAfter = false)
+                            switchToSource(nextActive, closeSettingsAfter = false, removeId = id)
+                        } else {
+                            Prefs.saveSources(context, updated, activeSourceId)
+                            sources = Prefs.getSources(context)
+                            notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
                         }
-                        notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
                     }
                 },
                 onSaveGlobalCustomHeaders = { raw ->

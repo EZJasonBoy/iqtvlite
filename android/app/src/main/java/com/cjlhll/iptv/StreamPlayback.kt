@@ -241,7 +241,7 @@ object StreamPlayback {
                 onFailure: (PlaybackFailure) -> Unit = {}): PreparedPlayback {
         val channel = request.channel
         val streamUrl = request.streamUrl
-        RtpDiagnostics.reset()
+        val rtpSession = RtpDiagnostics.beginMain()
         val headersJson = org.json.JSONObject(channel.customHeaders).toString()
         context.getSharedPreferences("iptv_stream", Context.MODE_PRIVATE).edit()
             .putString("url", channel.url)
@@ -319,7 +319,7 @@ object StreamPlayback {
                 }
             }
         }
-        val upstreamFactory = IptvStreamDataSourceFactory(context, http)
+        val upstreamFactory = IptvStreamDataSourceFactory(context, http, rtpSession)
         val mediaDataSourceFactory: androidx.media3.datasource.DataSource.Factory =
             if (pipeline != null || probe != null || BuildConfig.DEBUG) {
                 androidx.media3.datasource.DataSource.Factory {

@@ -644,32 +644,41 @@ object RtpDiagnostics {
         val updatedAtMs: Long = 0L,
     )
 
-    @Volatile private var current: Snapshot = Snapshot()
+    /** A closed socket may report a final sample after a zap. Its session is no longer active. */
+    class Session {
+        @Volatile private var current: Snapshot = Snapshot()
 
-    fun reset() {
-        current = Snapshot()
+        fun reset() {
+            current = Snapshot()
+        }
+
+        fun record(
+            uri: String,
+            receivedPackets: Long,
+            lostPackets: Long,
+            lossPercent: Int,
+            overflowBytes: Long,
+        ) {
+            current = Snapshot(
+                uri = uri,
+                receivedPackets = receivedPackets,
+                lostPackets = lostPackets,
+                lossPercent = lossPercent,
+                overflowBytes = overflowBytes,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+
+        fun snapshot(): Snapshot = current
+
     }
 
-    fun record(
-        uri: String,
-        receivedPackets: Long,
-        lostPackets: Long,
-        lossPercent: Int,
-        overflowBytes: Long,
-    ) {
-        current = Snapshot(
-            uri = uri,
-            receivedPackets = receivedPackets,
-            lostPackets = lostPackets,
-            lossPercent = lossPercent,
-            overflowBytes = overflowBytes,
-            updatedAtMs = System.currentTimeMillis(),
-        )
-    }
+    @Volatile private var main = Session()
 
-    fun snapshot(): Snapshot = current
+    fun beginMain(): Session = Session().also { main = it }
+    fun snapshot(): Snapshot = main.snapshot()
 
-    fun currentLossPercent(): Int = current.lossPercent
+    fun currentLossPercent(): Int = snapshot().lossPercent
 
     fun logSevereLossOnce(uri: String, receivedPackets: Long, lostPackets: Long, lossPercent: Int, overflowBytes: Long) {
         runCatching {
@@ -773,6 +782,7 @@ object MulticastNetworkSupport {
 @UnstableApi
 class RtpMulticastDataSource(
     context: Context,
+    private val diagnostics: RtpDiagnostics.Session = RtpDiagnostics.Session(),
     private val socketTimeoutMs: Int = DEFAULT_SOCKET_TIMEOUT_MS,
     private val pollTimeoutMs: Int = DEFAULT_POLL_TIMEOUT_MS,
 ) : BaseDataSource(/* isNetwork = */ true) {
@@ -800,7 +810,7 @@ class RtpMulticastDataSource(
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             )
         endpoint = parsed
-        RtpDiagnostics.reset()
+        diagnostics.reset()
         transferInitializing(dataSpec)
 
         val effectivePollMs = pollTimeoutMs.coerceIn(100, socketTimeoutMs.coerceAtLeast(100))
@@ -936,7 +946,7 @@ class RtpMulticastDataSource(
                     val lost = assembler.lostPackets()
                     val pct = assembler.lossPercent()
                     val overflow = ring.overflowBytes()
-                    RtpDiagnostics.record(rawUriStr, rx, lost, pct, overflow)
+                    diagnostics.record(rawUriStr, rx, lost, pct, overflow)
                     if (!severeLossLogged && assembler.expectedPackets() >= 200L && pct >= 10) {
                         severeLossLogged = true
                         RtpDiagnostics.logSevereLossOnce(rawUriStr, rx, lost, pct, overflow)
@@ -944,7 +954,7 @@ class RtpMulticastDataSource(
                 }
             }
         } finally {
-            RtpDiagnostics.record(
+            diagnostics.record(
                 rawUriStr,
                 assembler.receivedPackets(),
                 assembler.lostPackets(),
@@ -1069,15 +1079,17 @@ class RtpMulticastDataSource(
 class IptvStreamDataSourceFactory(
     context: Context,
     httpFactory: DataSource.Factory,
+    private val diagnostics: RtpDiagnostics.Session = RtpDiagnostics.Session(),
 ) : DataSource.Factory {
     private val appContext = context.applicationContext
     private val defaultFactory = DefaultDataSource.Factory(appContext, httpFactory)
 
-    override fun createDataSource(): DataSource = RoutingDataSource(appContext, defaultFactory)
+    override fun createDataSource(): DataSource = RoutingDataSource(appContext, defaultFactory, diagnostics)
 
     private class RoutingDataSource(
         private val context: Context,
         private val defaultFactory: DefaultDataSource.Factory,
+        private val diagnostics: RtpDiagnostics.Session,
     ) : DataSource {
         private var delegate: DataSource? = null
         private val transferListeners = ArrayList<androidx.media3.datasource.TransferListener>(2)
@@ -1090,7 +1102,7 @@ class IptvStreamDataSourceFactory(
         override fun open(dataSpec: DataSpec): Long {
             val scheme = dataSpec.uri.scheme?.lowercase()
             val chosen = if (scheme == "rtp" || scheme == "udp") {
-                RtpMulticastDataSource(context)
+                RtpMulticastDataSource(context, diagnostics)
             } else {
                 defaultFactory.createDataSource()
             }

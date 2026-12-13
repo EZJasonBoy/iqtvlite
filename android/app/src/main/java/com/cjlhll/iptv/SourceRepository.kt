@@ -8,8 +8,8 @@ import kotlinx.coroutines.sync.withLock
 interface SourcePrefsStore {
     fun getLiveSource(): String
     fun getPlaylistFileName(): String?
-    fun commitSource(live: String, epg: String, fileName: String)
-    fun setPlaylistFileName(fileName: String)
+    fun activate(source: PlaylistSource, fileName: String, version: Long, removeId: String?)
+    fun commitRefresh(fileName: String, version: Long)
     /** 持久源版本号（R03 边界）：跨进程可递增，用于识别旧后台结果。 */
     fun getVersion(): Long
     fun setVersion(version: Long)
@@ -33,7 +33,6 @@ interface PlaylistCacheStore {
 class SourceRepository(
     private val prefs: SourcePrefsStore,
     private val cache: PlaylistCacheStore,
-    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val mutex = Mutex()
 
@@ -46,12 +45,17 @@ class SourceRepository(
         next
     }
 
-    suspend fun commitSource(live: String, epg: String, content: String, expectedVersion: Long? = null): Boolean = mutex.withLock {
-        if (expectedVersion != null && prefs.getVersion() != expectedVersion) return@withLock false
-        val fileName = cache.fileNameFor(live)
-        if (!cache.writeAtomic(fileName, content)) return@withLock false
-        prefs.setVersion(prefs.getVersion() + 1)
-        prefs.commitSource(live, epg, fileName)
+    /** Both cached and downloaded playlists have already been parsed and checked by the caller. */
+    suspend fun activate(
+        source: PlaylistSource,
+        downloaded: String?,
+        expectedVersion: Long,
+        removeId: String? = null,
+    ): Boolean = mutex.withLock {
+        if (prefs.getVersion() != expectedVersion) return@withLock false
+        val fileName = cache.fileNameFor(source.url)
+        if (downloaded != null && !cache.writeAtomic(fileName, downloaded)) return@withLock false
+        prefs.activate(source, fileName, expectedVersion + 1, removeId)
         true
     }
 
@@ -61,8 +65,7 @@ class SourceRepository(
         if (prefs.getLiveSource() != live) return@withLock false
         val fileName = cache.fileNameFor(live)
         if (!cache.writeAtomic(fileName, content)) return@withLock false
-        prefs.setVersion(prefs.getVersion() + 1)
-        prefs.setPlaylistFileName(fileName)
+        prefs.commitRefresh(fileName, expectedVersion + 1)
         true
     }
 }
@@ -74,10 +77,10 @@ object SourceStore {
         val prefs = object : SourcePrefsStore {
             override fun getLiveSource(): String = Prefs.getLiveSource(app)
             override fun getPlaylistFileName(): String? = Prefs.getPlaylistFileName(app)
-            override fun commitSource(live: String, epg: String, fileName: String) {
-                Prefs.setSourceConfig(app, live, epg, fileName) // 单 Editor
+            override fun activate(source: PlaylistSource, fileName: String, version: Long, removeId: String?) {
+                Prefs.activateSource(app, source, fileName, version, removeId)
             }
-            override fun setPlaylistFileName(fileName: String) = Prefs.setPlaylistFileName(app, fileName)
+            override fun commitRefresh(fileName: String, version: Long) = Prefs.commitPlaylistRefresh(app, fileName, version)
             override fun getVersion(): Long = Prefs.getSourceVersion(app)
             override fun setVersion(version: Long) = Prefs.setSourceVersion(app, version)
         }
@@ -101,8 +104,9 @@ object SourceStore {
 
     suspend fun beginChange(context: Context): Long = repoFor(context).beginChange()
 
-    suspend fun commitSource(context: Context, live: String, epg: String, content: String, expectedVersion: Long? = null): Boolean =
-        repoFor(context).commitSource(live, epg, content, expectedVersion)
+    suspend fun activate(
+        context: Context, source: PlaylistSource, downloaded: String?, expectedVersion: Long, removeId: String? = null,
+    ): Boolean = repoFor(context).activate(source, downloaded, expectedVersion, removeId)
 
     suspend fun commitBackground(context: Context, expectedVersion: Long, live: String, content: String): Boolean =
         repoFor(context).commitBackground(expectedVersion, live, content)

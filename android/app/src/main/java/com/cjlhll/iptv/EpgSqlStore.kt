@@ -79,17 +79,13 @@ object EpgSqlStore {
      * 原子写入 EPG 索引到 SQLite，结合 `epgRetentionDays` 裁剪过期节目并保留同一 EPG 源窗口内的历史回看数据。
      * 返回 false 表示切源竞态下源已失效并被安全丢弃。
      */
-    fun replaceAll(context: Context, source: String, data: EpgData): Boolean {
+    fun replaceAll(context: Context, source: String, data: EpgData, requestedSource: String = source): Boolean {
         val t0 = System.currentTimeMillis()
         val nowMs = t0
         val retentionDays = Prefs.getEpgRetentionDays(context)
         val cutoffMs = nowMs - retentionDays * 86_400_000L
         synchronized(writeLock) {
-            val activeEpg = Prefs.getEpgSource(context).trim()
-            if (activeEpg.isNotEmpty() && !activeEpg.equals(source.trim(), ignoreCase = true)) {
-                Log.i(TAG, "skip stale EPG write for $source (active=$activeEpg)")
-                return false
-            }
+            if (!BackgroundSourceUpdater.isEffectiveEpgMatch(context, requestedSource)) return false
             val d = db(context)
             d.beginTransaction()
             try {
@@ -261,63 +257,52 @@ object EpgSqlStore {
         return lookupAliases(channel.title, ids, aliases)
     }
 
-    /** 单条索引查询所有正在播出的节目（<5ms，零全量反序列化），返回 variant.url -> NowProgramUi。 */
+    // Drive both indexed seeks from the requested channels. At most one result per station.
+    internal fun nowQuery(count: Int): String {
+        val values = List(count) { "(?)" }.joinToString(",")
+        return """
+            WITH wanted(id) AS (VALUES $values)
+            SELECT p.channel_id, p.start_ms, p.end_ms, p.title, n.start_ms, n.title
+            FROM wanted w
+            JOIN programs p ON p.rowid = (
+              SELECT rowid FROM programs WHERE channel_id=w.id AND start_ms<=? AND end_ms>?
+              ORDER BY start_ms DESC LIMIT 1)
+            LEFT JOIN programs n ON n.rowid = (
+              SELECT rowid FROM programs WHERE channel_id=w.id AND start_ms>? AND start_ms<=?
+              ORDER BY start_ms LIMIT 1)
+        """.trimIndent()
+    }
+
     fun queryNowPrograms(context: Context, groups: List<ChannelGroup>, nowMillis: Long): Map<String, NowProgramUi> {
         if (groups.isEmpty() || knownChannelIds.isEmpty()) return emptyMap()
-        val offsetMs = Prefs.getEpgOffsetMinutes(context).toLong() * 60_000L
-        val dbNow = nowMillis - offsetMs
+        val offset = Prefs.getEpgOffsetMinutes(context).toLong() * 60_000L
+        val now = (nowMillis - offset).toString()
+        val end = (nowMillis - offset + 6L * 3600_000L).toString()
         return runCatching {
             val d = db(context)
-            val nowByChannelId = HashMap<String, EpgProgram>(256)
-            d.rawQuery(
-                "SELECT channel_id, start_ms, end_ms, title, offset_sec FROM programs WHERE start_ms <= ? AND end_ms > ?",
-                arrayOf(dbNow.toString(), dbNow.toString())
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val chId = c.getString(0)
-                    if (!nowByChannelId.containsKey(chId)) {
-                        nowByChannelId[chId] = EpgProgram(
-                            channelId = chId,
-                            startMillis = c.getLong(1) + offsetMs,
-                            endMillis = c.getLong(2) + offsetMs,
+            val byId = HashMap<String, NowProgramUi>()
+            val ids = groups.mapNotNull { resolveChannelId(it.defaultChannel) }.distinct()
+            for (batch in ids.chunked(400)) {
+                val args = (batch + listOf(now, now, now, end)).toTypedArray()
+                d.rawQuery(nowQuery(batch.size), args).use { c ->
+                    while (c.moveToNext()) {
+                        val start = c.getLong(1) + offset
+                        val stop = c.getLong(2) + offset
+                        byId[c.getString(0)] = NowProgramUi(
                             title = c.getString(3),
-                            sourceOffsetSeconds = if (c.isNull(4)) null else c.getInt(4),
+                            progress = (nowMillis - start).toFloat() / (stop - start),
+                            nextTitle = c.getString(5),
+                            startMillis = start,
+                            endMillis = stop,
+                            nextStartMillis = if (c.isNull(4)) 0L else c.getLong(4) + offset,
                         )
-                    }
-                }
-            }
-            val nextByChannelId = HashMap<String, Pair<String, Long>>(256)
-            val windowEnd = dbNow + 6L * 3600_000L
-            d.rawQuery(
-                "SELECT channel_id, start_ms, title FROM programs WHERE start_ms > ? AND start_ms <= ? ORDER BY start_ms ASC",
-                arrayOf(dbNow.toString(), windowEnd.toString())
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val chId = c.getString(0)
-                    if (!nextByChannelId.containsKey(chId)) {
-                        nextByChannelId[chId] = c.getString(2) to (c.getLong(1) + offsetMs)
                     }
                 }
             }
             buildMap {
                 for (group in groups) {
-                    val chId = resolveChannelId(group.defaultChannel) ?: continue
-                    val cur = nowByChannelId[chId] ?: continue
-                    val next = nextByChannelId[chId]
-                    val duration = (cur.endMillis - cur.startMillis).toFloat()
-                    val progress = if (duration <= 0f) null
-                    else ((nowMillis - cur.startMillis).toFloat() / duration).coerceIn(0f, 1f)
-                    val ui = NowProgramUi(
-                        title = cur.title,
-                        progress = progress,
-                        nextTitle = next?.first,
-                        startMillis = cur.startMillis,
-                        endMillis = cur.endMillis,
-                        nextStartMillis = next?.second ?: 0L,
-                    )
-                    for (v in group.variants) {
-                        put(v.channel.url, ui)
-                    }
+                    val ui = byId[resolveChannelId(group.defaultChannel)] ?: continue
+                    for (variant in group.variants) put(variant.channel.url, ui)
                 }
             }
         }.getOrDefault(emptyMap())

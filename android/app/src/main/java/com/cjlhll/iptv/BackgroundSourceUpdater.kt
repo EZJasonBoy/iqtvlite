@@ -28,31 +28,35 @@ object BackgroundSourceUpdater {
     private val httpClient = NetUtil.ipv4OkHttpClient
     private val playlistRefreshMutex = Mutex()
 
-    private val _playlistUpdated = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val playlistUpdated: SharedFlow<String> = _playlistUpdated.asSharedFlow()
+    data class PlaylistUpdate(val source: String, val version: Long, val groups: List<ChannelGroup>) {
+        fun current(context: Context) = source == Prefs.getLiveSource(context) && version == SourceStore.currentVersion(context)
+    }
+    private val _playlistUpdated = MutableSharedFlow<PlaylistUpdate>(extraBufferCapacity = 1)
+    val playlistUpdated: SharedFlow<PlaylistUpdate> = _playlistUpdated.asSharedFlow()
 
     private val _epgUpdated = MutableSharedFlow<EpgData>(extraBufferCapacity = 1)
     val epgUpdated: SharedFlow<EpgData> = _epgUpdated.asSharedFlow()
 
     suspend fun refreshPlaylistUrgent(context: Context): Boolean {
-        val liveSource = Prefs.getLiveSource(context)
-        if (liveSource.isBlank()) return false
-        return refreshPlaylist(context, liveSource)
+        val update = refresh(context, Prefs.getLiveSource(context)) ?: return false
+        _playlistUpdated.emit(update)
+        return true
     }
 
-
-    suspend fun refreshPlaylist(context: Context, liveSource: String): Boolean {
-        if (PlaylistSources.isLocalSourceUrl(liveSource)) {
-            val fileName = PlaylistCache.fileNameForSource(liveSource)
-            val content = withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) }
-            if (content.isNullOrBlank()) return false
-            _playlistUpdated.tryEmit(fileName)
-            return true
-        }
+    // Recovery consumes its own result directly, so it cannot also trigger a background re-prepare.
+    suspend fun refresh(context: Context, liveSource: String): PlaylistUpdate? {
+        if (liveSource.isBlank()) return null
         return playlistRefreshMutex.withLock {
             withContext(Dispatchers.IO) {
                 val expectedVersion = SourceStore.currentVersion(context)
+                if (liveSource != Prefs.getLiveSource(context)) return@withContext null
                 try {
+                    if (PlaylistSources.isLocalSourceUrl(liveSource)) {
+                        val fileName = PlaylistCache.fileNameForSource(liveSource)
+                        val content = PlaylistCache.read(context, fileName) ?: return@withContext null
+                        val groups = ChannelGrouper.group(M3uParser.parse(content, liveSource))
+                        return@withContext if (groups.isEmpty()) null else PlaylistUpdate(liveSource, expectedVersion, groups)
+                    }
                     val activeUa = Prefs.getActiveSource(context)?.userAgent?.trim().orEmpty()
                         .ifBlank { Prefs.getGlobalUserAgent(context).trim() }
                         .ifBlank { HttpStreamAddress.DEFAULT_USER_AGENT }
@@ -67,30 +71,30 @@ object BackgroundSourceUpdater {
                     httpClient.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) {
                             Log.w(TAG, "playlist download failed code=${response.code}")
-                            return@withContext false
+                            return@withContext null
                         }
                         val content = response.body?.string()
                         if (content.isNullOrBlank()) {
                             Log.w(TAG, "playlist download empty body")
-                            return@withContext false
+                            return@withContext null
                         }
                         val parsed = M3uParser.parse(content, liveSource)
-                        if (parsed.isEmpty()) return@withContext false
-                        val fileName = PlaylistCache.fileNameForSource(liveSource)
-                        if (!SourceStore.commitBackground(context, expectedVersion, liveSource, content)) return@withContext false
+                        if (parsed.isEmpty()) return@withContext null
+                        val groups = ChannelGrouper.group(parsed)
+                        if (!SourceStore.commitBackground(context, expectedVersion, liveSource, content)) return@withContext null
                         if (Prefs.getEpgSource(context).isBlank()) {
                             val detected = HttpStreamAddress.extractM3uExtras(content).headerEpgUrl.orEmpty()
                             if (detected.isNotBlank()) {
-                                Prefs.persistDetectedEpgForActiveSource(context, detected)
+                                Prefs.persistDetectedEpgForActiveSource(context, detected, expectedVersion + 1)
                             }
                         }
-                        _playlistUpdated.tryEmit(fileName)
-                        Log.i(TAG, "playlist refreshed. bytes=${content.length}")
-                        true
+                        PlaylistUpdate(liveSource, expectedVersion + 1, groups)
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "playlist refresh failed: ${e.message}")
-                    false
+                    null
                 }
             }
         }
@@ -120,6 +124,7 @@ object BackgroundSourceUpdater {
      * 3. 均未配置时回退内置默认兜底源（不覆盖用户空配置，以便后续换入带 EPG 的列表时自动优先）。
      */
     fun resolveOrDetectEpgSource(context: Context): String {
+        val version = SourceStore.currentVersion(context)
         val current = Prefs.getEpgSource(context).trim()
         if (current.isNotBlank()) return current
         val fileName = Prefs.getPlaylistFileName(context)
@@ -129,26 +134,20 @@ object BackgroundSourceUpdater {
             HttpStreamAddress.extractM3uExtras(cached).headerEpgUrl.orEmpty().trim()
         } else ""
         if (detected.isNotBlank()) {
-            Prefs.persistDetectedEpgForActiveSource(context, detected)
-            return detected
+            Prefs.persistDetectedEpgForActiveSource(context, detected, version)
+            return Prefs.getEpgSource(context).ifBlank { DEFAULT_FALLBACK_EPG_URL }
         }
         return DEFAULT_FALLBACK_EPG_URL
     }
 
-    suspend fun refreshEpg(context: Context, epgSource: String): EpgData? {
+    suspend fun refreshEpg(context: Context, epgSource: String): EpgLoadResult? {
         return try {
             val result = EpgRepository.loadStructured(context, epgSource, forceRefresh = true)
             val data = result.dataOrNull
-            if (result.isNetworkSuccess && data != null && isEffectiveEpgMatch(context, epgSource)) {
-                Prefs.setLastEpgUpdateTime(context, System.currentTimeMillis())
-                _epgUpdated.tryEmit(data)
-                Log.i(TAG, "epg refreshed via network")
-                data
-            } else {
-                // 修复 P1-7：网络刷新失败回退缓存时返回 null，避免调度器误报「EPG已更新」并清零退避计数。
-                Log.w(TAG, "epg network refresh did not succeed (fallback=${data != null})")
-                null
-            }
+            if (data == null || !isEffectiveEpgMatch(context, epgSource)) return null
+            if (result.isNetworkSuccess) Prefs.setLastEpgUpdateTime(context, System.currentTimeMillis())
+            if (result.isNetworkSuccess || result is EpgLoadResult.Alternate) _epgUpdated.emit(data)
+            result
         } catch (e: Exception) {
             Log.w(TAG, "epg refresh failed: ${e.message}")
             null

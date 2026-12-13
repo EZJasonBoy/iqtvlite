@@ -40,6 +40,31 @@ internal object LiveSourcePolicy {
             .takeIf { it >= 0 }
     }
 
+    /** One budget per user selection. Retrying or rebuilding a player keeps that budget. */
+    sealed interface Recovery {
+        data class Switch(val from: Int, val to: Int) : Recovery
+        data object Refresh : Recovery
+        data object Stop : Recovery
+    }
+
+    class Attempts {
+        private val tried = mutableSetOf<Line>()
+        private var refreshed = false
+
+        fun onFailure(group: ChannelGroup?, failed: Line, errorCode: String): Recovery {
+            if (group != null && group.variants.size > 1) {
+                val from = group.variants.indexOfFirst { line(it.channel) == failed }
+                if (from < 0) return Recovery.Stop
+                tried.add(failed)
+                val to = nextIndex(group, from, tried) ?: return Recovery.Stop
+                return Recovery.Switch(from, to)
+            }
+            if (refreshed || errorCode == "FIRST_FRAME_TIMEOUT") return Recovery.Stop
+            refreshed = true
+            return Recovery.Refresh
+        }
+    }
+
     fun hasSevereLoss(sample: RtpDiagnostics.Snapshot, streamUrl: String): Boolean =
         streamUrl.startsWith("rtp://", ignoreCase = true) && sample.uri == streamUrl &&
             sample.receivedPackets >= 100 && sample.lossPercent >= FirstFrameWatchdogPolicy.SEVERE_RTP_LOSS_PERCENT
