@@ -1,10 +1,24 @@
 package com.cjlhll.iptv
 
+import android.hardware.display.DisplayManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DisplayTimingTest {
+    @Test fun matchingRespectsSystemPolicyAndSeamlessAlternatives() {
+        val seamless = DisplayManager.MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY
+        val rates = floatArrayOf(50f)
+        assertFalse(FrameRateMatcher.allowsMode(DisplayManager.MATCH_CONTENT_FRAMERATE_NEVER, rates, 50f))
+        assertFalse(FrameRateMatcher.allowsMode(DisplayManager.MATCH_CONTENT_FRAMERATE_UNKNOWN, rates, 50f))
+        assertFalse(FrameRateMatcher.allowsMode(seamless, floatArrayOf(), 25f))
+        assertFalse(FrameRateMatcher.allowsMode(seamless, rates, 25f))
+        assertTrue(FrameRateMatcher.allowsMode(seamless, rates, 50f))
+        assertTrue(FrameRateMatcher.allowsMode(DisplayManager.MATCH_CONTENT_FRAMERATE_ALWAYS, rates, 25f))
+    }
+
     @Test fun keepCurrentCadenceEvenWhenExactModeIsAvailable() {
         for ((hz, fps) in listOf(50f to 25f, 60f to 30f, 59.94f to 29.97f, 120f to 24f, 30f to 15f)) {
             val current = DisplayModeSpec(1, 3840, 2160, hz)

@@ -44,6 +44,7 @@ internal object LiveSourcePolicy {
     /** One budget per user selection. Retrying or rebuilding a player keeps that budget. */
     sealed interface Recovery {
         data class Switch(val from: Int, val to: Int) : Recovery
+        data object LiveEdge : Recovery
         data object Refresh : Recovery
         data object Stop : Recovery
     }
@@ -51,8 +52,13 @@ internal object LiveSourcePolicy {
     class Attempts {
         private val tried = mutableSetOf<Line>()
         private var refreshed = false
+        private var returnedToLiveEdge = false
 
         fun onFailure(group: ChannelGroup?, failed: Line, errorCode: String): Recovery {
+            if (errorCode == "ERROR_CODE_BEHIND_LIVE_WINDOW" && !returnedToLiveEdge) {
+                returnedToLiveEdge = true
+                return Recovery.LiveEdge
+            }
             if (group != null && group.variants.size > 1) {
                 val from = group.variants.indexOfFirst { line(it.channel) == failed }
                 if (from < 0) return Recovery.Stop

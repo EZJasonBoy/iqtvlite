@@ -41,6 +41,11 @@ internal class AvcTsHlsExtractorFactory(
         return this
     }
 
+    // Kotlin delegation inherits the Java default (raw WebVTT). Advertise the same
+    // Media3 cue format that the underlying extractor actually emits.
+    override fun getOutputTextFormat(sourceFormat: Format): Format =
+        delegate.getOutputTextFormat(sourceFormat)
+
     override fun experimentalParseSubtitlesDuringExtraction(parseSubtitlesDuringExtraction: Boolean): HlsExtractorFactory {
         delegate.experimentalParseSubtitlesDuringExtraction(parseSubtitlesDuringExtraction)
         return this

@@ -60,6 +60,7 @@ class JingcaiTsDataSource(
     }
 
     override fun getUri(): Uri? = upstream.uri
+    override fun getResponseHeaders() = upstream.responseHeaders
 
     override fun close() {
         upstream.close()

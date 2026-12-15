@@ -2,6 +2,7 @@ package com.cjlhll.iptv
 
 import android.app.Activity
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.util.Log
 import android.view.View
 import kotlin.math.abs
@@ -14,6 +15,13 @@ data class DisplayModeSpec(
 )
 
 object FrameRateMatcher {
+    internal fun allowsMode(preference: Int, alternatives: FloatArray, hz: Float): Boolean =
+        when (preference) {
+            DisplayManager.MATCH_CONTENT_FRAMERATE_ALWAYS -> true
+            DisplayManager.MATCH_CONTENT_FRAMERATE_SEAMLESSS_ONLY -> alternatives.any { it == hz }
+            else -> false
+        }
+
     fun matches(hz: Float, fps: Float): Boolean {
         if (fps !in 10f..120f) return false
         val multiple = kotlin.math.round(hz / fps)
@@ -71,9 +79,13 @@ class FrameRateController {
         PlaybackDiagCenter.updateAfr(true, current.refreshRate)
 
         if (FrameRateMatcher.matches(current.refreshRate, fps)) return
-        val mode = FrameRateMatcher.selectBestDisplayMode(
-            fps, current.spec(), display.supportedModes.map { it.spec() },
-        )
+        // preferredDisplayModeId can force an HDMI resync even with system matching off.
+        val modes = if (Build.VERSION.SDK_INT >= 31) {
+            val preference = activity.getSystemService(DisplayManager::class.java).matchContentFrameRateUserPreference
+            val alternatives = current.alternativeRefreshRates
+            display.supportedModes.filter { FrameRateMatcher.allowsMode(preference, alternatives, it.refreshRate) }
+        } else display.supportedModes.toList()
+        val mode = FrameRateMatcher.selectBestDisplayMode(fps, current.spec(), modes.map { it.spec() })
         if (mode == null) {
             // Do not pin the new stream to the last channel's incompatible mode.
             clearMode(activity)

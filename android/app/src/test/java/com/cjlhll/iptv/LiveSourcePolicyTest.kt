@@ -60,6 +60,20 @@ class LiveSourcePolicyTest {
     }
 
     @Test
+    fun staleWindowGetsOneFreshLivePositionBeforeOrdinaryRecovery() {
+        val a = Channel("News", "https://example.test/live.m3u8")
+        val owner = PlaybackIntent()
+        val code = "ERROR_CODE_BEHIND_LIVE_WINDOW"
+        fun fail() = owner.liveAttempts.onFailure(group(a), LiveSourcePolicy.line(a), code)
+        assertEquals(LiveSourcePolicy.Recovery.LiveEdge, fail())
+        owner.prepared(MediaPlaybackRequest(a), "new-window")
+        assertEquals(LiveSourcePolicy.Recovery.Refresh, fail())
+        assertEquals(LiveSourcePolicy.Recovery.Stop, fail())
+        owner.beginSelection()
+        assertEquals(LiveSourcePolicy.Recovery.LiveEdge, fail())
+    }
+
+    @Test
     fun earlyLossCheckRequiresAUsableSampleFromTheActiveRtpLine() {
         val url = "rtp://239.3.1.249:8001"
         val sample = RtpDiagnostics.Snapshot(uri = url, receivedPackets = 256, lostPackets = 131, lossPercent = 33)

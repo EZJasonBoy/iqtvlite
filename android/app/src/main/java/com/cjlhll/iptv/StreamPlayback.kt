@@ -307,7 +307,10 @@ object StreamPlayback {
                 }
             }
         }
-        val upstreamFactory = IptvStreamDataSourceFactory(context, http, rtpSession)
+        val liveHttp = if (request.isCatchup) http else androidx.media3.datasource.DataSource.Factory {
+            LiveFlvDataSource(http.createDataSource())
+        }
+        val upstreamFactory = IptvStreamDataSourceFactory(context, liveHttp, rtpSession)
         val mediaDataSourceFactory: androidx.media3.datasource.DataSource.Factory =
             if (pipeline != null || probe != null || BuildConfig.DEBUG) {
                 androidx.media3.datasource.DataSource.Factory {

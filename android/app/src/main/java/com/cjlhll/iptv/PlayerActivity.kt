@@ -1796,11 +1796,17 @@ fun VideoPlayerScreen(
                 }
                 continue
             }
-            StreamSourceRacer.recordFailure(failed.endpoint)
             val failedLine = LiveSourcePolicy.line(failed.request.channel)
             val groupIndex = if (playbackIntent.retainsUnlistedLive) null else groupIndexForLine(failedLine)
             val group = groupIndex?.let { channelGroups[it] }
-            when (val action = playbackIntent.liveAttempts.onFailure(group, failedLine, failure.errorCodeName)) {
+            val action = playbackIntent.liveAttempts.onFailure(group, failedLine, failure.errorCodeName)
+            if (action != LiveSourcePolicy.Recovery.LiveEdge) StreamSourceRacer.recordFailure(failed.endpoint)
+            when (action) {
+                LiveSourcePolicy.Recovery.LiveEdge -> {
+                    // Reload the stream at its default live position without fetching the whole channel list.
+                    prepareRequest(p, failed.request, zapTracking = false)
+                    continue
+                }
                 is LiveSourcePolicy.Recovery.Switch -> {
                     val variants = checkNotNull(group).variants
                     val fromLabel = variants[action.from].qualityLabel
