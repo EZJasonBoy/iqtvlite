@@ -79,11 +79,14 @@ object PerfTuning {
         return minOf(after, minBufferMs(context))
     }
 
-    fun maxBufferMs(context: Context): Int = parse(
-        read(context, KEY_MAX_BUFFER),
-        LoadControlTuning.MAX_BUFFER_MS,
-        MAX_BUFFER_RANGE,
-    )
+    fun maxBufferMs(context: Context): Int {
+        val parsed = parse(
+            read(context, KEY_MAX_BUFFER),
+            LoadControlTuning.MAX_BUFFER_MS,
+            MAX_BUFFER_RANGE,
+        )
+        return maxOf(parsed, minBufferMs(context))
+    }
 
     /** t54：TS Probe 开关（默认关）。`adb shell settings put global iqtv_probe_ts 1` 打开，看完即删。 */
     fun probeTsEnabled(context: Context): Boolean =

@@ -39,8 +39,10 @@ object FrameRateMatcher {
             .filter { it.width == currentMode.width && it.height == currentMode.height }
             .filter { matches(it.refreshRateHz, videoFps) }
             .minWithOrNull(compareBy<DisplayModeSpec>(
-                { kotlin.math.round(it.refreshRateHz / videoFps) },
+                // 25/30fps 内容优先匹配 50/60Hz（2× 零抖动且保持 TV 抽屉 UI 50–60fps 流畅），避免降到 25/30Hz
+                { if (it.refreshRateHz < 45f) 1 else 0 },
                 { abs(it.refreshRateHz / kotlin.math.round(it.refreshRateHz / videoFps) - videoFps) },
+                { kotlin.math.round(it.refreshRateHz / videoFps) },
             ))
     }
 }

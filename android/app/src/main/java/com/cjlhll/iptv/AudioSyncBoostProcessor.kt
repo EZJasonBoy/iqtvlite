@@ -239,19 +239,36 @@ class AudioSyncBoostProcessor : BaseAudioProcessor() {
     private var delayMs: Int = 0
 
     @Volatile
+    private var appliedDelayMs: Int = 0
+
+    @Volatile
     private var boostPct: Int = AudioPcmMath.DEFAULT_BOOST_PCT
+
+    @Volatile
+    private var configuredFormat: AudioFormat = AudioFormat.NOT_SET
 
     private val pendingPadBytes = AtomicInteger(0)
     private val pendingDropBytes = AtomicInteger(0)
 
-    fun updateConfig(delayMs: Int, boostPct: Int) {
+    fun updateConfig(delayMs: Int, boostPct: Int, streamWillFlush: Boolean = false) {
         val nextDelay = AudioPcmMath.clampDelayMs(delayMs)
         val nextBoost = AudioPcmMath.clampBoostPct(boostPct)
-        val delayChanged = this.delayMs != nextDelay
+        val prevDelay = this.delayMs
         this.delayMs = nextDelay
         this.boostPct = nextBoost
-        if (delayChanged && inputAudioFormat != AudioFormat.NOT_SET) {
-            recomputeLeadBytes(nextDelay)
+        if (streamWillFlush) {
+            appliedDelayMs = 0
+            pendingPadBytes.set(0)
+            pendingDropBytes.set(0)
+            return
+        }
+        if (prevDelay != nextDelay) {
+            val fmt = configuredFormat
+            if (fmt != AudioFormat.NOT_SET) {
+                val deltaMs = nextDelay - appliedDelayMs
+                recomputeLeadBytes(deltaMs, fmt)
+                appliedDelayMs = nextDelay
+            }
         }
     }
 
@@ -259,7 +276,7 @@ class AudioSyncBoostProcessor : BaseAudioProcessor() {
     fun currentBoostPct(): Int = boostPct
 
     override fun isActive(): Boolean {
-        return super.isActive() && (delayMs != 0 || boostPct != AudioPcmMath.DEFAULT_BOOST_PCT)
+        return super.isActive() && (delayMs != 0 || appliedDelayMs != 0 || boostPct != AudioPcmMath.DEFAULT_BOOST_PCT)
     }
 
     @Throws(UnhandledAudioFormatException::class)
@@ -269,15 +286,20 @@ class AudioSyncBoostProcessor : BaseAudioProcessor() {
         ) {
             throw UnhandledAudioFormatException(inputAudioFormat)
         }
+        configuredFormat = inputAudioFormat
         return inputAudioFormat
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onFlush() {
-        recomputeLeadBytes(delayMs)
+        val target = delayMs
+        recomputeLeadBytes(target, configuredFormat)
+        appliedDelayMs = target
     }
 
     override fun onReset() {
+        configuredFormat = AudioFormat.NOT_SET
+        appliedDelayMs = 0
         pendingPadBytes.set(0)
         pendingDropBytes.set(0)
     }
@@ -322,8 +344,7 @@ class AudioSyncBoostProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    private fun recomputeLeadBytes(ms: Int) {
-        val fmt = inputAudioFormat
+    private fun recomputeLeadBytes(ms: Int, fmt: AudioFormat) {
         if (fmt == AudioFormat.NOT_SET || fmt.bytesPerFrame <= 0) {
             pendingPadBytes.set(0)
             pendingDropBytes.set(0)

@@ -20,9 +20,11 @@ import okhttp3.Request
  * - 失败绝不覆盖已有良好索引数据。
  */
 object EpgRepository {
+    private data class FlightKey(val source: String, val forceRefresh: Boolean)
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
-    private val inFlight = HashMap<String, Deferred<EpgLoadResult>>()
+    private val inFlight = HashMap<FlightKey, Deferred<EpgLoadResult>>()
 
     /** 轻量空壳：标志该源 SQLite 索引已就绪（具体节目按需从 EpgSqlStore 毫秒查询）。 */
     private val SQL_READY_SENTINEL = EpgData(emptyMap(), emptyMap())
@@ -38,11 +40,14 @@ object EpgRepository {
         if (!forceRefresh && EpgSqlStore.ensureIndexLoaded(appContext, source)) {
             return EpgLoadResult.CacheFallback(source, SQL_READY_SENTINEL)
         }
+        val key = FlightKey(source, forceRefresh)
         val work = mutex.withLock {
-            inFlight[source] ?: scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            // 强制刷新绝不合并进非强制迁移任务；非强制任务可复用已在进行中的强制网络刷新
+            val existing = inFlight[key] ?: if (!forceRefresh) inFlight[FlightKey(source, true)] else null
+            existing ?: scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 try { loadCore(appContext, source, forceRefresh) }
-                finally { mutex.withLock { inFlight.remove(source) } }
-            }.also { inFlight[source] = it; it.start() }
+                finally { mutex.withLock { inFlight.remove(key) } }
+            }.also { inFlight[key] = it; it.start() }
         }
         return work.await()
     }
@@ -61,7 +66,8 @@ object EpgRepository {
         val legacySer = File(context.filesDir, "$name.rust-v1.ser")
         if (raw.exists()) {
             val migrated = runCatching {
-                val parsed = XmlTvParser.parseFile(raw)
+                val cutoffMs = (System.currentTimeMillis() - Prefs.getEpgRetentionDays(context) * 86_400_000L).coerceAtLeast(0L)
+                val parsed = XmlTvParser.parseFile(raw, cutoffMs)
                 if (!EpgSqlStore.replaceAll(context, source, parsed)) return@runCatching false
                 legacySer.delete()
                 true
@@ -108,7 +114,8 @@ object EpgRepository {
                         }
                     }
                 }
-                return XmlTvParser.parseFile(candidate)
+                val cutoffMs = (System.currentTimeMillis() - Prefs.getEpgRetentionDays(context) * 86_400_000L).coerceAtLeast(0L)
+                return XmlTvParser.parseFile(candidate, cutoffMs)
             }
             val (actual, parsed) = try {
                 source to downloadAndParse(source)

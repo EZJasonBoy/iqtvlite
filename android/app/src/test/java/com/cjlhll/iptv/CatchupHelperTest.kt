@@ -84,9 +84,13 @@ class CatchupHelperTest {
         val progs = CatchupHelper.generateHourlyFallbackPrograms(ch, nowMs, zone, AppLang.ZH)
         assertEquals(3 * 24, progs.size)
         assertEquals(CatchupHelper.FALLBACK_HOURLY_CHANNEL_ID, progs.first().channelId)
-        // Past hours should be catchup-available
+        assertTrue(progs.all { it.title == "精彩节目" && !it.title.contains("回看") })
+        val enProgs = CatchupHelper.generateHourlyFallbackPrograms(ch, nowMs, zone, AppLang.EN)
+        assertTrue(enProgs.all { it.title == "Featured Program" && !it.title.contains("Archive") })
+        // Past hours should be catchup-available, future hours must not
         val pastCount = progs.count { CatchupHelper.available(ch, it.startMillis, it.endMillis, nowMs) }
         assertTrue("Expected > 48 past catchup slots, got $pastCount", pastCount >= 48)
+        assertTrue(progs.filter { it.startMillis > nowMs }.none { CatchupHelper.available(ch, it.startMillis, it.endMillis, nowMs) })
 
         // Channel without catchup gets empty list
         val liveOnly = Channel("LiveOnly", "http://live/2")

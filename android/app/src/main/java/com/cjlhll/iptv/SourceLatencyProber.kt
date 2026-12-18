@@ -76,7 +76,8 @@ object SourceLatencyProber {
         val uri = java.net.URI(url)
         val host = uri.host ?: return false
         val port = if (uri.port > 0) uri.port else defaultPort
-        val addrs = NetUtil.orderAddresses(java.net.InetAddress.getAllByName(host).toList())
+        val addrs = runCatching { NetUtil.dualStackDns.lookup(host) }
+            .getOrElse { NetUtil.orderAddresses(java.net.InetAddress.getAllByName(host).toList()) }
         for (addr in addrs) {
             val connected = runCatching {
                 java.net.Socket().use { sock ->
@@ -91,7 +92,9 @@ object SourceLatencyProber {
 
     private fun probeMulticastUdp(url: String): Boolean {
         val ep = RtpPacketParser.parseEndpoint(url) ?: return false
-        val groupAddr = NetUtil.orderAddresses(java.net.InetAddress.getAllByName(ep.host).toList()).firstOrNull()
+        val groupAddr = runCatching { NetUtil.dualStackDns.lookup(ep.host).firstOrNull() }
+            .getOrNull()
+            ?: NetUtil.orderAddresses(java.net.InetAddress.getAllByName(ep.host).toList()).firstOrNull()
             ?: return false
         val buf = ByteArray(2048)
         val pkt = java.net.DatagramPacket(buf, buf.size)

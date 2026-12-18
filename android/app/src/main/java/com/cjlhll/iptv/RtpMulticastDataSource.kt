@@ -821,8 +821,10 @@ class RtpMulticastDataSource(
         val ring: RtpCircularByteBuffer
         val activeSock: DatagramSocket
         try {
-            val resolvedGroup = NetUtil.orderAddresses(InetAddress.getAllByName(parsed.host).toList())
-                .firstOrNull()
+            val resolvedGroup = runCatching { NetUtil.dualStackDns.lookup(parsed.host) }
+                .getOrNull()
+                ?.firstOrNull()
+                ?: NetUtil.orderAddresses(InetAddress.getAllByName(parsed.host).toList()).firstOrNull()
                 ?: InetAddress.getByName(parsed.host)
             groupAddress = resolvedGroup
 

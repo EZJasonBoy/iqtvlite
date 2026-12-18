@@ -8,6 +8,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,6 +34,7 @@ object ZapPreconnect {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)
+    private val activeToken = AtomicLong(0L)
     private var job: Job? = null
 
     @Volatile private var lastPassAt = 0L
@@ -60,6 +62,7 @@ object ZapPreconnect {
             .filter { PreconnectPolicy.canWarmUrl(it) }
         if (targets.isEmpty()) return
         if (!running.compareAndSet(false, true)) return
+        val myToken = activeToken.incrementAndGet()
         lastPassAt = now
         job = scope.launch {
             val t0 = System.currentTimeMillis()
@@ -67,13 +70,14 @@ object ZapPreconnect {
             try {
                 withTimeoutOrNull(PreconnectPolicy.TIMEOUT_MS) {
                     targets.forEach { url ->
+                        if (activeToken.get() != myToken) return@withTimeoutOrNull
                         if (connectOnce(url)) connected++
                     }
                 }
             } catch (e: Exception) {
                 // silent by design
             } finally {
-                running.set(false)
+                if (activeToken.get() == myToken) running.set(false)
                 if (Log.isLoggable(TAG, Log.DEBUG)) {
                     Log.d(TAG, "warm attempted=${targets.size} connected=$connected elapsed=${System.currentTimeMillis() - t0}ms")
                 }
@@ -87,7 +91,8 @@ object ZapPreconnect {
             val uri = URI(url)
             val host = uri.host ?: return false
             val port = if (uri.port > 0) uri.port else if (uri.scheme.equals("https", true)) 443 else 80
-            val addrs = NetUtil.orderAddresses(InetAddress.getAllByName(host).toList())
+            val addrs = runCatching { NetUtil.dualStackDns.lookup(host) }
+                .getOrElse { NetUtil.orderAddresses(InetAddress.getAllByName(host).toList()) }
             if (addrs.isEmpty()) return false
             val perAttemptTimeout = (PreconnectPolicy.TIMEOUT_MS.toInt() / minOf(addrs.size, 2)).coerceAtLeast(600)
             for (addr in addrs) {
@@ -110,6 +115,7 @@ object ZapPreconnect {
 
     /** Called on every zap: a warm must never compete with the real connection. */
     fun cancel() {
+        activeToken.incrementAndGet()
         job?.cancel()
         job = null
         running.set(false)

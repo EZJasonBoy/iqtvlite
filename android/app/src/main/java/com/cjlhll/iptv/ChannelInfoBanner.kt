@@ -58,9 +58,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.Format
@@ -217,12 +220,16 @@ fun ChannelInfoBanner(
     )
 
     val programText = InfoCardPolicy.programTitleOrPlaceholder(programTitle, lang)
+    val catchupCurrentTime = catchupConfiguration?.let { c ->
+        InfoCardPolicy.catchupCurrentTimeLabel(c.startMillis, c.endMillis, c.positionMs)
+    }.orEmpty()
     val programTime = InfoCardPolicy.programTimeLine(
         startMillis = programStartMs,
         endMillis = programEndMs,
         nowMillis = nowMillis,
         catchup = catchupConfiguration != null,
         lang = lang,
+        catchupPositionMs = catchupConfiguration?.positionMs,
     )
     val smallMeta = InfoCardPolicy.groupLine(groupLabel)
     val unknownCh = if (lang == AppLang.EN) "Unknown Channel" else "未知频道"
@@ -433,14 +440,38 @@ fun ChannelInfoBanner(
                                 )
                                 if (programTime.isNotEmpty()) {
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Text(
-                                        text = programTime,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = (11.5f * tScale).sp),
-                                        color = TvDesignTokens.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.testTag("info_card_program_time"),
-                                    )
+                                    if (catchupCurrentTime.isNotEmpty() && programTime.startsWith(catchupCurrentTime)) {
+                                        val restTime = programTime.removePrefix(catchupCurrentTime)
+                                        val styledTime = buildAnnotatedString {
+                                            withStyle(
+                                                SpanStyle(
+                                                    color = if (seekOverlayVisible) TvDesignTokens.BrandLiteBlue else TvDesignTokens.TextPrimary,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = (12.5f * tScale).sp,
+                                                )
+                                            ) {
+                                                append(catchupCurrentTime)
+                                            }
+                                            append(restTime)
+                                        }
+                                        Text(
+                                            text = styledTime,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = (11.5f * tScale).sp),
+                                            color = TvDesignTokens.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("info_card_program_time"),
+                                        )
+                                    } else {
+                                        Text(
+                                            text = programTime,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = (11.5f * tScale).sp),
+                                            color = TvDesignTokens.TextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.testTag("info_card_program_time"),
+                                        )
+                                    }
                                 } else {
                                     Box(modifier = Modifier.testTag("info_card_program_time"))
                                 }

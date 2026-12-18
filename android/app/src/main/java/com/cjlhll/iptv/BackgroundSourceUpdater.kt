@@ -23,10 +23,121 @@ object BackgroundSourceUpdater {
     private val _epgUpdated = MutableSharedFlow<EpgData>(extraBufferCapacity = 1)
     val epgUpdated: SharedFlow<EpgData> = _epgUpdated.asSharedFlow()
 
+    data class SingleSourceRefreshResult(
+        val ok: Boolean,
+        val channelCount: Int = 0,
+        val isLocal: Boolean = false,
+        val isActive: Boolean = false,
+        val error: String? = null,
+    )
+
+    data class RefreshAllResult(
+        val succeeded: Int,
+        val totalRemote: Int,
+        val activeUpdated: Boolean,
+    )
+
     suspend fun refreshPlaylistUrgent(context: Context): Boolean {
         val update = refresh(context, Prefs.getLiveSource(context)) ?: return false
         _playlistUpdated.emit(update)
         return true
+    }
+
+    /**
+     * 手动刷新指定单个节目源：
+     * - 本地上传源直接返回 isLocal=true，不做网络请求；
+     * - 活动源走原子 commitBackground 并实时通知播放器更新列表，不中断当前播放；
+     * - 非活动源仅刷新该源磁盘缓存与 SourcePlaylistCache，不切走当前活动源。
+     */
+    suspend fun refreshSingleSource(context: Context, source: PlaylistSource): SingleSourceRefreshResult {
+        val url = source.url.trim()
+        if (url.isBlank()) return SingleSourceRefreshResult(ok = false, error = "empty url")
+        if (PlaylistSources.isLocalSourceUrl(url)) {
+            return SingleSourceRefreshResult(ok = false, isLocal = true)
+        }
+        val appContext = context.applicationContext
+        return playlistRefreshMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val expectedVersion = SourceStore.currentVersion(appContext)
+                val activeAtStart = Prefs.getActiveSourceId(appContext) == source.id ||
+                    Prefs.getLiveSource(appContext) == url
+                try {
+                    val content = PlaylistDownload.fetch(
+                        url,
+                        source.userAgent,
+                        Prefs.getGlobalUserAgent(appContext),
+                        Prefs.getGlobalCustomHeaders(appContext),
+                    )
+                    if (content.isBlank()) {
+                        return@withContext SingleSourceRefreshResult(ok = false, isActive = activeAtStart, error = "empty response")
+                    }
+                    val playlist = M3uParser.parsePlaylist(content, url)
+                    if (playlist.channels.isEmpty()) {
+                        return@withContext SingleSourceRefreshResult(ok = false, isActive = activeAtStart, error = "no valid channels")
+                    }
+                    val groups = ChannelGrouper.group(playlist.channels)
+                    val detected = playlist.headerEpgUrl.orEmpty()
+                    val stillActive = activeAtStart &&
+                        Prefs.getLiveSource(appContext) == url &&
+                        SourceStore.currentVersion(appContext) == expectedVersion
+
+                    if (stillActive && SourceStore.commitBackground(appContext, expectedVersion, url, content)) {
+                        SourcePlaylistCache.put(appContext, url, groups, detected)
+                        if (detected.isNotBlank() && Prefs.getEpgSource(appContext).isBlank()) {
+                            SourceStore.withCatalogLock(appContext) {
+                                Prefs.persistDetectedEpgForActiveSource(appContext, detected, expectedVersion + 1)
+                            }
+                        }
+                        _playlistUpdated.emit(PlaylistUpdate(url, expectedVersion + 1, groups))
+                        SingleSourceRefreshResult(ok = true, channelCount = groups.size, isActive = true)
+                    } else {
+                        val fileName = PlaylistCache.fileNameForSource(url)
+                        if (!PlaylistCache.writeAtomic(appContext, fileName, content)) {
+                            return@withContext SingleSourceRefreshResult(ok = false, isActive = false, error = "cache write failed")
+                        }
+                        SourcePlaylistCache.put(appContext, url, groups, detected)
+                        if (detected.isNotBlank() && source.epgUrl.isBlank()) {
+                            SourceStore.withCatalogLock(appContext) {
+                                val currentList = Prefs.getSources(appContext)
+                                val latest = currentList.firstOrNull { it.id == source.id }
+                                if (latest != null && latest.epgUrl.isBlank()) {
+                                    Prefs.saveCatalog(appContext, PlaylistSources.upsert(currentList, latest.copy(epgUrl = detected)))
+                                }
+                            }
+                        }
+                        SingleSourceRefreshResult(ok = true, channelCount = groups.size, isActive = false)
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "single source refresh failed (${source.name}): ${e.message}")
+                    SingleSourceRefreshResult(ok = false, isActive = activeAtStart, error = e.message)
+                }
+            }
+        }
+    }
+
+    /** 刷新所有远程节目源：先热更新当前活动源，再静默刷新其余远程源缓存与抽屉内存快照。 */
+    suspend fun refreshAllRemoteSources(context: Context): RefreshAllResult {
+        val appContext = context.applicationContext
+        val allSources = Prefs.getSources(appContext)
+        val remoteSources = allSources.filterNot { PlaylistSources.isLocalSourceUrl(it.url) || it.url.isBlank() }
+        if (remoteSources.isEmpty()) {
+            val activeOk = refreshPlaylistUrgent(appContext)
+            return RefreshAllResult(succeeded = if (activeOk) 1 else 0, totalRemote = 0, activeUpdated = activeOk)
+        }
+        val activeId = Prefs.getActiveSourceId(appContext)
+        val ordered = remoteSources.sortedByDescending { it.id == activeId || it.url == Prefs.getLiveSource(appContext) }
+        var okCount = 0
+        var activeUpdated = false
+        for (src in ordered) {
+            val res = refreshSingleSource(appContext, src)
+            if (res.ok) {
+                okCount++
+                if (res.isActive) activeUpdated = true
+            }
+        }
+        return RefreshAllResult(succeeded = okCount, totalRemote = ordered.size, activeUpdated = activeUpdated)
     }
 
     // Recovery consumes its own result directly, so it cannot also trigger a background re-prepare.
@@ -55,7 +166,9 @@ object BackgroundSourceUpdater {
                     val detected = playlist.headerEpgUrl.orEmpty()
                     SourcePlaylistCache.put(context, liveSource, groups, detected)
                     if (detected.isNotBlank() && Prefs.getEpgSource(context).isBlank()) {
-                        Prefs.persistDetectedEpgForActiveSource(context, detected, expectedVersion + 1)
+                        SourceStore.withCatalogLock(context) {
+                            Prefs.persistDetectedEpgForActiveSource(context, detected, expectedVersion + 1)
+                        }
                     }
                     PlaylistUpdate(liveSource, expectedVersion + 1, groups)
                 } catch (e: kotlinx.coroutines.CancellationException) {

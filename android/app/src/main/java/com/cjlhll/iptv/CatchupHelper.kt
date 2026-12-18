@@ -32,7 +32,6 @@ object CatchupHelper {
     private const val MAX_FALLBACK_DAYS = 7
 
     private val YMDHMS = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
-    private val HOUR_LABEL_FMT = DateTimeFormatter.ofPattern("HH:mm")
     private val JAVA_TOKEN_REGEX = Regex("""\$\{\(([be])\)([^}]+)\}""")
     private val KODI_TIME_REGEX = Regex("""\{(utc|utcend|start|end|lutc|now):([^}]+)\}""")
 
@@ -113,8 +112,7 @@ object CatchupHelper {
                 val startMillis = slotStart.toInstant().toEpochMilli()
                 val endMillis = slotEnd.toInstant().toEpochMilli()
                 if (endMillis > startMillis) {
-                    val label = slotStart.format(HOUR_LABEL_FMT)
-                    val title = if (lang == AppLang.EN) "$label Hourly Archive" else "$label 整点回看"
+                    val title = if (lang == AppLang.EN) "Featured Program" else "精彩节目"
                     out.add(
                         EpgProgram(
                             channelId = FALLBACK_HOURLY_CHANNEL_ID,

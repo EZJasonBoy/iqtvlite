@@ -122,12 +122,16 @@ object AutoUpdateScheduler {
             refreshGate.manual(SourceStore.currentVersion(appContext), playlist, epg) {
                 val lang = Prefs.getAppLanguage(appContext)
                 if (playlist) {
-                    val ok = BackgroundSourceUpdater.refreshPlaylistUrgent(appContext)
+                    val res = BackgroundSourceUpdater.refreshAllRemoteSources(appContext)
+                    val ok = res.succeeded > 0
                     onPlaylistResult(appContext, ok)
-                    _events.tryEmit(
-                        if (ok) AppStrings.tr(lang, "播放列表已更新", "Playlist updated")
-                        else AppStrings.tr(lang, "播放列表更新失败", "Playlist update failed")
-                    )
+                    val msg = when {
+                        res.totalRemote > 1 && res.succeeded > 0 ->
+                            AppStrings.tr(lang, "已更新 ${res.succeeded}/${res.totalRemote} 个节目列表", "Updated ${res.succeeded}/${res.totalRemote} playlists")
+                        ok -> AppStrings.tr(lang, "播放列表已更新", "Playlist updated")
+                        else -> AppStrings.tr(lang, "播放列表更新失败", "Playlist update failed")
+                    }
+                    _events.tryEmit(msg)
                 }
                 if (epg) {
                     val source = BackgroundSourceUpdater.resolveOrDetectEpgSource(appContext)

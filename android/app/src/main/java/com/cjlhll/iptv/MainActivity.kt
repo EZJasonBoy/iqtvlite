@@ -33,6 +33,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -135,11 +136,12 @@ fun MainScreen() {
         val activeId = Prefs.getActiveSourceId(context)
         val matched = currentList.firstOrNull { it.url == trimmedUrl }
             ?: currentList.firstOrNull { it.id == activeId }
+        val existingIds = currentList.map { it.id }.toSet()
         val upsertItem = if (matched != null && matched.url == trimmedUrl) {
             matched.copy(epgUrl = trimmedEpg.ifBlank { matched.epgUrl })
         } else {
             PlaylistSource(
-                id = PlaylistSources.newId(trimmedUrl),
+                id = PlaylistSources.newId(trimmedUrl, existingIds),
                 name = PlaylistSources.defaultNameForUrl(trimmedUrl),
                 url = trimmedUrl,
                 epgUrl = trimmedEpg,
@@ -172,7 +174,7 @@ fun MainScreen() {
                     val playlist = M3uParser.parsePlaylist(content, trimmedUrl)
                     ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
                 }
-                val effectiveEpg = trimmedEpg.ifBlank { detectedEpg }.ifBlank { Prefs.getEpgSource(context) }
+                val effectiveEpg = trimmedEpg.ifBlank { detectedEpg }
                 if (generation != requestGeneration) return@launch
                 if (groups.isEmpty()) {
                     statusBanner = AppStrings.tr("未找到有效直播频道", "No valid channels found")
@@ -250,22 +252,36 @@ fun MainScreen() {
         }
     }
 
-    DisposableEffect(Unit) {
-        val server = SourceConfigLanServer(
-            appContext = context.applicationContext,
-            onPush = onPush,
-            onStateChanged = onStateChanged,
-            onSwitchAndPlay = onSwitchAndPlay,
-        )
-        try {
-            val info = server.start()
-            lanUrl = info.url
-            lanError = null
-        } catch (e: Exception) {
-            lanUrl = null
-            lanError = e.message ?: AppStrings.tr("局域网服务启动失败", "LAN server failed")
+    val webOwner = remember { Any() }
+    val lanState by LanWebServerManager.state.collectAsState()
+    LaunchedEffect(lanState) {
+        when (val s = lanState) {
+            is LanWebServerManager.ServerState.Running -> {
+                lanUrl = s.info.url
+                lanError = null
+            }
+            is LanWebServerManager.ServerState.Error -> {
+                lanUrl = null
+                lanError = s.message
+            }
+            else -> {
+                lanUrl = null
+                lanError = null
+            }
         }
-        onDispose { server.stop() }
+    }
+
+    DisposableEffect(Unit) {
+        LanWebServerManager.acquireForeground(
+            context = context.applicationContext,
+            owner = webOwner,
+            callbacks = LanWebServerManager.Callbacks(
+                onPush = onPush,
+                onStateChanged = onStateChanged,
+                onSwitchAndPlay = onSwitchAndPlay,
+            ),
+        )
+        onDispose { LanWebServerManager.releaseForeground(webOwner) }
     }
 
     LaunchedEffect(lanUrl) {

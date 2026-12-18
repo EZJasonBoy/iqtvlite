@@ -27,6 +27,7 @@ object RustBridge {
     external fun version(): String
     external fun parseM3u(content: String, sourceId: Long): String
     external fun parseXmltvFile(path: String): String
+    external fun parseXmltvFileSince(path: String, minEndMs: Long): String
     external fun parseEpgGrid(
         xmltv: String,
         tvgIdsJson: String,

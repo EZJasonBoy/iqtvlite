@@ -106,7 +106,7 @@ private enum class PlaylistUpdateMode {
  * - 任意抽屉列操作均刷新无操作计时器，并提供确定性兜底按键闭环，绝不失焦死锁。
  */
 class PlayerActivity : ComponentActivity() {
-    private val uiController = PlayerUiController()
+    private val uiController = PlayerUiController(clockMs = { SystemClock.elapsedRealtime() })
     private val sidebarController = SidebarController()
 
     private var onChannelStep: ((Int) -> Boolean)? = null
@@ -321,7 +321,7 @@ class PlayerActivity : ComponentActivity() {
             uiController.drawerLastInteractionMs.collectLatest { lastMs ->
                 if (!uiController.isDrawerOpen || lastMs <= 0L) return@collectLatest
                 while (uiController.isDrawerOpen) {
-                    val now = System.currentTimeMillis()
+                    val now = SystemClock.elapsedRealtime()
                     val interactionAt = uiController.currentDrawerInteractionMs
                     if (PerfPolicy.shouldAutoCloseDrawer(uiController.isDrawerOpen, interactionAt, now)) {
                         closeDrawerSynced()
@@ -337,7 +337,7 @@ class PlayerActivity : ComponentActivity() {
                 while (true) {
                     val cur = uiController.currentOverlay as? PlayerOverlay.InfoCard ?: return@collectLatest
                     val timeoutMs = Prefs.getInfoPanelTimeoutSec(this@PlayerActivity).coerceIn(2, 15) * 1000L
-                    val now = System.currentTimeMillis()
+                    val now = SystemClock.elapsedRealtime()
                     val interactionAt = uiController.currentInfoCardInteractionMs
                     if (InfoCardPolicy.shouldArmAutoHide(
                             cur.policyState,
@@ -401,7 +401,9 @@ class PlayerActivity : ComponentActivity() {
                             remoteBindings = remoteBindings,
                             onBindingsChanged = { bindings ->
                                 remoteBindings = bindings
-                                Prefs.setRemoteBindings(this@PlayerActivity, bindings)
+                                if (Prefs.getRemoteBindings(this@PlayerActivity) != bindings) {
+                                    Prefs.setRemoteBindings(this@PlayerActivity, bindings)
+                                }
                             },
                         ),
                     )
@@ -1089,6 +1091,9 @@ fun VideoPlayerScreen(
     var videoAspectMode by remember { mutableStateOf(Prefs.getVideoAspectMode(context)) }
     var channelAspectVersion by remember { mutableIntStateOf(0) }
     var perfHudEnabled by remember { mutableStateOf(Prefs.isPerfHudEnabled(context)) }
+    var webuiBackgroundEnabled by remember { mutableStateOf(Prefs.isWebUiBackgroundEnabled(context)) }
+    val refreshingSourceIds = remember { HashSet<String>() }
+    val lanWebOwner = remember { Any() }
     LaunchedEffect(channelGroups) { playback.onChannelGroupsChanged(channelGroups) }
 
     var autoUpdatePlaylist by remember { mutableStateOf(Prefs.getAutoUpdatePlaylist(context)) }
@@ -1150,7 +1155,7 @@ fun VideoPlayerScreen(
             ?: ch.url.substringBefore('|').trim()
     }
 
-    fun syncAudioProcessorConfig() {
+    fun syncAudioProcessorConfig(streamWillFlush: Boolean = false) {
         val route = AudioOutputRoute.detect(context)
         audioOutputRoute = route
         val delay = Prefs.getAudioDelayMs(context, route)
@@ -1161,7 +1166,7 @@ fun VideoPlayerScreen(
         audioBoostPct = boost
         audioPassthroughMode = passthrough
         audioDecoderMode = audioDec
-        audioProcessor.updateConfig(delay, boost)
+        audioProcessor.updateConfig(delay, boost, streamWillFlush = streamWillFlush)
         PlaybackDiagCenter.updateAudio(route, delay, boost, passthrough, audioDec)
     }
 
@@ -1216,7 +1221,7 @@ fun VideoPlayerScreen(
         }
         var warnedOneMinute = false
         while (true) {
-            val left = sleepTimerEndMs - System.currentTimeMillis()
+            val left = sleepTimerEndMs - SystemClock.elapsedRealtime()
             if (left <= 0L) {
                 sleepTimerRemainingMs = 0L
                 sleepTimerMinutes = 0
@@ -1265,7 +1270,7 @@ fun VideoPlayerScreen(
     LaunchedEffect(catchupSeekPingAt) {
         if (catchupSeekPingAt > 0L) {
             isSeekOverlayVisible = true
-            delay(1500L)
+            delay(3000L)
             isSeekOverlayVisible = false
         }
     }
@@ -1567,10 +1572,20 @@ fun VideoPlayerScreen(
                     rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
                     defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
                     subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
+                    videoAspectMode = Prefs.getVideoAspectMode(context)
+                    zapPreconnectEnabled = Prefs.getZapPreconnectEnabled(context)
+                    multicastPrewarmEnabled = Prefs.getMulticastPrewarmEnabled(context)
+                    jingcaiExperiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
+                    perfHudEnabled = Prefs.isPerfHudEnabled(context)
+                    webuiBackgroundEnabled = Prefs.isWebUiBackgroundEnabled(context)
+                    favoriteUrls = Prefs.getFavoriteUrls(context)
                     epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
                     remoteHabits = Prefs.getRemoteSettings(context)
                     remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                    remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
+                    val storedBindings = Prefs.getRemoteBindings(context)
+                    if (storedBindings != remoteCbs.remoteBindings) {
+                        remoteCbs.onBindingsChanged(storedBindings)
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
                     catchupServerSeekJob?.cancel()
@@ -2252,12 +2267,19 @@ fun VideoPlayerScreen(
         val gs = channelGroups
         val live = playbackIntent.liveOwner(gs, currentGroupIndex, currentVariantIndex)
         val gIdx = live.groupIndex
-        val ch = live.channel ?: return
+        val liveCh = live.channel ?: return
         if (gIdx !in gs.indices) return
         val pipView = playback.pipPlayerView ?: return
         val prev = pipPlayer
         pipPlayer = null
         runCatching { prev?.release() }
+
+        // 优先挑选上一观看或相邻不同频道作为画中画，避免同台重复建连触发单连接账号 403 或抢占单播 UDP 端口
+        val pipCandidate = RecentChannels.previousResolved(recentEntries, gs, gs[gIdx].key)
+            ?.takeIf { it.groupIndex != gIdx }
+            ?.let { gs.getOrNull(it.groupIndex)?.defaultChannel }
+            ?.takeIf { it.url != liveCh.url }
+            ?: if (gs.size >= 2) gs[(gIdx + 1) % gs.size].defaultChannel else liveCh
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(1500, 6000, 500, 1000)
@@ -2281,11 +2303,11 @@ fun VideoPlayerScreen(
             }
         })
         pipPlayer = p
-        pipChannel = ch
+        pipChannel = pipCandidate
         pipView.player = p
-        playback.pipLabelView?.text = formatPipLabel(ch)
+        playback.pipLabelView?.text = formatPipLabel(pipCandidate)
         playback.pipContainerView?.visibility = View.VISIBLE
-        StreamPlayback.prepareAuxiliaryMutedPlayer(p, context, ch)
+        StreamPlayback.prepareAuxiliaryMutedPlayer(p, context, pipCandidate)
         uiController.hideInfoCard()
         Toast.makeText(
             context,
@@ -2468,7 +2490,7 @@ fun VideoPlayerScreen(
         playbackIntent.beginSelection()
         catchupRequest = req
         catchupPositionMs = (req.streamStartMillis - req.startMillis).coerceAtLeast(0L)
-        catchupSeekPingAt = nowMs
+        catchupSeekPingAt = maxOf(SystemClock.elapsedRealtime(), catchupSeekPingAt + 1L)
         startPlayback(bound, true)
         return true
     }
@@ -2632,7 +2654,7 @@ fun VideoPlayerScreen(
             catchupServerSeekJob?.cancel()
             pendingCatchupSeekPosMs = null
             p.seekTo(localPos)
-            catchupSeekPingAt = System.currentTimeMillis()
+            catchupSeekPingAt = maxOf(SystemClock.elapsedRealtime(), catchupSeekPingAt + 1L)
             catchupPositionMs = targetOffset
             return true
         }
@@ -2642,7 +2664,7 @@ fun VideoPlayerScreen(
         if (!CatchupHelper.supportsCatchup(owner)) return false
         pendingCatchupSeekPosMs = targetOffset
         catchupPositionMs = targetOffset
-        catchupSeekPingAt = System.currentTimeMillis()
+        catchupSeekPingAt = maxOf(SystemClock.elapsedRealtime(), catchupSeekPingAt + 1L)
         val seekTicket = playbackIntent.ticket()
         catchupServerSeekJob?.cancel()
         catchupServerSeekJob = scope.launch(Dispatchers.Main) {
@@ -3074,6 +3096,16 @@ fun VideoPlayerScreen(
                 ).show()
 
                 syncEpgAfterSourceActivation(prevEpg, effectiveEpg)
+                // 若切回的是较旧的本地缓存远端源，播放不阻塞且后台静默刷新一次保鲜
+                if (!fromNetwork && !PlaylistSources.isLocalSourceUrl(source.url)) {
+                    val cacheFile = java.io.File(context.filesDir, PlaylistCache.fileNameForSource(source.url))
+                    val ageMs = System.currentTimeMillis() - cacheFile.lastModified()
+                    if (ageMs > 10 * 60_000L) {
+                        scope.launch(Dispatchers.IO) {
+                            BackgroundSourceUpdater.refreshSingleSource(context, source.copy(epgUrl = effectiveEpg))
+                        }
+                    }
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3368,6 +3400,7 @@ fun VideoPlayerScreen(
                     ""
                 },
                 sleepTimerMinutes = sleepTimerMinutes,
+                webuiBackgroundEnabled = webuiBackgroundEnabled,
             )
         }
         val settingsActions: @Composable () -> SettingsActions = {
@@ -3420,6 +3453,7 @@ fun VideoPlayerScreen(
                 audioDelayMs,
                 channelDecoderVersion,
                 groupConfigsVersion,
+                webuiBackgroundEnabled,
             ) {
                 SettingsActions(
                     onOpenPage = { uiController.openSettingsPage(it) },
@@ -3511,17 +3545,24 @@ fun VideoPlayerScreen(
                                     AppStrings.tr(appLanguage, "至少保留 1 个在选台列表显示的播放源", "Keep at least 1 visible source"),
                                 )
                             } else {
-                                val updated = PlaylistSources.toggleEnabled(sources, id)
-                                Prefs.saveSources(context, updated, activeSourceId)
-                                sources = Prefs.getSources(context)
-                                val nowEnabled = sources.firstOrNull { it.id == id }?.enabled == true
-                                notifySettings(
-                                    if (nowEnabled) {
-                                        AppStrings.tr(appLanguage, "已在选台列表显示「${target.name}」", "Showing \"${target.name}\" in drawer")
-                                    } else {
-                                        AppStrings.tr(appLanguage, "已在选台列表隐藏「${target.name}」", "Hidden \"${target.name}\" in drawer")
-                                    },
-                                )
+                                scope.launch {
+                                    val nowEnabled = withContext(Dispatchers.IO) {
+                                        SourceStore.withCatalogLock(context) {
+                                            val latest = Prefs.getSources(context)
+                                            val updated = PlaylistSources.toggleEnabled(latest, id)
+                                            Prefs.saveSources(context, updated, Prefs.getActiveSourceId(context))
+                                            Prefs.getSources(context).firstOrNull { it.id == id }?.enabled == true
+                                        }
+                                    }
+                                    sources = Prefs.getSources(context)
+                                    notifySettings(
+                                        if (nowEnabled) {
+                                            AppStrings.tr(appLanguage, "已在选台列表显示「${target.name}」", "Showing \"${target.name}\" in drawer")
+                                        } else {
+                                            AppStrings.tr(appLanguage, "已在选台列表隐藏「${target.name}」", "Hidden \"${target.name}\" in drawer")
+                                        },
+                                    )
+                                }
                             }
                         }
                     },
@@ -3578,9 +3619,20 @@ fun VideoPlayerScreen(
                             if (removedActive && nextActive != null) {
                                 switchToSource(nextActive, closeSettingsAfter = false, removeId = id)
                             } else {
-                                Prefs.saveSources(context, updated, activeSourceId)
-                                sources = Prefs.getSources(context)
-                                notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        SourceStore.withCatalogLock(context) {
+                                            val latest = Prefs.getSources(context)
+                                            var nextList = PlaylistSources.remove(latest, id)
+                                            if (nextList.none { it.enabled } && nextList.isNotEmpty()) {
+                                                nextList = nextList.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
+                                            }
+                                            Prefs.saveSources(context, nextList, Prefs.getActiveSourceId(context))
+                                        }
+                                    }
+                                    sources = Prefs.getSources(context)
+                                    notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
+                                }
                             }
                         }
                     },
@@ -3868,10 +3920,19 @@ fun VideoPlayerScreen(
                     onSelectAudioBoostPct = { pct ->
                         val prevActive = audioProcessor.currentDelayMs() != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
                         Prefs.setAudioBoostPct(context, pct)
-                        syncAudioProcessorConfig()
-                        val nowActive = audioProcessor.currentDelayMs() != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                        if (player != null && catchupRequest == null && prevActive != nowActive) {
-                            runCatching { player?.seekToDefaultPosition() }
+                        val nextActive = Prefs.getAudioDelayMs(context, audioOutputRoute) != 0 || pct != AudioPcmMath.DEFAULT_BOOST_PCT
+                        val p = player
+                        val canSeekFlush = p != null && (catchupRequest != null || p.isCurrentMediaItemSeekable)
+                        val activeToggled = prevActive != nextActive
+                        syncAudioProcessorConfig(streamWillFlush = canSeekFlush && activeToggled)
+                        if (p != null && activeToggled) {
+                            if (canSeekFlush) {
+                                runCatching {
+                                    if (catchupRequest != null) p.seekTo(p.currentPosition) else p.seekToDefaultPosition()
+                                }
+                            } else {
+                                rebuildPlayer(playerUsesSoftVideo)
+                            }
                         }
                         notifySettings(
                             AppStrings.tr(appLanguage, "音量增益已调整为 $pct%", "Audio volume boost: $pct%"),
@@ -3881,11 +3942,26 @@ fun VideoPlayerScreen(
                         val prevDelay = audioProcessor.currentDelayMs()
                         val prevActive = prevDelay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
                         Prefs.setAudioDelayMs(context, audioOutputRoute, delay)
-                        syncAudioProcessorConfig()
-                        val nowDelay = audioProcessor.currentDelayMs()
-                        val nowActive = nowDelay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                        if (player != null && catchupRequest == null && (prevActive != nowActive || prevDelay != nowDelay)) {
-                            runCatching { player?.seekToDefaultPosition() }
+                        val nextActive = delay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
+                        val p = player
+                        val canSeekFlush = p != null && (catchupRequest != null || p.isCurrentMediaItemSeekable)
+                        val activeToggled = prevActive != nextActive
+                        val delayChanged = prevDelay != delay
+                        if (p != null && (activeToggled || delayChanged)) {
+                            if (canSeekFlush) {
+                                syncAudioProcessorConfig(streamWillFlush = true)
+                                runCatching {
+                                    if (catchupRequest != null) p.seekTo(p.currentPosition) else p.seekToDefaultPosition()
+                                }
+                            } else if (activeToggled) {
+                                syncAudioProcessorConfig(streamWillFlush = true)
+                                rebuildPlayer(playerUsesSoftVideo)
+                            } else {
+                                // 不可 seek 的直播流上仅按增量修补，不累加偏移且不中断画面
+                                syncAudioProcessorConfig(streamWillFlush = false)
+                            }
+                        } else {
+                            syncAudioProcessorConfig(streamWillFlush = false)
                         }
                         notifySettings(
                             AppStrings.tr(
@@ -3991,6 +4067,16 @@ fun VideoPlayerScreen(
                         playbackBufferMin = Prefs.getPlaybackBufferMin(context)
                         autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
                         autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
+                        autoCheckUpdate = Prefs.isAutoCheckUpdateEnabled(context)
+                        logoPrefetchEnabled = Prefs.isLogoPrefetchEnabled(context)
+                        logoLoadEnabled = Prefs.isLogoLoadEnabled(context)
+                        LogoLoader.setLogoLoadEnabledRuntime(logoLoadEnabled)
+                        zapPreconnectEnabled = Prefs.getZapPreconnectEnabled(context)
+                        multicastPrewarmEnabled = Prefs.getMulticastPrewarmEnabled(context)
+                        jingcaiExperiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
+                        videoAspectMode = Prefs.getVideoAspectMode(context)
+                        perfHudEnabled = Prefs.isPerfHudEnabled(context)
+                        webuiBackgroundEnabled = Prefs.isWebUiBackgroundEnabled(context)
                         favoriteUrls = Prefs.getFavoriteUrls(context)
                         ipStackPreference = Prefs.getIpStackPreference(context)
                         dnsMode = Prefs.getDnsMode(context)
@@ -4018,6 +4104,9 @@ fun VideoPlayerScreen(
                         notifySettings(AppStrings.tr(appLanguage, "已同步手机端配置", "Synced WebUI settings"))
                     },
                     onResetAllSettings = {
+                        val prevVideoDec = videoDecoderMode
+                        val prevAudioPt = audioPassthroughMode
+                        val prevAudioDec = audioDecoderMode
                         Prefs.resetPreferencesToDefaults(context)
                         ZapPreconnect.cancel()
                         MulticastPrewarm.cancel()
@@ -4047,6 +4136,9 @@ fun VideoPlayerScreen(
                         globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
                         Prefs.clearAllChannelAspectOverrides(context)
                         videoAspectMode = Prefs.getVideoAspectMode(context)
+                        perfHudEnabled = Prefs.isPerfHudEnabled(context)
+                        webuiBackgroundEnabled = Prefs.isWebUiBackgroundEnabled(context)
+                        LanWebServerManager.setEnabled(context, webuiBackgroundEnabled)
                         channelAspectVersion++
                         ipStackPreference = Prefs.getIpStackPreference(context)
                         dnsMode = Prefs.getDnsMode(context)
@@ -4054,7 +4146,7 @@ fun VideoPlayerScreen(
                         autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
                         audioOnlyMode = false
                         applyAudioOnlyTrackSelection(player, false)
-                        syncAudioProcessorConfig()
+                        syncAudioProcessorConfig(streamWillFlush = true)
                         channelDecoderVersion++
                         autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
                         resumeLastChannel = Prefs.isResumeLastChannel(context)
@@ -4071,15 +4163,19 @@ fun VideoPlayerScreen(
                         remoteCbs.onRemoteSettingsChanged(remoteHabits)
                         remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
                         groupConfigsVersion++
+                        if (prevVideoDec != videoDecoderMode || prevAudioPt != audioPassthroughMode || prevAudioDec != audioDecoderMode) {
+                            rebuildPlayer(softVideo = videoDecoderMode.equals("SOFTWARE", ignoreCase = true))
+                        }
                         notifySettings(AppStrings.tr(nextLang, "已还原全部默认设置", "Settings restored to defaults"))
                     },
                     onWebPushSource = { live, epg ->
                         sources = Prefs.getSources(context)
                         activeSourceId = Prefs.getActiveSourceId(context)
+                        val existingIds = sources.map { it.id }.toSet()
                         val pushed = sources.firstOrNull { it.url == live }
                             ?: sources.firstOrNull { it.id == activeSourceId }
                             ?: PlaylistSource(
-                                id = PlaylistSources.newId(live),
+                                id = PlaylistSources.newId(live, existingIds),
                                 name = PlaylistSources.defaultNameForUrl(live),
                                 url = live,
                                 epgUrl = epg,
@@ -4098,6 +4194,46 @@ fun VideoPlayerScreen(
                             uiController.closeAll()
                         }
                     },
+                    onRefreshSingleSource = { target ->
+                        if (PlaylistSources.isLocalSourceUrl(target.url)) {
+                            notifySettings(AppStrings.tr(appLanguage, "本地上传列表不支持在线更新", "Local uploaded playlist cannot be refreshed online"))
+                        } else if (!refreshingSourceIds.add(target.id)) {
+                            notifySettings(AppStrings.tr(appLanguage, "「${target.name}」正在更新中…", "\"${target.name}\" is already updating…"))
+                        } else {
+                            notifySettings(AppStrings.tr(appLanguage, "正在更新「${target.name}」…", "Updating \"${target.name}\"…"))
+                            scope.launch {
+                                try {
+                                    val res = BackgroundSourceUpdater.refreshSingleSource(context, target)
+                                    sources = Prefs.getSources(context)
+                                    val msg = when {
+                                        res.isLocal -> AppStrings.tr(appLanguage, "本地上传列表不支持在线更新", "Local uploaded playlist cannot be refreshed online")
+                                        res.ok -> AppStrings.tr(
+                                            appLanguage,
+                                            "「${target.name}」已更新（共 ${res.channelCount} 个频道）",
+                                            "\"${target.name}\" updated (${res.channelCount} channels)",
+                                        )
+                                        else -> AppStrings.tr(
+                                            appLanguage,
+                                            "「${target.name}」更新失败：${res.error ?: "网络异常"}",
+                                            "Failed to update \"${target.name}\": ${res.error ?: "Network error"}",
+                                        )
+                                    }
+                                    notifySettings(msg)
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                } finally {
+                                    refreshingSourceIds.remove(target.id)
+                                }
+                            }
+                        }
+                    },
+                    onToggleWebUiBackground = { enabled ->
+                        webuiBackgroundEnabled = enabled
+                        LanWebServerManager.setEnabled(context, enabled)
+                        notifySettings(
+                            if (enabled) AppStrings.tr(appLanguage, "后台局域网控制（WebUI）已常驻开启", "Background WebUI server enabled")
+                            else AppStrings.tr(appLanguage, "后台局域网控制（WebUI）已关闭", "Background WebUI server disabled")
+                        )
+                    },
                     onSelectSleepTimerMinutes = { minutes ->
                         sleepTimerMinutes = minutes
                         if (minutes <= 0) {
@@ -4105,9 +4241,9 @@ fun VideoPlayerScreen(
                             sleepTimerRemainingMs = 0L
                             notifySettings(AppStrings.tr(appLanguage, "已取消定时休眠", "Sleep timer off"))
                         } else {
-                            val end = System.currentTimeMillis() + minutes * 60_000L
+                            val end = SystemClock.elapsedRealtime() + minutes * 60_000L
                             sleepTimerEndMs = end
-                            sleepTimerRemainingMs = end - System.currentTimeMillis()
+                            sleepTimerRemainingMs = minutes * 60_000L
                             notifySettings(
                                 AppStrings.tr(
                                     appLanguage,
@@ -4118,6 +4254,157 @@ fun VideoPlayerScreen(
                         }
                     },
                 )
+            }
+        }
+
+        // ── 进程级后台 WebUI 常驻绑定（REQ-U-04：进出设置不中断，手机随时遥控/电脑随时 /api/diag 调试） ──
+        val currentSettingsActions = settingsActions()
+        val lanPlaybackSnapRef = remember { java.util.concurrent.atomic.AtomicReference(LanWebServerManager.PlaybackStatusSnapshot()) }
+        val activeSourceName = sources.firstOrNull { it.id == activeSourceId }?.name.orEmpty()
+        val activeChannelTitle = playingGroup?.displayTitle ?: currentChannel?.title.orEmpty()
+        val activeProgramTitle = catchupRequest?.programTitle
+            ?: currentChannel?.let { nowProgramByUrl[it.url]?.title }.orEmpty()
+        lanPlaybackSnapRef.set(
+            LanWebServerManager.PlaybackStatusSnapshot(
+                channelTitle = activeChannelTitle,
+                channelNumber = currentLive.number,
+                sourceName = activeSourceName,
+                isPlaying = player?.playWhenReady == true && player?.playerError == null,
+                isCatchup = catchupRequest != null,
+                isTimeshift = catchupRequest?.isTimeshift == true,
+                programTitle = activeProgramTitle,
+                resolution = PlaybackDiagCenter.resolution.takeIf { it != "-" }.orEmpty(),
+                fps = if (PlaybackDiagCenter.videoFps > 1f) "${Math.round(PlaybackDiagCenter.videoFps)}fps" else "",
+                decoder = PlaybackDiagCenter.decoderName.takeIf { it != "-" }.orEmpty(),
+            )
+        )
+        val latestLanActions = rememberUpdatedState(currentSettingsActions)
+        val latestLanSwitchSource = rememberUpdatedState<(PlaylistSource) -> Unit>({ src ->
+            switchToSource(src, closeSettingsAfter = false)
+        })
+        val latestLanRemoteControl = rememberUpdatedState<(String) -> Boolean>({ action ->
+            val act = context as? Activity
+            fun sendSyntheticKey(code: Int): Boolean {
+                act ?: return false
+                val now = SystemClock.uptimeMillis()
+                act.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
+                act.dispatchKeyEvent(KeyEvent(now, now + 20L, KeyEvent.ACTION_UP, code, 0))
+                return true
+            }
+            when (action) {
+                "ch_up" -> {
+                    val gs = channelGroups
+                    if (gs.size >= 2) {
+                        uiController.closeAll()
+                        playGroupAuto((playingGroupIndex + 1) % gs.size)
+                        true
+                    } else false
+                }
+                "ch_down" -> {
+                    val gs = channelGroups
+                    if (gs.size >= 2) {
+                        uiController.closeAll()
+                        playGroupAuto((playingGroupIndex - 1 + gs.size) % gs.size)
+                        true
+                    } else false
+                }
+                "play_pause" -> {
+                    val p = player
+                    if (p != null) {
+                        p.playWhenReady = !p.playWhenReady
+                        true
+                    } else false
+                }
+                "toggle_mute" -> {
+                    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    am?.adjustStreamVolume(
+                        android.media.AudioManager.STREAM_MUSIC,
+                        android.media.AudioManager.ADJUST_TOGGLE_MUTE,
+                        android.media.AudioManager.FLAG_SHOW_UI,
+                    )
+                    am != null
+                }
+                "vol_up" -> {
+                    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    am?.adjustStreamVolume(
+                        android.media.AudioManager.STREAM_MUSIC,
+                        android.media.AudioManager.ADJUST_RAISE,
+                        android.media.AudioManager.FLAG_SHOW_UI,
+                    )
+                    am != null
+                }
+                "vol_down" -> {
+                    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    am?.adjustStreamVolume(
+                        android.media.AudioManager.STREAM_MUSIC,
+                        android.media.AudioManager.ADJUST_LOWER,
+                        android.media.AudioManager.FLAG_SHOW_UI,
+                    )
+                    am != null
+                }
+                "back_live" -> {
+                    catchupRequest?.let { returnFromCatchupToLive(it) } ?: false
+                }
+                "seek_back" -> handleCatchupSeek(-10_000L)
+                "seek_forward" -> handleCatchupSeek(10_000L)
+                "open_drawer" -> {
+                    if (uiController.isDrawerOpen) {
+                        sidebarController.closeDrawer()
+                        uiController.closeDrawer()
+                    } else {
+                        sidebarController.openDrawer()
+                        uiController.openDrawer()
+                    }
+                    true
+                }
+                "open_info" -> {
+                    if (uiController.isInfoCardVisible) uiController.hideInfoCard()
+                    else uiController.showInfoCard(manual = true)
+                    true
+                }
+                "open_settings" -> {
+                    if (uiController.isSettingsOpen) uiController.closeSettings()
+                    else uiController.openSettings()
+                    true
+                }
+                "open_search" -> {
+                    if (uiController.isSearchDialogOpen) uiController.closeSearchDialog()
+                    else uiController.openSearchDialog()
+                    true
+                }
+                "key_up" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_UP)
+                "key_down" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_DOWN)
+                "key_left" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_LEFT)
+                "key_right" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+                "key_ok" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_CENTER)
+                "key_back" -> sendSyntheticKey(KeyEvent.KEYCODE_BACK)
+                "key_menu" -> sendSyntheticKey(KeyEvent.KEYCODE_MENU)
+                else -> false
+            }
+        })
+        DisposableEffect(lifecycleOwner) {
+            val callbacks = LanWebServerManager.Callbacks(
+                onPush = { live, epg -> latestLanActions.value.onWebPushSource(live, epg) },
+                onStateChanged = { latestLanActions.value.onWebStateSynced() },
+                onSwitchAndPlay = { src -> latestLanSwitchSource.value(src) },
+                onPlayChannelUrl = { channelUrl -> latestLanActions.value.onWebPlayChannel(channelUrl) },
+                onRemoteControl = { action -> latestLanRemoteControl.value(action) },
+                getPlaybackSnapshot = { lanPlaybackSnapRef.get() },
+            )
+            val lanObserver = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> LanWebServerManager.acquireForeground(context, lanWebOwner, callbacks)
+                    Lifecycle.Event.ON_STOP -> LanWebServerManager.releaseForeground(lanWebOwner)
+                    else -> Unit
+                }
+            }
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                LanWebServerManager.acquireForeground(context, lanWebOwner, callbacks)
+            }
+            lifecycleOwner.lifecycle.addObserver(lanObserver)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(lanObserver)
+                LanWebServerManager.releaseForeground(lanWebOwner)
             }
         }
 
@@ -4160,7 +4447,7 @@ fun VideoPlayerScreen(
             }
         }
 
-        PlayerSettingsLayer(settingsState, settingsActions)
+        PlayerSettingsLayer(settingsState) { currentSettingsActions }
 
         AudioTrackDialog(
             visible = audioDialogOpen,

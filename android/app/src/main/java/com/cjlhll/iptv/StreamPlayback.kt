@@ -416,25 +416,24 @@ object StreamPlayback {
         val extractors = tsExtractors(channel, streamUrl, captions, experiment)
 
         JingcaiDiag.reset(experiment)
-        val pipeline = if (!JingcaiExperiment.touchesPacketBytes(experiment)) null
-        else JingcaiTsPipeline(experiment) { line ->
-            if (android.util.Log.isLoggable(JingcaiExperiment.TAG, android.util.Log.DEBUG)) {
-                android.util.Log.d(JingcaiExperiment.TAG, line)
-            }
-        }
-        JingcaiDiag.bindPipeline(pipeline)
-        // t54：TS Probe —— 只在 `iqtv_probe_ts=1` 时开启，旁路缓存前 2MB（只读、不改变输出）。
+        val touchesPacketBytes = JingcaiExperiment.touchesPacketBytes(experiment)
+        // t54：TS Probe —— 只在 `iqtv_probe_ts=1` 时开启，旁路缓存前 2MB（只读、不改变输出，同步写并打印后释放缓冲）。
         val probeEnabled = PerfTuning.probeTsEnabled(context)
-        val probeBuf = if (probeEnabled) java.io.ByteArrayOutputStream(2 * 1024 * 1024) else null
+        val probeLock = Any()
+        var probeBuf: java.io.ByteArrayOutputStream? = if (probeEnabled) java.io.ByteArrayOutputStream(512 * 1024) else null
         var probeLogged = false
-        val probe: ((ByteArray, Int) -> Unit)? = if (!probeEnabled || probeBuf == null) null else { bytes, n ->
-            if (!probeLogged) {
-                if (probeBuf.size() < 2 * 1024 * 1024) probeBuf.write(bytes, 0, n)
-                if (probeBuf.size() >= 512 * 1024) {
-                    probeLogged = true
-                    val arr = probeBuf.toByteArray()
-                    val line = JingcaiTimeline.probeLine(JingcaiTimeline.probeTs(arr, arr.size))
-                    android.util.Log.d("IQTV-JINGCAI-PROBE", line)
+        val probe: ((ByteArray, Int) -> Unit)? = if (!probeEnabled) null else { bytes, n ->
+            synchronized(probeLock) {
+                val buf = probeBuf
+                if (!probeLogged && buf != null) {
+                    if (buf.size() < 2 * 1024 * 1024) buf.write(bytes, 0, n)
+                    if (buf.size() >= 512 * 1024) {
+                        probeLogged = true
+                        val arr = buf.toByteArray()
+                        probeBuf = null
+                        val line = JingcaiTimeline.probeLine(JingcaiTimeline.probeTs(arr, arr.size))
+                        android.util.Log.d("IQTV-JINGCAI-PROBE", line)
+                    }
                 }
             }
         }
@@ -442,14 +441,18 @@ object StreamPlayback {
             LiveFlvDataSource(http)
         }
         val upstreamFactory = IptvStreamDataSourceFactory(context, liveHttp, rtpSession)
-        val mediaDataSourceFactory: androidx.media3.datasource.DataSource.Factory =
-            if (pipeline != null || probe != null || BuildConfig.DEBUG) {
-                androidx.media3.datasource.DataSource.Factory {
-                    JingcaiTsDataSource(upstreamFactory.createDataSource(), pipeline, probe)
-                }
-            } else {
-                upstreamFactory
+        // 为每个 DataSource 独立创建 JingcaiTsPipeline（避免 HLS/DASH 并发 Loader 共享崩溃）；
+        // 即使 Release 关实验也透传纯零拷贝字节计数，消除线上字节统计盲区。
+        val mediaDataSourceFactory = androidx.media3.datasource.DataSource.Factory {
+            val perSourcePipeline = if (!touchesPacketBytes) null else {
+                JingcaiTsPipeline(experiment) { line ->
+                    if (android.util.Log.isLoggable(JingcaiExperiment.TAG, android.util.Log.DEBUG)) {
+                        android.util.Log.d(JingcaiExperiment.TAG, line)
+                    }
+                }.also { JingcaiDiag.bindPipeline(it) }
             }
+            JingcaiTsDataSource(upstreamFactory.createDataSource(), perSourcePipeline, probe)
+        }
         val factory = DefaultMediaSourceFactory(
             mediaDataSourceFactory,
             extractors,
@@ -605,15 +608,17 @@ object StreamPlayback {
         watchdogJobs.remove(player)?.cancel()
         val watchdog = watchdogs.getOrPut(player) { FirstFrameWatchdogPolicy.Watchdog() }
         val gen = watchdog.arm("$channelId")
+        val playerRef = java.lang.ref.WeakReference(player)
         val job = watchdogScope.launch(Dispatchers.Main) {
             delay(watchdog.timeoutMillis())
+            val activePlayer = playerRef.get() ?: return@launch
             // t228 (RELEASE-01/PAUSE-01): check ownership BEFORE touching the player, so a stale
             // generation can neither use a released player nor cancel the newer channel's watchdog.
             if (!watchdog.isCurrent(gen) || !intent.isCurrent(prepared) ||
-                player.currentMediaItem?.mediaId != prepared.mediaId) return@launch
+                activePlayer.currentMediaItem?.mediaId != prepared.mediaId) return@launch
             // Pausing or disabling video must not trigger video watchdog retries.
-            if (!player.playWhenReady || player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
-                player.trackSelectionParameters.disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_VIDEO)) {
+            if (!activePlayer.playWhenReady || activePlayer.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+                activePlayer.trackSelectionParameters.disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_VIDEO)) {
                 watchdog.cancel()
                 return@launch
             }
@@ -643,9 +648,9 @@ object StreamPlayback {
                     } else {
                         // No Activity hook (should not happen in the app): keep the old cheap retry.
                         try {
-                            player.seekToDefaultPosition()
-                            player.prepare()
-                            player.play()
+                            activePlayer.seekToDefaultPosition()
+                            activePlayer.prepare()
+                            activePlayer.play()
                         } catch (e: Exception) {
                             // never crash playback
                         }
@@ -660,9 +665,9 @@ object StreamPlayback {
                             JingcaiExperiment.TAG,
                             "${ZapRebuildPolicy.logLine(ZapRebuildPolicy.Action.GIVE_UP, key)} giveup=1 stage=$stage rtpLoss=${rtpSnap.lossPercent}% rtpRx=${rtpSnap.receivedPackets} rtpLost=${rtpSnap.lostPackets}",
                         )
-                        sessions[player]?.let { m -> Log.d(JingcaiExperiment.TAG, "diag ${m.diagnosticLine(experiment)}") }
+                        sessions[activePlayer]?.let { m -> Log.d(JingcaiExperiment.TAG, "diag ${m.diagnosticLine(experiment)}") }
                         Log.d(JingcaiExperiment.TAG, "IQTV-DIAG ${JingcaiDiag.fields()}")
-                        sessions[player]?.let { m -> Log.d(JingcaiExperiment.TAG, "buffer ${m.bufferDiagnosticLine()}") }
+                        sessions[activePlayer]?.let { m -> Log.d(JingcaiExperiment.TAG, "buffer ${m.bufferDiagnosticLine()}") }
                     }
                     onGiveUp()
                 }
@@ -676,7 +681,9 @@ object StreamPlayback {
         watchdogs[player]?.onFirstFrame()
     }
 
-    private class Metrics(private val player: ExoPlayer) : AnalyticsListener {
+    private class Metrics(player: ExoPlayer) : AnalyticsListener {
+        private val playerRef = java.lang.ref.WeakReference(player)
+        private val playerOrNull: ExoPlayer? get() = playerRef.get()
 
         fun cancelSummary() { audioSummaryJob?.cancel(); audioSummaryJob = null }
 
@@ -746,13 +753,13 @@ object StreamPlayback {
                 if (alternateAvailable() && waitingForPlayback() &&
                     LiveSourcePolicy.hasSevereLoss(RtpDiagnostics.snapshot(), prepared.request.streamUrl)
                 ) {
-                    cancelWatchdog(player)
+                    cancelWatchdog(playerOrNull)
                     timeoutCallback(false)
                     return@launch
                 }
                 delay(LiveSourcePolicy.START_TIMEOUT_MS - LiveSourcePolicy.LOSS_CHECK_MS)
                 if (owns(prepared) && alternateAvailable() && waitingForPlayback()) {
-                    cancelWatchdog(player)
+                    cancelWatchdog(playerOrNull)
                     timeoutCallback(false)
                 }
             }
@@ -772,23 +779,30 @@ object StreamPlayback {
             restartStartupCheck(prepared)
         }
 
-        private fun owns(prepared: PreparedPlayback): Boolean =
-            binding == prepared && PlaybackSession.isCurrent(prepared.mediaId) &&
-                player.currentMediaItem?.mediaId == prepared.mediaId
+        private fun owns(prepared: PreparedPlayback): Boolean {
+            val p = playerOrNull ?: return false
+            return binding == prepared && PlaybackSession.isCurrent(prepared.mediaId) &&
+                p.currentMediaItem?.mediaId == prepared.mediaId
+        }
 
-        private fun audioIsPlaying(): Boolean =
-            player.isPlaying && player.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_AUDIO) &&
-                !player.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_VIDEO) &&
-                (!player.currentTracks.containsType(androidx.media3.common.C.TRACK_TYPE_VIDEO) ||
-                    androidx.media3.common.C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+        private fun audioIsPlaying(): Boolean {
+            val p = playerOrNull ?: return false
+            return p.isPlaying && p.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_AUDIO) &&
+                !p.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_VIDEO) &&
+                (!p.currentTracks.containsType(androidx.media3.common.C.TRACK_TYPE_VIDEO) ||
+                    androidx.media3.common.C.TRACK_TYPE_VIDEO in p.trackSelectionParameters.disabledTrackTypes)
+        }
 
-        private fun waitingForPlayback(): Boolean =
-            player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+        private fun waitingForPlayback(): Boolean {
+            val p = playerOrNull ?: return false
+            return p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
                 !firstFrame && !audioIsPlaying()
+        }
 
         private fun confirmPlayable() {
+            val p = playerOrNull ?: return
             val prepared = binding ?: return
-            if (!player.isPlaying || (!firstFrame && !audioIsPlaying())) return
+            if (!p.isPlaying || (!firstFrame && !audioIsPlaying())) return
             if (!firstFrame && !audioStarted) {
                 firstFrameAt = SystemClock.elapsedRealtime()
                 audioStarted = true
@@ -798,7 +812,7 @@ object StreamPlayback {
             if (callback != null && playableCheck?.isActive != true) {
                 playableCheck = watchdogScope.launch(Dispatchers.Main) {
                     delay(LiveSourcePolicy.CONFIRM_PLAYBACK_MS)
-                    if (owns(prepared) && player.isPlaying) {
+                    if (owns(prepared) && playerOrNull?.isPlaying == true) {
                         playableCallback = null
                         if (!prepared.request.isCatchup) {
                             StreamSourceRacer.recordSuccess(prepared.endpoint, (firstFrameAt - preparedAt).coerceAtLeast(1L))
@@ -816,7 +830,7 @@ object StreamPlayback {
                 val remaining = (LiveSourcePolicy.SUSTAINED_PLAYBACK_MS - sustainedPlayingAccumMs).coerceAtLeast(0L)
                 sustainedCheck = watchdogScope.launch(Dispatchers.Main) {
                     if (remaining > 0L) delay(remaining)
-                    if (owns(prepared) && player.isPlaying) {
+                    if (owns(prepared) && playerOrNull?.isPlaying == true) {
                         sustainedCallback?.invoke(prepared)
                         sustainedCallback = null
                         sustainedPlayingSinceMs = 0L
@@ -833,12 +847,13 @@ object StreamPlayback {
             stallCheck = watchdogScope.launch(Dispatchers.Main) {
                 while (owns(prepared)) {
                     delay(3_000L)
+                    val p = playerOrNull ?: break
                     if (!owns(prepared)) break
-                    val videoDisabled = androidx.media3.common.C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes
-                    val videoSelected = player.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_VIDEO)
-                    if (videoDisabled || !videoSelected || !player.playWhenReady ||
-                        player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
-                        player.playbackState != Player.STATE_READY
+                    val videoDisabled = androidx.media3.common.C.TRACK_TYPE_VIDEO in p.trackSelectionParameters.disabledTrackTypes
+                    val videoSelected = p.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_VIDEO)
+                    if (videoDisabled || !videoSelected || !p.playWhenReady ||
+                        p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+                        p.playbackState != Player.STATE_READY
                     ) {
                         cadence.lastFrameElapsedMs = SystemClock.elapsedRealtime()
                         continue
@@ -848,7 +863,7 @@ object StreamPlayback {
                     if (stalledFor >= LiveSourcePolicy.LIVE_STALL_TIMEOUT_MS) {
                         Log.w(WATCHDOG_TAG, "Live video stalled for ${stalledFor}ms in STATE_READY; recovering")
                         PlaybackDiagCenter.recordEvent("WATCHDOG", "live_stall_ms=$stalledFor")
-                        cancelWatchdog(player)
+                        cancelWatchdog(p)
                         cancelPlaybackChecks()
                         onFailure(PlaybackFailure(prepared, "LIVE_PLAYBACK_STALLED", message = "Video rendering stalled"))
                         break
@@ -893,7 +908,7 @@ object StreamPlayback {
                 firstByteMs = JingcaiDiag.firstByteMs(),
                 downstreamFormat = downstream,
                 firstFrame = firstFrame,
-                playbackState = player.playbackState,
+                playbackState = playerOrNull?.playbackState ?: Player.STATE_IDLE,
                 code = JingcaiDiag.lastCode,
             )
             // t38：追加时间轴一行（pcr/pts/offset/mode），无 pipeline 时省略。
@@ -903,12 +918,13 @@ object StreamPlayback {
 
         /** t38（时间轴诊断，无首帧时打印一次）：播放位置/缓冲/窗口/状态 + pcr/pts/offset。 */
         fun timelineDiagnosticLine(): String {
-            val windows = runCatching { player.currentTimeline.windowCount }.getOrDefault(-1)
-            val pos = runCatching { player.currentPosition }.getOrDefault(-1L)
-            val buffered = runCatching { player.bufferedPosition }.getOrDefault(-1L)
-            val duration = runCatching { player.duration }.getOrDefault(-1L)
+            val p = playerOrNull
+            val windows = runCatching { p?.currentTimeline?.windowCount ?: -1 }.getOrDefault(-1)
+            val pos = runCatching { p?.currentPosition ?: -1L }.getOrDefault(-1L)
+            val buffered = runCatching { p?.bufferedPosition ?: -1L }.getOrDefault(-1L)
+            val duration = runCatching { p?.duration ?: -1L }.getOrDefault(-1L)
             return "format=$downstream currentPosition=$pos bufferedPosition=$buffered " +
-                "duration=$duration windowCount=$windows state=${player.playbackState} " +
+                "duration=$duration windowCount=$windows state=${p?.playbackState ?: Player.STATE_IDLE} " +
                 (JingcaiDiag.timelineLine() ?: "timeline=none")
         }
         private val enabled get() = BuildConfig.DEBUG && Log.isLoggable(TAG, Log.DEBUG)
@@ -949,9 +965,11 @@ object StreamPlayback {
             firstFrame = false
             audioStarted = false
             firstFrameAt = 0L
+            loaderBytes = 0L
+            downstream = "none"
             // 切台清空帧率测量器，避免旧流帧率污染新流。
             cadence = VideoCadence(prepared.mediaId)
-            player.setVideoFrameMetadataListener(cadence)
+            playerOrNull?.setVideoFrameMetadataListener(cadence)
             fpsWindow.reset()
             inferredFps = null
             bufferStart = 0L; bufferingMs = 0L; rebufferCount = 0; droppedFrames = 0
@@ -972,7 +990,10 @@ object StreamPlayback {
         private fun audioFormat(format: androidx.media3.common.Format): String =
             "mime=${AudioDiagnosticFields.mime(format.sampleMimeType)} codecs=${AudioDiagnosticFields.codecs(format.codecs)} " +
                 "rate=${format.sampleRate} channels=${format.channelCount} language=${AudioDiagnosticFields.language(format.language)} bitrate=${format.bitrate}"
-        private fun audioContext() = "volume=${player.volume} suppression=${player.playbackSuppressionReason} playWhenReady=${player.playWhenReady} audioSessionId=${player.audioSessionId}"
+        private fun audioContext(): String {
+            val p = playerOrNull
+            return "volume=${p?.volume ?: -1f} suppression=${p?.playbackSuppressionReason ?: -1} playWhenReady=${p?.playWhenReady ?: false} audioSessionId=${p?.audioSessionId ?: -1}"
+        }
         private fun audioTrack(config: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) =
             "encoding=${config.encoding} rate=${config.sampleRate} channelConfig=${config.channelConfig} bufferBytes=${config.bufferSize} tunneling=${config.tunneling} offload=${config.offload}"
 
@@ -982,7 +1003,7 @@ object StreamPlayback {
             val hasAudio = tracks.groups.any { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.length > 0 }
             if (hasAudio && !hasVideo) {
                 // Radio / audio-only stream: disarm video first-frame watchdog once audio tracks are ready.
-                onFirstFrameForWatchdog(player)
+                playerOrNull?.let { onFirstFrameForWatchdog(it) }
             }
             if (!enabled) return
             var audioGroups = 0
@@ -1129,7 +1150,7 @@ object StreamPlayback {
                 }
             }
             PlaybackDiagCenter.recordError("EXO", error.errorCodeName)
-            cancelWatchdog(player)
+            cancelWatchdog(playerOrNull)
             cancelPlaybackChecks()
             val httpCode = extractHttpStatusCode(error)
             val renderer = error as? androidx.media3.exoplayer.ExoPlaybackException
@@ -1148,13 +1169,12 @@ object StreamPlayback {
         }
 
         override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime, loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
+            if (!matches(eventTime)) return
             // t231: how much the loader actually pulled before giving up / stalling.
             loaderBytes += loadEventInfo.bytesLoaded
             PlaybackDiagCenter.addLoadedBytes(loadEventInfo.bytesLoaded)
-            if (matches(eventTime)) {
-                val isManifest = mediaLoadData.dataType == androidx.media3.common.C.DATA_TYPE_MANIFEST
-                PlaybackDiagCenter.updateResolvedStreamUrl(loadEventInfo.uri.toString(), isManifest)
-            }
+            val isManifest = mediaLoadData.dataType == androidx.media3.common.C.DATA_TYPE_MANIFEST
+            PlaybackDiagCenter.updateResolvedStreamUrl(loadEventInfo.uri.toString(), isManifest)
         }
         override fun onLoadError(
             eventTime: AnalyticsListener.EventTime,
@@ -1173,6 +1193,7 @@ object StreamPlayback {
         }
 
         override fun onDownstreamFormatChanged(eventTime: AnalyticsListener.EventTime, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
+            if (!matches(eventTime)) return
             // t231: the first format the extractor emitted (null when it never produced one).
             if (downstream == "none") {
                 val f = mediaLoadData.trackFormat
@@ -1182,7 +1203,7 @@ object StreamPlayback {
 
         override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
             if (!matches(eventTime)) return
-            onFirstFrameForWatchdog(player)
+            playerOrNull?.let { onFirstFrameForWatchdog(it) }
             if (firstFrame) return
             firstFrame = true
             cadence.rendered = true
@@ -1252,22 +1273,23 @@ object StreamPlayback {
                 if (state == Player.STATE_BUFFERING && (firstFrame || audioStarted)) {
                     rebufferCheck = watchdogScope.launch(Dispatchers.Main) {
                         var buffered = safeBufferedMs()
-                        while (owns(prepared) && player.playbackState == Player.STATE_BUFFERING) {
+                        while (owns(prepared) && playerOrNull?.playbackState == Player.STATE_BUFFERING) {
                             val alternate = alternateAvailable()
                             delay(if (alternate) LiveSourcePolicy.REBUFFER_TIMEOUT_MS else LiveSourcePolicy.SINGLE_LINE_TIMEOUT_MS)
-                            if (!owns(prepared) || player.playbackState != Player.STATE_BUFFERING) break
+                            val p = playerOrNull ?: break
+                            if (!owns(prepared) || p.playbackState != Player.STATE_BUFFERING) break
                             val next = safeBufferedMs()
-                            if (player.playWhenReady && player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                            if (p.playWhenReady && p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
                                 (alternate || next <= buffered)) {
-                                cancelWatchdog(player)
+                                cancelWatchdog(p)
                                 timeoutCallback(true)
                                 break
                             }
                             buffered = next
                         }
                     }
-                } else if (state == Player.STATE_ENDED && player.playWhenReady) {
-                    cancelWatchdog(player)
+                } else if (state == Player.STATE_ENDED && playerOrNull?.playWhenReady == true) {
+                    cancelWatchdog(playerOrNull)
                     cancelPlaybackChecks()
                     onFailure(PlaybackFailure(prepared, "LIVE_STREAM_ENDED"))
                 }
@@ -1302,14 +1324,15 @@ object StreamPlayback {
         }
 
         /** 播放器“已缓冲时长”（ms）；异常/未知返回 -1，绝不因诊断崩播放。 */
-        private fun safeBufferedMs(): Long = try { player.totalBufferedDuration } catch (e: Exception) { -1L }
+        private fun safeBufferedMs(): Long = try { playerOrNull?.totalBufferedDuration ?: -1L } catch (e: Exception) { -1L }
 
         /** t20：无首帧/放弃时的 buffer 诊断（需要主线程调用）。 */
         fun bufferDiagnosticLine(): String {
-            val win = try { player.currentTimeline.windowCount } catch (e: Exception) { -1 }
-            val pos = try { player.currentPosition } catch (e: Exception) { -1L }
+            val p = playerOrNull
+            val win = try { p?.currentTimeline?.windowCount ?: -1 } catch (e: Exception) { -1 }
+            val pos = try { p?.currentPosition ?: -1L } catch (e: Exception) { -1L }
             return "bufferMs=${safeBufferedMs()} currentPosition=$pos windowCount=$win " +
-                "state=${player.playbackState} rebuffers=$rebufferCount rebuffer_ms=$bufferingMs " +
+                "state=${p?.playbackState ?: Player.STATE_IDLE} rebuffers=$rebufferCount rebuffer_ms=$bufferingMs " +
                 "bytesRead=${JingcaiDiag.bytesRead()} firstByteMs=${JingcaiDiag.firstByteMs()}"
         }
     }

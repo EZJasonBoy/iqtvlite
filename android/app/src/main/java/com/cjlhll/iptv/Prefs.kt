@@ -87,6 +87,7 @@ object Prefs {
     private const val KEY_CHANNEL_DECODER_OVERRIDES = "pref_channel_decoder_overrides_v1"
     private const val KEY_AUDIO_PASSTHROUGH_MODE = "pref_audio_passthrough_mode"
     private const val KEY_AUDIO_DECODER_MODE = "pref_audio_decoder_mode"
+    private const val KEY_WEBUI_BACKGROUND_ENABLED = "pref_webui_background_enabled"
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -436,6 +437,7 @@ object Prefs {
         return PlaylistSources.activeSource(list, getActiveSourceId(context))
     }
 
+    @Synchronized
     fun saveSources(context: Context, sources: List<PlaylistSource>, activeId: String? = getActiveSourceId(context)) {
         val resolvedActive = PlaylistSources.activeSource(sources, activeId)
         val editor = getPrefs(context).edit()
@@ -446,11 +448,13 @@ object Prefs {
                 .putString(KEY_EPG_SOURCE, resolvedActive.epgUrl)
         } else {
             editor.remove(KEY_ACTIVE_SOURCE_ID)
+                .remove(KEY_LIVE_SOURCE)
         }
         editor.apply()
     }
 
     /** Save a pending WebUI entry without redirecting startup to an untested playlist. */
+    @Synchronized
     fun saveCatalog(context: Context, sources: List<PlaylistSource>) {
         getPrefs(context).edit().putString(KEY_PLAYLIST_SOURCES, PlaylistSources.serialize(sources)).apply()
     }
@@ -460,13 +464,21 @@ object Prefs {
         if (getSourceVersion(context) != expectedVersion || getEpgSource(context).isNotBlank()) return
         val trimmed = detectedEpg.trim()
         if (trimmed.isBlank()) return
-        setEpgSource(context, trimmed)
+        val editor = getPrefs(context).edit().putString(KEY_EPG_SOURCE, trimmed)
         val current = getSources(context)
-        val active = PlaylistSources.activeSource(current, getActiveSourceId(context)) ?: return
-        if (active.epgUrl.isBlank()) {
+        val active = PlaylistSources.activeSource(current, getActiveSourceId(context))
+        if (active != null && active.epgUrl.isBlank()) {
             val updated = PlaylistSources.upsert(current, active.copy(epgUrl = trimmed))
-            saveSources(context, updated, active.id)
+            editor.putString(KEY_PLAYLIST_SOURCES, PlaylistSources.serialize(updated))
         }
+        editor.apply()
+    }
+
+    fun isWebUiBackgroundEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_WEBUI_BACKGROUND_ENABLED, true)
+
+    fun setWebUiBackgroundEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_WEBUI_BACKGROUND_ENABLED, enabled).apply()
     }
 
     // ---- 全局自定义 User-Agent 与 HTTP Header ----
@@ -917,6 +929,7 @@ object Prefs {
         KEY_DEFAULT_SUBTITLES_ENABLED,
         KEY_AUTO_FRAME_RATE,
         KEY_RECENT_CLEARED,
+        KEY_WEBUI_BACKGROUND_ENABLED,
     )
 
     private val INT_BACKUP_KEYS = setOf(

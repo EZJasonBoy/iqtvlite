@@ -74,12 +74,13 @@ class LanguageSelectActivity : ComponentActivity() {
 
     private fun proceedAfterLanguage() {
         val liveSource = Prefs.getLiveSource(this)
-        val (lastUrl, lastTitle) = Prefs.getLastChannel(this)
+        val resumeLast = Prefs.isResumeLastChannel(this)
+        val (lastUrl, lastTitle) = if (resumeLast) Prefs.getLastChannel(this) else null to null
         val playlistFileName = Prefs.getPlaylistFileName(this)
-        if (liveSource.isNotBlank() && !lastUrl.isNullOrBlank()) {
+        if (liveSource.isNotBlank() && (!lastUrl.isNullOrBlank() || !resumeLast)) {
             val intent = Intent(this, PlayerActivity::class.java).apply {
-                putExtra("VIDEO_URL", lastUrl)
-                putExtra("VIDEO_TITLE", lastTitle ?: "Live")
+                putExtra("VIDEO_URL", lastUrl ?: "")
+                putExtra("VIDEO_TITLE", if (lastUrl.isNullOrBlank()) "" else (lastTitle ?: "Live"))
                 if (!playlistFileName.isNullOrBlank()) {
                     putExtra("PLAYLIST_FILE_NAME", playlistFileName)
                 }

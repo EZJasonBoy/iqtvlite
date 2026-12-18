@@ -107,8 +107,8 @@ object EpgSqlStore {
                 val sameSource = prevSource == source
 
                 d.execSQL("DELETE FROM meta")
-                d.execSQL("DELETE FROM aliases")
                 if (!sameSource) {
+                    d.execSQL("DELETE FROM aliases")
                     d.execSQL("DELETE FROM programs")
                 } else {
                     d.delete("programs", "end_ms < ?", arrayOf(cutoffMs.toString()))
@@ -124,7 +124,7 @@ object EpgSqlStore {
                 insAlias.close()
 
                 val delOverlap = if (sameSource) {
-                    d.compileStatement("DELETE FROM programs WHERE channel_id = ? AND start_ms >= ?")
+                    d.compileStatement("DELETE FROM programs WHERE channel_id = ? AND end_ms > ?")
                 } else null
                 val insProg = d.compileStatement(
                     "INSERT INTO programs(channel_id, start_ms, end_ms, title, offset_sec) VALUES(?, ?, ?, ?, ?)"
@@ -168,14 +168,27 @@ object EpgSqlStore {
                 insMeta.executeInsert()
                 insMeta.close()
 
+                if (sameSource) {
+                    d.execSQL("DELETE FROM aliases WHERE channel_id NOT IN (SELECT DISTINCT channel_id FROM programs)")
+                }
+
                 val ids = HashSet<String>(maxOf(data.programsByChannelId.size, 64))
                 d.rawQuery("SELECT DISTINCT channel_id FROM programs", null).use { c ->
                     while (c.moveToNext()) ids.add(c.getString(0))
                 }
+                val mergedAliases = if (sameSource) {
+                    HashMap<String, String>(maxOf(data.normalizedDisplayNameToChannelId.size, 64)).apply {
+                        d.rawQuery("SELECT norm_key, channel_id FROM aliases", null).use { c ->
+                            while (c.moveToNext()) put(c.getString(0), c.getString(1))
+                        }
+                    }
+                } else {
+                    HashMap(data.normalizedDisplayNameToChannelId)
+                }
 
                 check(count > 0) { "No guide entries within retention window" }
                 if (!BackgroundSourceUpdater.isEffectiveEpgMatch(context, requestedSource)) return false
-                nextIndex = EpgChannelIndex(ids, HashMap(data.normalizedDisplayNameToChannelId), requestedSource)
+                nextIndex = EpgChannelIndex(ids, mergedAliases, requestedSource)
                 d.setTransactionSuccessful()
             } finally {
                 d.endTransaction()

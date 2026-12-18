@@ -81,4 +81,33 @@ class AudioOutputPolicyTest {
         assertTrue(C.ENCODING_E_AC3_JOC in api29)
         assertTrue(C.ENCODING_AC4 in api29)
     }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun audioSyncBoostAppliesDeltaWithoutCumulativeDriftOnLiveStream() {
+        val proc = AudioSyncBoostProcessor()
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(48_000, 2, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.updateConfig(delayMs = 200, boostPct = 100, streamWillFlush = true)
+        proc.flush()
+        // Feed 100ms of PCM (4800 frames * 4 bytes = 19200 bytes)
+        val input1 = java.nio.ByteBuffer.allocate(19_200).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        proc.queueInput(input1)
+        val out1 = proc.output
+        // Expected: 200ms silence (38400B) + 100ms PCM (19200B) = 57600B
+        assertEquals(38_400 + 19_200, out1.remaining())
+
+        // Adjust +200ms -> +250ms WITHOUT flush: should pad ONLY +50ms delta (9600B), not +250ms!
+        proc.updateConfig(delayMs = 250, boostPct = 100, streamWillFlush = false)
+        val input2 = java.nio.ByteBuffer.allocate(19_200).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        proc.queueInput(input2)
+        val out2 = proc.output
+        assertEquals(9_600 + 19_200, out2.remaining())
+
+        // Reset +250ms -> 0ms WITHOUT flush: should drop 250ms (48000B) so 100ms chunk is fully dropped
+        proc.updateConfig(delayMs = 0, boostPct = 100, streamWillFlush = false)
+        val input3 = java.nio.ByteBuffer.allocate(19_200).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        proc.queueInput(input3)
+        assertEquals(0, proc.output.remaining())
+    }
 }

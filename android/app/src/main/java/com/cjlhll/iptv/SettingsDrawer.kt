@@ -39,6 +39,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -178,6 +179,7 @@ data class SettingsUiState(
     val audioDelayMs: Int = 0,
     val sleepTimerRemainingLabel: String = "",
     val sleepTimerMinutes: Int = 0,
+    val webuiBackgroundEnabled: Boolean = true,
 )
 
 /** 设置抽屉动作集合。 */
@@ -258,6 +260,8 @@ data class SettingsActions(
     val onSelectAudioBoostPct: (Int) -> Unit = {},
     val onSelectAudioDelayMs: (Int) -> Unit = {},
     val onResetCustomBindings: () -> Unit = {},
+    val onRefreshSingleSource: (PlaylistSource) -> Unit = {},
+    val onToggleWebUiBackground: (Boolean) -> Unit = {},
     val onSaveManualSource: (editingId: String?, name: String, url: String, epgUrl: String) -> Unit = { _, _, _, _ -> },
     val onDeleteSource: (String) -> Unit = {},
     val onSaveGlobalCustomHeaders: (String) -> Unit = {},
@@ -297,7 +301,7 @@ fun SettingsDrawer(
     val playbackScroll = rememberScrollState()
     val remoteScroll = rememberScrollState()
     val aboutScroll = rememberScrollState()
-    val pickerScroll = rememberScrollState()
+    val pickerScroll = remember(picker) { ScrollState(0) }
 
     fun scrollFor(target: SettingsPage): ScrollState = when (target) {
         SettingsPage.GENERAL -> generalScroll
@@ -361,6 +365,11 @@ fun SettingsDrawer(
         lang,
         state.uiScale,
         playbackBufferLabel,
+        state.homePipEnabled,
+        state.sources,
+        state.epgRetentionDays,
+        state.uiTransparencyPct,
+        state.rebuildOn4kZap,
         state.zapPreconnectEnabled,
         state.multicastPrewarmEnabled,
         state.jingcaiExperiment,
@@ -820,13 +829,12 @@ private fun SettingsPickerRouter(
     if (pickerId == PICKER_WEB_QR) {
         SettingsWebQrView(
             lang = lang,
+            webuiBackgroundEnabled = state.webuiBackgroundEnabled,
             textScale = textScale,
             scroll = scroll,
             requesterOf = requesterOf,
+            onToggleWebUiBackground = actions.onToggleWebUiBackground,
             onClose = actions.onClosePicker,
-            onWebStateSynced = actions.onWebStateSynced,
-            onWebPushSource = actions.onWebPushSource,
-            onWebPlayChannel = actions.onWebPlayChannel,
         )
         return
     }
@@ -935,6 +943,7 @@ private fun SettingsPickerRouter(
                     actions.onClosePicker()
                 },
                 onToggleEnabled = { actions.onToggleSourceEnabled(source.id) },
+                onRefreshSource = { actions.onRefreshSingleSource(source) },
                 onOpenManualEdit = { actions.onOpenPicker("$PICKER_SOURCE_MANUAL_EDIT_PREFIX${source.id}") },
                 onOpenWebConfig = actions.onSourceConfigClick,
                 onDelete = {
@@ -1477,11 +1486,13 @@ private fun SettingsPickerRouter(
     }
 
     SettingsOptionPickerView(
+        pickerId = pickerId,
         title = title,
         options = options,
         textScale = textScale,
         scroll = scroll,
         requesterOf = requesterOf,
+        useOptionIdFocus = pickerId == PICKER_GROUP_MANAGE,
         onOptionFocused = { id ->
             val grp = if (id.startsWith("grp_toggle_")) id.removePrefix("grp_toggle_") else null
             onGroupFocusChanged(grp)
@@ -1491,13 +1502,25 @@ private fun SettingsPickerRouter(
 
 @Composable
 private fun SettingsOptionPickerView(
+    pickerId: String,
     title: String,
     options: List<SettingsPickerOption>,
     textScale: Float,
     scroll: ScrollState,
     requesterOf: (String) -> FocusRequester,
+    useOptionIdFocus: Boolean = false,
     onOptionFocused: (String) -> Unit = {},
 ) {
+    // 打开选择器时默认聚焦到当前已选中项（非分组多选列表），避免长列表永远停在第 0 项
+    LaunchedEffect(pickerId) {
+        if (!useOptionIdFocus) {
+            val selectedIdx = options.indexOfFirst { it.selected }
+            if (selectedIdx > 0) {
+                repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+                runCatching { requesterOf("picker_opt_$selectedIdx").requestFocus() }
+            }
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1506,16 +1529,19 @@ private fun SettingsOptionPickerView(
     ) {
         SettingsTopTitle(title = title, tag = "settings_picker_title", textScale = textScale)
         options.forEachIndexed { index, opt ->
-            SettingsRadioRow(
-                title = opt.title,
-                description = opt.description,
-                selected = opt.selected,
-                textScale = textScale,
-                focusRequester = requesterOf("picker_opt_$index"),
-                tag = "picker_opt_$index",
-                onFocus = { onOptionFocused(opt.id) },
-                onClick = opt.onSelect,
-            )
+            val focusKey = if (useOptionIdFocus && index > 0) "picker_id_${opt.id}" else "picker_opt_$index"
+            androidx.compose.runtime.key(if (useOptionIdFocus) opt.id else index) {
+                SettingsRadioRow(
+                    title = opt.title,
+                    description = opt.description,
+                    selected = opt.selected,
+                    textScale = textScale,
+                    focusRequester = requesterOf(focusKey),
+                    tag = "picker_opt_$index",
+                    onFocus = { onOptionFocused(opt.id) },
+                    onClick = opt.onSelect,
+                )
+            }
             if (index != options.lastIndex) RowGap()
         }
     }
@@ -1745,7 +1771,7 @@ private fun SettingsSourceManualEditorView(
     }
 }
 
-/** 单个播放源详情操作页（设为当前源 / 选台列表展示或隐藏 / 手动或扫码编辑 / 删除）。 */
+/** 单个播放源详情操作页（设为当前源 / 选台列表展示或隐藏 / 单源立即更新 / 手动或扫码编辑 / 删除）。 */
 @Composable
 private fun SettingsSourceDetailView(
     lang: AppLang,
@@ -1757,11 +1783,15 @@ private fun SettingsSourceDetailView(
     requesterOf: (String) -> FocusRequester,
     onSwitchActive: () -> Unit,
     onToggleEnabled: () -> Unit,
+    onRefreshSource: () -> Unit,
     onOpenManualEdit: () -> Unit,
     onOpenWebConfig: () -> Unit,
     onDelete: () -> Unit,
 ) {
     fun t(zh: String, en: String) = if (lang == AppLang.EN) en else zh
+    val isLocalSource = PlaylistSources.isLocalSourceUrl(source.url)
+    var optIdx = 0
+    fun nextTag(): String = "picker_opt_${optIdx++}"
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1769,53 +1799,74 @@ private fun SettingsSourceDetailView(
             .testTag(SETTINGS_LIST_TAG)
     ) {
         SettingsTopTitle(title = source.name, tag = "settings_picker_title", textScale = textScale)
+        val switchTag = nextTag()
         SettingsRadioRow(
             title = if (isActive) t("当前正在使用此源", "Currently active") else t("切换为此播放源", "Switch to this source"),
             description = source.url,
             selected = isActive,
             textScale = textScale,
-            focusRequester = requesterOf("picker_opt_0"),
-            tag = "picker_opt_0",
+            focusRequester = requesterOf(switchTag),
+            tag = switchTag,
             onClick = onSwitchActive,
         )
         RowGap()
+        val visTag = nextTag()
         SettingsChoiceRow(
             title = t("在选台列表显示", "Show in channel drawer"),
             value = if (source.enabled) t("已展示", "Visible") else t("已隐藏", "Hidden"),
             valueColor = if (source.enabled) TvDesignTokens.BrandLiteBlue else null,
             showChevron = false,
             textScale = textScale,
-            focusRequester = requesterOf("picker_opt_1"),
-            tag = "picker_opt_1",
+            focusRequester = requesterOf(visTag),
+            tag = visTag,
             onClick = onToggleEnabled,
         )
+        if (!isLocalSource) {
+            RowGap()
+            val refreshTag = nextTag()
+            SettingsChoiceRow(
+                title = t("更新此节目列表", "Update This Playlist"),
+                value = t("立即从网络拉取最新频道", "Fetch latest channels now"),
+                showChevron = false,
+                textScale = textScale,
+                focusRequester = requesterOf(refreshTag),
+                tag = refreshTag,
+                onClick = onRefreshSource,
+            )
+        }
         RowGap()
+        val editTag = nextTag()
         SettingsChoiceRow(
             title = t("手动编辑此播放源", "Edit Source Manually"),
             value = t("直接修改名称 / URL / EPG", "Modify name, URL or EPG here"),
             textScale = textScale,
-            focusRequester = requesterOf("picker_opt_2"),
-            tag = "picker_opt_2",
+            focusRequester = requesterOf(editTag),
+            tag = editTag,
             onClick = onOpenManualEdit,
         )
         RowGap()
+        val webTag = nextTag()
         SettingsChoiceRow(
             title = t("扫码网页编辑", "Scan QR · Web Console"),
             value = t("手机浏览器编辑或备份", "Edit via phone browser"),
             textScale = textScale,
-            focusRequester = requesterOf("picker_opt_3"),
-            tag = "picker_opt_3",
+            focusRequester = requesterOf(webTag),
+            tag = webTag,
             onClick = onOpenWebConfig,
         )
         if (canDelete) {
             RowGap()
+            val delTag = nextTag()
             SettingsItem(
                 text = t("删除此播放源", "Delete Source"),
                 textScale = textScale,
-                focusRequester = requesterOf("picker_opt_4"),
-                tag = "picker_opt_4",
+                focusRequester = requesterOf(delTag),
+                tag = delTag,
                 onClick = onDelete,
             )
+        }
+        if (isLocalSource) {
+            HelpText(t("本地上传文件不支持在线更新，请通过扫码网页重新上传覆盖。", "Local uploaded files cannot be refreshed online."))
         }
         if (source.epgUrl.isNotBlank()) {
             HelpText("EPG: ${source.epgUrl}")
@@ -1823,74 +1874,31 @@ private fun SettingsSourceDetailView(
     }
 }
 
-/** 内嵌扫码 WebUI 配置页（直接在设置抽屉内生成二维码，替代笨重控制台）。 */
+/** 扫码 WebUI 访问向导页（后台局域网服务随应用常驻运行，退出此页不中断手机遥控与电脑调试）。 */
 @Composable
 private fun SettingsWebQrView(
     lang: AppLang,
+    webuiBackgroundEnabled: Boolean,
     textScale: Float,
     scroll: ScrollState,
     requesterOf: (String) -> FocusRequester,
+    onToggleWebUiBackground: (Boolean) -> Unit,
     onClose: () -> Unit,
-    onWebStateSynced: () -> Unit,
-    onWebPushSource: (String, String) -> Unit,
-    onWebPlayChannel: (String) -> Unit,
 ) {
     fun t(zh: String, en: String) = if (lang == AppLang.EN) en else zh
     val context = LocalContext.current
     val appContext = context.applicationContext
-    val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    var lanUrl by remember { mutableStateOf<String?>(null) }
-    var lanError by remember { mutableStateOf<String?>(null) }
+    val lanState by LanWebServerManager.state.collectAsState()
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    DisposableEffect(appContext) {
-        var server: SourceConfigLanServer? = null
-        val disposed = java.util.concurrent.atomic.AtomicBoolean(false)
-        val serverLock = Any()
-        val thread = Thread {
-            val created = SourceConfigLanServer(
-                appContext = appContext,
-                onPush = { live, epg ->
-                    mainHandler.post { onWebPushSource(live, epg) }
-                },
-                onStateChanged = {
-                    mainHandler.post { onWebStateSynced() }
-                },
-                onSwitchAndPlay = { src ->
-                    mainHandler.post { onWebPushSource(src.url, src.epgUrl) }
-                },
-                onPlayChannelUrl = { channelUrl ->
-                    mainHandler.post { onWebPlayChannel(channelUrl) }
-                },
-            )
-            val started = runCatching { created.start() }
-            synchronized(serverLock) {
-                if (disposed.get()) {
-                    runCatching { created.stop() }
-                } else {
-                    server = created
-                    mainHandler.post {
-                        started.onSuccess { info ->
-                            lanUrl = info.url
-                            lanError = null
-                        }.onFailure { e ->
-                            lanUrl = null
-                            lanError = e.message ?: t("局域网服务启动失败", "LAN server start failed")
-                        }
-                    }
-                }
-            }
-        }
-        thread.isDaemon = true
-        thread.start()
-        onDispose {
-            val toStop = synchronized(serverLock) {
-                disposed.set(true)
-                server.also { server = null }
-            }
-            runCatching { toStop?.stop() }
+    LaunchedEffect(webuiBackgroundEnabled) {
+        if (webuiBackgroundEnabled) {
+            LanWebServerManager.ensureRunningIfEnabled(appContext)
         }
     }
+
+    val lanUrl = (lanState as? LanWebServerManager.ServerState.Running)?.info?.url
+    val lanError = (lanState as? LanWebServerManager.ServerState.Error)?.message
 
     LaunchedEffect(lanUrl) {
         val url = lanUrl
@@ -1914,7 +1922,7 @@ private fun SettingsWebQrView(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val bmp = qrBitmap
-            if (bmp != null) {
+            if (webuiBackgroundEnabled && bmp != null) {
                 Box(
                     modifier = Modifier
                         .padding(top = 6.dp, bottom = 12.dp)
@@ -1929,15 +1937,17 @@ private fun SettingsWebQrView(
                         modifier = Modifier.size(192.dp),
                     )
                 }
+            } else if (!webuiBackgroundEnabled) {
+                HelpText(t("后台局域网服务已关闭，开启下方开关后即可使用手机遥控与电脑调试。", "Background WebUI service is off. Turn it on below to use remote control and diagnostics."), start = 4.dp)
             } else if (lanError != null) {
-                HelpText(lanError!!, color = Color(0xFFFCA5A5), start = 4.dp)
+                HelpText(lanError, color = Color(0xFFFCA5A5), start = 4.dp)
             } else {
                 HelpText(t("正在启动局域网配置服务…", "Starting LAN WebUI server…"), start = 4.dp)
             }
 
-            if (!lanUrl.isNullOrBlank()) {
+            if (webuiBackgroundEnabled && !lanUrl.isNullOrBlank()) {
                 Text(
-                    text = lanUrl!!,
+                    text = lanUrl,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontSize = (13.5f * textScale).sp,
                         fontWeight = FontWeight.Medium,
@@ -1951,17 +1961,28 @@ private fun SettingsWebQrView(
 
             HelpText(
                 text = t(
-                    "请确保手机与电视连接同一 Wi-Fi / 局域网，扫码或浏览器打开上方地址即可管理播放源、请求头、遥控映射与配置备份恢复。",
-                    "Connect your phone to the same LAN/Wi-Fi and scan or open the URL above to manage playlists, headers, remote bindings & backups.",
+                    "WebUI 随应用默认常驻后台，退出此向导页后依然可以一边看电视一边用手机遥控换台、管理源或电脑访问 /api/diag 调试。",
+                    "WebUI stays running in the background while the app is open. You can close this guide and keep using your phone as a remote or inspect /api/diag anytime.",
                 ),
                 start = 4.dp,
             )
             Spacer(modifier = Modifier.height(10.dp))
-            SettingsItem(
-                text = t("返回上一级", "Back"),
+            SettingsChoiceRow(
+                title = t("后台局域网控制（WebUI）", "Background WebUI Server"),
+                value = if (webuiBackgroundEnabled) t("常驻开启", "Always On") else t("已关闭", "Off"),
+                valueColor = if (webuiBackgroundEnabled) TvDesignTokens.BrandLiteBlue else null,
+                showChevron = false,
                 textScale = textScale,
                 focusRequester = requesterOf("picker_opt_0"),
                 tag = "picker_opt_0",
+                onClick = { onToggleWebUiBackground(!webuiBackgroundEnabled) },
+            )
+            RowGap()
+            SettingsItem(
+                text = t("返回上一级", "Back"),
+                textScale = textScale,
+                focusRequester = requesterOf("picker_opt_1"),
+                tag = "picker_opt_1",
                 onClick = onClose,
             )
         }

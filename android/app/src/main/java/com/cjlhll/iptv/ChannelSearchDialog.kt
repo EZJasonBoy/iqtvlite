@@ -104,6 +104,7 @@ fun ChannelSearchDialog(
     fun t(zh: String, en: String) = if (lang == AppLang.EN) en else zh
 
     var query by remember { mutableStateOf("") }
+    var resultsHadFocus by remember { mutableStateOf(false) }
     val firstKeyRequester = remember { FocusRequester() }
     var index by remember(groups) { mutableStateOf<ChannelSearchEngine.Index?>(null) }
     LaunchedEffect(visible, groups) {
@@ -114,6 +115,12 @@ fun ChannelSearchDialog(
     val results = remember(query, groups, index) {
         if (query.isBlank()) groups.take(40).mapIndexed(ChannelSearchEngine::row)
         else index?.search(query).orEmpty()
+    }
+    LaunchedEffect(visible, results.isEmpty()) {
+        if (visible && results.isEmpty() && resultsHadFocus) {
+            resultsHadFocus = false
+            runCatching { firstKeyRequester.requestFocus() }
+        }
     }
 
     LaunchedEffect(visible) {
@@ -409,7 +416,9 @@ fun ChannelSearchDialog(
                             }
                         } else {
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .onFocusChanged { resultsHadFocus = it.hasFocus },
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 items(results, key = { "${it.groupIndex}_${it.channel.url}" }) { item ->

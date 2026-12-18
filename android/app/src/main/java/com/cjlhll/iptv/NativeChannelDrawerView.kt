@@ -89,7 +89,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
     var listener: Listener? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var snapshot = Snapshot()
     private var isOpen = false
 
@@ -367,12 +367,21 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (scope.coroutineContext[Job]?.isActive != true) {
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        }
+    }
+
     override fun onDetachedFromWindow() {
         epgLoadJob?.cancel()
         epgPrefetchJob?.cancel()
         prefetchJob?.cancel()
         pendingGroupSelectJob?.cancel()
         pendingGroupName = null
+        pendingSourcePreviewJob?.cancel()
+        pendingPreviewSource = null
         scope.cancel()
         super.onDetachedFromWindow()
     }
@@ -693,6 +702,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             scrollChannelBounded(focusedChannelIndex)
             channelsCountView.text = "${focusedChannelIndex + 1}/${snapshot.channels.size}"
             refreshColumnHighlights()
+            currentFocusedChannel()?.let { listener?.onFocusedChannelChanged(it.url) }
             scheduleEpgLoad(immediate = true)
             return true
         }
@@ -1238,6 +1248,10 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     }
 
     private fun applyLoadedPrograms(ch: Channel, programs: List<EpgProgram>) {
+        val sameChannel = loadedEpgChannelUrl == ch.url
+        val preserveSelection = sameChannel && (activeColumn == DrawerColumn.Programs || activeColumn == DrawerColumn.Dates)
+        val prevSelectedDate = if (preserveSelection) selectedDate else null
+        val prevProgramStartMs = if (preserveSelection) visibleDatePrograms.getOrNull(focusedProgramIndex)?.startMillis else null
         loadedEpgChannelUrl = ch.url
         programsChannelTitleView.text = ch.title
 
@@ -1273,14 +1287,15 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             .sorted()
 
         availableDates = dates
-        val defaultDate = dates.firstOrNull { it == today }
+        val defaultDate = prevSelectedDate?.takeIf { it in dates }
+            ?: dates.firstOrNull { it == today }
             ?: dates.lastOrNull { it.isBefore(today) }
             ?: dates.first()
 
-        selectDate(defaultDate)
+        selectDate(defaultDate, preserveProgramStartMs = prevProgramStartMs)
     }
 
-    private fun selectDate(date: LocalDate) {
+    private fun selectDate(date: LocalDate, preserveProgramStartMs: Long? = null) {
         selectedDate = date
         focusedDateIndex = availableDates.indexOf(date).coerceAtLeast(0)
         val localZone = ZoneId.systemDefault()
@@ -1292,7 +1307,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         val isHourlyFallback = loadedEpgAllPrograms.firstOrNull()?.channelId == CatchupHelper.FALLBACK_HOURLY_CHANNEL_ID
         val dateLabel = formatLocalDateLabel(date, localZone)
         programsSubtitleView.text = if (isHourlyFallback) {
-            "$dateLabel · ${t("按小时回看", "Hourly Archive")}"
+            "$dateLabel · ${t("默认节目表", "Default Schedule")}"
         } else {
             dateLabel
         }
@@ -1308,8 +1323,13 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         programsRecycler.visibility = VISIBLE
 
         val now = System.currentTimeMillis()
-        focusedProgramIndex = dayPrograms.indexOfFirst { it.startMillis <= now && now < it.endMillis }
-            .takeIf { it >= 0 }
+        val preservedIndex = preserveProgramStartMs?.let { targetStart ->
+            dayPrograms.indexOfFirst { it.startMillis == targetStart }.takeIf { it >= 0 }
+                ?: dayPrograms.indices.minByOrNull { kotlin.math.abs(dayPrograms[it].startMillis - targetStart) }
+        }
+        focusedProgramIndex = preservedIndex
+            ?: dayPrograms.indexOfFirst { it.startMillis <= now && now < it.endMillis }
+                .takeIf { it >= 0 }
             ?: dayPrograms.indexOfFirst { it.startMillis > now }.takeIf { it >= 0 }
             ?: dayPrograms.lastIndex.coerceAtLeast(0)
 

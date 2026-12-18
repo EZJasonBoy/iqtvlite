@@ -50,4 +50,13 @@ class DisplayTimingTest {
         val uhd = DisplayModeSpec(2, 3840, 2160, 50f)
         assertNull(FrameRateMatcher.selectBestDisplayMode(25f, current, listOf(uhd)))
     }
+
+    @Test fun prefers50HzOver25HzFor25FpsContent() {
+        val m60 = DisplayModeSpec(1, 1920, 1080, 60f)
+        val m25 = m60.copy(modeId = 2, refreshRateHz = 25f)
+        val m50 = m60.copy(modeId = 3, refreshRateHz = 50f)
+        assertEquals(m50, FrameRateMatcher.selectBestDisplayMode(25f, m60, listOf(m60, m25, m50)))
+        val m30 = m60.copy(modeId = 4, refreshRateHz = 30f)
+        assertEquals(m60, FrameRateMatcher.selectBestDisplayMode(30f, m50, listOf(m50, m30, m60)))
+    }
 }

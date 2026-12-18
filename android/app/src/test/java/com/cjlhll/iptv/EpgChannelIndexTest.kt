@@ -35,4 +35,12 @@ class EpgChannelIndexTest {
         assertEquals("电影", EpgNormalize.key("电影频道"))
         assertEquals(setOf("cctv5体育", "cctv5"), EpgNormalize.keys("CCTV-5 体育高清"))
     }
+
+    @Test fun indexStripsAtQualitySuffixAndMatchesNormalizedId() {
+        val idx = EpgChannelIndex(setOf("BTV1"), mapOf("btv1" to "BTV1"))
+        val ch = Channel("北京卫视", "http://example.org/btv1", tvgId = "BTV1@HD")
+        assertEquals("BTV1", idx.resolve(ch))
+        val ch4k = Channel("北京卫视4K", "http://example.org/btv1_4k", tvgId = "btv1@4K")
+        assertEquals("BTV1", idx.resolve(ch4k))
+    }
 }

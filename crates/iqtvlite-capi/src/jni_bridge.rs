@@ -83,6 +83,22 @@ pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseXmltvFile<'local>(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseXmltvFileSince<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    min_end_ms: i64,
+) -> jstring {
+    let outcome: jni::EnvOutcome<'local, jstring, JniError> = env.with_env(|env| {
+        let path: String = env.get_string(&path)?.into();
+        let cutoff = if min_end_ms > 0 { Some(min_end_ms / 1000) } else { None };
+        let result = crate::guide::parse_file_since(&path, cutoff).to_string();
+        Ok(env.new_string(result)?.into_raw())
+    });
+    unwrap_outcome(outcome)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseEpgGrid<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,

@@ -40,6 +40,8 @@ internal class RtspTsClient(
 ) {
     @Volatile var resolvedUri: String? = null
         private set
+    @Volatile private var closed = false
+    @Volatile private var connectingSocket: Socket? = null
     @Volatile private var socket: Socket? = null
     @Volatile private var udpRtpSocket: DatagramSocket? = null
     @Volatile private var udpRtcpSocket: DatagramSocket? = null
@@ -371,30 +373,54 @@ internal class RtspTsClient(
 
     private fun connect(endpoint: RtspProtocol.Endpoint) {
         closeInternal(sendTeardown = false)
+        closed = false
         val candidates = runCatching {
-            NetUtil.orderForConnect(InetAddress.getAllByName(endpoint.host).toList())
-        }.getOrNull().orEmpty()
+            NetUtil.dualStackDns.lookup(endpoint.host)
+        }.getOrElse {
+            runCatching { NetUtil.orderForConnect(InetAddress.getAllByName(endpoint.host).toList()) }.getOrNull().orEmpty()
+        }
         val rawSock = if (candidates.isNotEmpty()) {
             val perAttemptTimeout = if (candidates.size > 1) minOf(connectTimeoutMs, 3_000) else connectTimeoutMs
             var connected: Socket? = null
             var lastError: IOException? = null
             for (addr in candidates) {
+                if (closed || Thread.currentThread().isInterrupted) {
+                    throw IOException("RTSP connect canceled")
+                }
                 val attempt = Socket()
+                connectingSocket = attempt
                 try {
                     attempt.connect(InetSocketAddress(addr, endpoint.port), perAttemptTimeout)
+                    if (closed) {
+                        runCatching { attempt.close() }
+                        throw IOException("RTSP closed during connect")
+                    }
                     NetUtil.noteConnectSucceeded(addr)
                     connected = attempt
                     break
                 } catch (e: IOException) {
                     runCatching { attempt.close() }
-                    NetUtil.noteConnectFailed(addr)
+                    if (!closed && !Thread.currentThread().isInterrupted) {
+                        NetUtil.noteConnectFailed(addr)
+                    }
                     lastError = e
+                } finally {
+                    if (connectingSocket === attempt) connectingSocket = null
                 }
             }
             connected ?: throw (lastError ?: IOException("RTSP connect failed: ${endpoint.host}:${endpoint.port}"))
         } else {
-            Socket().apply {
-                connect(InetSocketAddress(endpoint.host, endpoint.port), connectTimeoutMs)
+            val attempt = Socket()
+            connectingSocket = attempt
+            try {
+                attempt.connect(InetSocketAddress(endpoint.host, endpoint.port), connectTimeoutMs)
+                if (closed) {
+                    runCatching { attempt.close() }
+                    throw IOException("RTSP closed during connect")
+                }
+                attempt
+            } finally {
+                if (connectingSocket === attempt) connectingSocket = null
             }
         }
         val sock = if (endpoint.scheme.equals("rtsps", ignoreCase = true)) {
@@ -526,43 +552,67 @@ internal class RtspTsClient(
     }
 
     fun close() {
+        closed = true
+        runCatching { connectingSocket?.close() }
+        connectingSocket = null
         closeInternal(sendTeardown = true)
         resolvedUri = null
     }
 
     private fun closeInternal(sendTeardown: Boolean) {
-        if (sendTeardown && sessionId != null) {
-            val out = output
-            val sid = sessionId
-            if (out != null && sid != null) {
-                runCatching {
-                    val headers = LinkedHashMap<String, String>()
-                    headers["Session"] = sid
-                    authHeaderFor("TEARDOWN", sessionUri)?.let { headers["Authorization"] = it }
-                    val req = RtspProtocol.buildRequest("TEARDOWN", sessionUri, ++cseq, userAgent, headers)
-                    out.write(req.toByteArray(Charsets.UTF_8))
-                    out.flush()
-                }
-            }
-        }
+        val out = output
+        val sid = sessionId
+        val sockToClose = socket
+        val inpToClose = input
+        val rtpToClose = udpRtpSocket
+        val rtcpToClose = udpRtcpSocket
+        val teardownReq = if (sendTeardown && out != null && sid != null) {
+            val headers = LinkedHashMap<String, String>()
+            headers["Session"] = sid
+            authHeaderFor("TEARDOWN", sessionUri)?.let { headers["Authorization"] = it }
+            RtspProtocol.buildRequest("TEARDOWN", sessionUri, ++cseq, userAgent, headers)
+        } else null
         sessionId = null
         pendingLength = 0
         pendingOffset = 0
-        runCatching { input?.close() }
-        runCatching { output?.close() }
-        runCatching { socket?.close() }
-        runCatching { udpRtpSocket?.close() }
-        runCatching { udpRtcpSocket?.close() }
         input = null
         output = null
         socket = null
         udpRtpSocket = null
         udpRtcpSocket = null
+        runCatching { rtpToClose?.close() }
+        runCatching { rtcpToClose?.close() }
+
+        if (teardownReq != null && out != null && sockToClose != null) {
+            val t = Thread({
+                try {
+                    runCatching { sockToClose.soTimeout = TEARDOWN_TIMEOUT_MS }
+                    runCatching {
+                        out.write(teardownReq.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                } finally {
+                    runCatching { inpToClose?.close() }
+                    runCatching { out.close() }
+                    runCatching { sockToClose.close() }
+                }
+            }, "iqtv-rtsp-teardown").apply { isDaemon = true }
+            t.start()
+            runCatching { t.join(250L) }
+            if (t.isAlive) {
+                runCatching { sockToClose.close() }
+            }
+        } else {
+            runCatching { inpToClose?.close() }
+            runCatching { out?.close() }
+            runCatching { sockToClose?.close() }
+        }
     }
 
     companion object {
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 8_000
         private const val DEFAULT_READ_TIMEOUT_MS = 10_000
+        private const val TEARDOWN_TIMEOUT_MS = 800
         private const val MAX_REDIRECTS = 5
         private val REDIRECT_CODES = setOf(301, 302, 303, 307)
         private val RANGE_REJECT_CODES = setOf(400, 455, 456, 457)

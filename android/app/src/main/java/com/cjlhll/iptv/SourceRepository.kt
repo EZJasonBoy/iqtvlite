@@ -68,6 +68,9 @@ class SourceRepository(
         prefs.commitRefresh(fileName, expectedVersion + 1)
         true
     }
+
+    /** Serializes non-activating catalog/preference mutations under the same transaction lock. */
+    suspend fun <T> withLock(block: suspend () -> T): T = mutex.withLock { block() }
 }
 
 /** Android 生产适配器（Prefs + AtomicFile 缓存）。 */
@@ -110,4 +113,7 @@ object SourceStore {
 
     suspend fun commitBackground(context: Context, expectedVersion: Long, live: String, content: String): Boolean =
         repoFor(context).commitBackground(expectedVersion, live, content)
+
+    suspend fun <T> withCatalogLock(context: Context, block: suspend () -> T): T =
+        repoFor(context).withLock(block)
 }

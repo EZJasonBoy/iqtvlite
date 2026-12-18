@@ -389,10 +389,34 @@ object InfoCardPolicy {
         nowMillis: Long,
         catchup: Boolean,
         lang: AppLang,
+    ): String = programTimeLine(startMillis, endMillis, nowMillis, catchup, lang, null)
+
+    fun catchupCurrentTimeLabel(
+        startMillis: Long,
+        endMillis: Long,
+        positionMs: Long,
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    ): String {
+        if (startMillis <= 0L || endMillis <= startMillis) return ""
+        val currentMillis = (startMillis + positionMs.coerceAtLeast(0L)).coerceIn(startMillis, endMillis)
+        return clockHms(currentMillis, zoneId)
+    }
+
+    fun programTimeLine(
+        startMillis: Long,
+        endMillis: Long,
+        nowMillis: Long,
+        catchup: Boolean,
+        lang: AppLang,
+        catchupPositionMs: Long?,
+        zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault(),
     ): String {
         if (endMillis <= 0L) return ""
-        val range = "${clockHm(startMillis)}–${clockHm(endMillis)}"
-        if (catchup) return range
+        val range = "${clockHm(startMillis, zoneId)}–${clockHm(endMillis, zoneId)}"
+        if (catchup) {
+            val currentLabel = catchupPositionMs?.let { catchupCurrentTimeLabel(startMillis, endMillis, it, zoneId) }.orEmpty()
+            return if (currentLabel.isNotEmpty()) "$currentLabel · $range" else range
+        }
         val remainingLabel = formatRemainingMinutes(endMillis, nowMillis, lang)
         if (remainingLabel.isEmpty()) {
             return if (lang == AppLang.EN) "$range · <1 min left" else "$range · 剩余 <1 分钟"
@@ -403,12 +427,22 @@ object InfoCardPolicy {
     private val cardClockFormatter: java.time.format.DateTimeFormatter =
         java.time.format.DateTimeFormatter.ofPattern("HH:mm")
 
+    private val cardClockHmsFormatter: java.time.format.DateTimeFormatter =
+        java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")
+
     fun formatClockTime(millis: Long): String =
         if (millis <= 0L) "" else clockHm(millis)
 
-    private fun clockHm(millis: Long): String =
-        java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+    fun formatClockTimeWithSeconds(millis: Long): String =
+        if (millis <= 0L) "" else clockHms(millis)
+
+    private fun clockHm(millis: Long, zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+        java.time.Instant.ofEpochMilli(millis).atZone(zoneId).toLocalTime()
             .format(cardClockFormatter)
+
+    private fun clockHms(millis: Long, zoneId: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+        java.time.Instant.ofEpochMilli(millis).atZone(zoneId).toLocalTime()
+            .format(cardClockHmsFormatter)
 
     /**
      * V4 §6：台标下分组小字只显示本台分组名（无「频道 N」前缀、无编码）。

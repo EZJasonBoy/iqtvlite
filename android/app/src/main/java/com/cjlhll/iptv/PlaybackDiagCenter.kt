@@ -149,6 +149,8 @@ object PlaybackDiagCenter {
         resolution = "-"
         sourceFps = 0f
         videoFps = 0f
+        decoderName = "-"
+        isHardwareDecoder = true
         audioMime = "-"
         audioCodecs = ""
         audioChannels = -1
@@ -159,6 +161,7 @@ object PlaybackDiagCenter {
         videoBitrateBps = -1
         droppedFrames = 0
         rebufferCount = 0
+        loadedBytesCounter.set(0L)
         lastError = "-"
         recordEvent("TUNE", "$channelTitle -> $streamUrl")
     }

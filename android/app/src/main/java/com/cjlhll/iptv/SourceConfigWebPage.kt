@@ -139,12 +139,44 @@ object SourceConfigWebPage {
     }
     .tabs {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 4px;
       background: rgba(255,255,255,0.06);
       padding: 4px;
       border-radius: 12px;
       border: 1px solid var(--border);
+    }
+    .dpad-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      max-width: 280px;
+      margin: 12px auto;
+    }
+    .rc-btn {
+      border: 1px solid var(--border);
+      background: var(--card2);
+      color: var(--text);
+      font-size: 14px;
+      font-weight: 600;
+      padding: 13px 8px;
+      border-radius: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .rc-btn:active { background: var(--brand); color: var(--onBrand); }
+    .rc-btn.rc-ok { background: var(--brand); color: var(--onBrand); border-color: transparent; }
+    .rc-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .now-box {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(122,167,255,0.08);
+      border: 1px solid rgba(122,167,255,0.24);
     }
     .tab-btn {
       border: 0;
@@ -549,6 +581,7 @@ object SourceConfigWebPage {
       </div>
       <nav class="tabs" role="tablist">
         <button class="tab-btn active" data-tab="sources" id="tabSources">播放源</button>
+        <button class="tab-btn" data-tab="control" id="tabControl">遥控器</button>
         <button class="tab-btn" data-tab="headers" id="tabHeaders">请求头</button>
         <button class="tab-btn" data-tab="display" id="tabDisplay">显示播放</button>
         <button class="tab-btn" data-tab="remote" id="tabRemote">遥控系统</button>
@@ -813,6 +846,53 @@ object SourceConfigWebPage {
       </div>
     </section>
 
+    <!-- TAB 1B: 手机遥控器与实时调试 -->
+    <section id="pane-control" class="pane">
+      <div class="card">
+        <div class="card-hd">
+          <div>
+            <h2 class="card-title" id="ctrlNowTitle">电视实时状态</h2>
+            <p class="card-hint" id="ctrlNowHint">WebUI 后台常驻运行，可边看电视边遥控或随时查看码流诊断。</p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btnRefreshNow">刷新</button>
+        </div>
+        <div id="nowPlayingBox" class="now-box"></div>
+        <div class="btn-row" style="margin-top:10px">
+          <a class="btn btn-secondary btn-sm" href="/api/diag" target="_blank" id="btnCtrlDiag">查看 /api/diag 实时诊断</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title" id="ctrlPadTitle" style="margin-bottom:6px">手机遥控器</h2>
+        <div class="dpad-grid">
+          <button type="button" class="rc-btn" data-ctrl="open_drawer" id="rcDrawer">频道列表</button>
+          <button type="button" class="rc-btn" data-ctrl="key_up">▲</button>
+          <button type="button" class="rc-btn" data-ctrl="open_info" id="rcInfo">信息卡</button>
+          <button type="button" class="rc-btn" data-ctrl="key_left">◀</button>
+          <button type="button" class="rc-btn rc-ok" data-ctrl="key_ok">OK</button>
+          <button type="button" class="rc-btn" data-ctrl="key_right">▶</button>
+          <button type="button" class="rc-btn" data-ctrl="key_back" id="rcBack">返回</button>
+          <button type="button" class="rc-btn" data-ctrl="key_down">▼</button>
+          <button type="button" class="rc-btn" data-ctrl="open_settings" id="rcSettings">设置</button>
+        </div>
+        <div class="rc-row">
+          <button type="button" class="rc-btn" data-ctrl="ch_up">CH +</button>
+          <button type="button" class="rc-btn" data-ctrl="play_pause" id="rcPlayPause">播放 / 暂停</button>
+          <button type="button" class="rc-btn" data-ctrl="ch_down">CH -</button>
+        </div>
+        <div class="rc-row">
+          <button type="button" class="rc-btn" data-ctrl="vol_down">VOL -</button>
+          <button type="button" class="rc-btn" data-ctrl="toggle_mute" id="rcMute">静音</button>
+          <button type="button" class="rc-btn" data-ctrl="vol_up">VOL +</button>
+        </div>
+        <div class="rc-row">
+          <button type="button" class="rc-btn" data-ctrl="seek_back">-10s</button>
+          <button type="button" class="rc-btn" data-ctrl="back_live" id="rcBackLive">回直播</button>
+          <button type="button" class="rc-btn" data-ctrl="seek_forward">+10s</button>
+        </div>
+      </div>
+    </section>
+
     <!-- TAB 4: 遥控与系统 -->
     <section id="pane-remote" class="pane">
       <div class="card">
@@ -905,9 +985,22 @@ object SourceConfigWebPage {
         connected: "已连接 · v",
         connErr: "连接异常",
         tabSources: "播放源",
+        tabControl: "遥控器",
         tabHeaders: "请求头",
         tabDisplay: "显示播放",
         tabRemote: "遥控系统",
+        ctrlNowTitle: "电视实时状态",
+        ctrlNowHint: "WebUI 后台常驻运行，可边看电视边遥控或随时查看码流诊断。",
+        ctrlPadTitle: "手机遥控器",
+        btnRefreshNow: "刷新",
+        btnCtrlDiag: "查看 /api/diag 实时诊断",
+        rcDrawer: "频道列表", rcInfo: "信息卡", rcBack: "返回", rcSettings: "设置",
+        rcPlayPause: "播放 / 暂停", rcMute: "静音", rcBackLive: "回直播",
+        btnRefreshSrc: "更新",
+        tRefreshingSrc: "正在更新列表…",
+        tRefreshedSrc: "列表已更新",
+        tCtrlSent: "已发送遥控指令",
+        nowIdle: "电视端尚未进入播放界面",
         secSourcesTitle: "已配置播放源",
         secSourcesHint: "支持多播放源切换，可独立控制是否在电视选台列表显示。",
         srcCount: function(n) { return n + " 个源"; },
@@ -1031,9 +1124,22 @@ object SourceConfigWebPage {
         connected: "Connected · v",
         connErr: "Disconnected",
         tabSources: "Sources",
+        tabControl: "Remote",
         tabHeaders: "Headers",
         tabDisplay: "Display",
-        tabRemote: "Remote",
+        tabRemote: "System",
+        ctrlNowTitle: "Live TV Status",
+        ctrlNowHint: "WebUI runs continuously in the background for remote control and live diagnostics.",
+        ctrlPadTitle: "Phone Remote Control",
+        btnRefreshNow: "Refresh",
+        btnCtrlDiag: "Open /api/diag Diagnostics",
+        rcDrawer: "Channels", rcInfo: "Info", rcBack: "Back", rcSettings: "Settings",
+        rcPlayPause: "Play / Pause", rcMute: "Mute", rcBackLive: "Live",
+        btnRefreshSrc: "Update",
+        tRefreshingSrc: "Updating playlist…",
+        tRefreshedSrc: "Playlist updated",
+        tCtrlSent: "Sent command",
+        nowIdle: "TV player not active yet",
         secSourcesTitle: "Playlist Sources",
         secSourcesHint: "Manage multiple sources and choose which appear in the TV drawer.",
         srcCount: function(n) { return n + (n === 1 ? " source" : " sources"); },
@@ -1164,9 +1270,22 @@ object SourceConfigWebPage {
       });
       byId("brandSub").textContent = L.brandSub;
       byId("tabSources").textContent = L.tabSources;
+      byId("tabControl").textContent = L.tabControl;
       byId("tabHeaders").textContent = L.tabHeaders;
       byId("tabDisplay").textContent = L.tabDisplay;
       byId("tabRemote").textContent = L.tabRemote;
+      byId("ctrlNowTitle").textContent = L.ctrlNowTitle;
+      byId("ctrlNowHint").textContent = L.ctrlNowHint;
+      byId("ctrlPadTitle").textContent = L.ctrlPadTitle;
+      byId("btnRefreshNow").textContent = L.btnRefreshNow;
+      byId("btnCtrlDiag").textContent = L.btnCtrlDiag;
+      byId("rcDrawer").textContent = L.rcDrawer;
+      byId("rcInfo").textContent = L.rcInfo;
+      byId("rcBack").textContent = L.rcBack;
+      byId("rcSettings").textContent = L.rcSettings;
+      byId("rcPlayPause").textContent = L.rcPlayPause;
+      byId("rcMute").textContent = L.rcMute;
+      byId("rcBackLive").textContent = L.rcBackLive;
       byId("secSourcesTitle").textContent = L.secSourcesTitle;
       byId("secSourcesHint").textContent = L.secSourcesHint;
       byId("formTitle").textContent = editingSource ? (L.formEditPrefix + editingSourceName) : L.formAdd;
@@ -1349,6 +1468,24 @@ object SourceConfigWebPage {
       renderHeaders();
       renderDisplay();
       renderRemote();
+      renderNowPlaying();
+    }
+
+    function renderNowPlaying() {
+      var L = tr();
+      var box = byId("nowPlayingBox");
+      if (!box) return;
+      var np = state && state.nowPlaying;
+      if (!np || !np.channelTitle) {
+        box.innerHTML = '<div class="card-hint" style="margin:0">' + esc(L.nowIdle) + '</div>';
+        return;
+      }
+      var numPrefix = np.channelNumber > 0 ? (np.channelNumber + ". ") : "";
+      var modeTag = np.isTimeshift ? " · Timeshift" : (np.isCatchup ? " · Catchup" : "");
+      var tech = [np.resolution, np.fps, np.decoder].filter(Boolean).join(" · ");
+      box.innerHTML = '<div style="font-size:16px;font-weight:700">' + esc(numPrefix + np.channelTitle) + esc(modeTag) + '</div>'
+        + (np.programTitle ? '<div style="font-size:13px;color:var(--sub);margin-top:4px">' + esc(np.programTitle) + '</div>' : '')
+        + '<div style="font-size:12px;color:var(--muted);margin-top:4px">' + esc([np.sourceName, tech].filter(Boolean).join(" · ")) + '</div>';
     }
 
     function renderSources() {
@@ -1378,6 +1515,7 @@ object SourceConfigWebPage {
           + '<div class="src-meta">' + epgLine + uaLine + '</div>'
           + '<div class="src-actions">'
           +   '<button class="btn btn-sm src-play-btn" data-id="' + esc(s.id) + '">' + esc(isAct ? L.btnReload : L.btnPlaySwitch) + '</button>'
+          +   (String(s.url || "").indexOf("local://") !== 0 ? '<button class="btn btn-secondary btn-sm src-refresh-btn" data-id="' + esc(s.id) + '">' + esc(L.btnRefreshSrc) + '</button>' : '')
           +   '<button class="btn btn-secondary btn-sm src-edit-btn" data-id="' + esc(s.id) + '">' + esc(L.btnEdit) + '</button>'
           +   (list.length > 1 ? '<button class="btn btn-danger btn-sm src-del-btn" data-id="' + esc(s.id) + '">' + esc(L.btnDelete) + '</button>' : '')
           + '</div>'
@@ -1430,6 +1568,18 @@ object SourceConfigWebPage {
           byId("formTitle").textContent = tr().formEditPrefix + s.name;
           byId("btnResetForm").style.display = "inline-block";
           byId("srcName").scrollIntoView({ behavior: "smooth", block: "center" });
+        });
+      });
+
+      box.querySelectorAll(".src-refresh-btn").forEach(function(el) {
+        el.addEventListener("click", async function() {
+          var id = el.getAttribute("data-id");
+          try {
+            toast(tr().tRefreshingSrc);
+            var res = await api("/api/sources/refresh", { id: id });
+            if (res.state) renderAll(res.state);
+            toast(tr().tRefreshedSrc + (res.channelCount ? (" (" + res.channelCount + ")") : ""));
+          } catch (e) { toast(e.message, true); }
         });
       });
 
@@ -1728,6 +1878,24 @@ object SourceConfigWebPage {
         var res = await api("/api/restore", { backupJson: raw });
         renderAll(res.state);
         toast(currentLang === "en" ? "Backup restored" : "已恢复备份配置");
+      } catch (e) { toast(e.message, true); }
+    });
+
+    document.querySelectorAll("[data-ctrl]").forEach(function(btn) {
+      btn.addEventListener("click", async function() {
+        var act = btn.getAttribute("data-ctrl");
+        try {
+          await api("/api/control", { action: act });
+          setTimeout(function() {
+            api("/api/state").then(function(s) { state = s; renderNowPlaying(); }).catch(function() {});
+          }, 350);
+        } catch (e) { toast(e.message, true); }
+      });
+    });
+    byId("btnRefreshNow").addEventListener("click", async function() {
+      try {
+        var s = await api("/api/state");
+        renderAll(s);
       } catch (e) { toast(e.message, true); }
     });
 

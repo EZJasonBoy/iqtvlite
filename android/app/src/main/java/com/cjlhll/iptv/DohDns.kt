@@ -193,6 +193,10 @@ object DohResolver {
         synchronized(cacheLock) { cache.clear() }
     }
 
+    private val dohQueryExecutor = java.util.concurrent.Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "iqtv-doh").apply { isDaemon = true }
+    }
+
     fun resolve(
         hostname: String,
         mode: DnsMode,
@@ -220,10 +224,15 @@ object DohResolver {
             } else {
                 intArrayOf(DohWireCodec.TYPE_A, DohWireCodec.TYPE_AAAA)
             }
+            val futures = types.map { qtype ->
+                dohQueryExecutor.submit<List<DnsAnswerRecord>> {
+                    runCatching { queryDoh(endpoint, hostname, qtype) }.getOrDefault(emptyList())
+                }
+            }
             val addrs = ArrayList<InetAddress>(4)
             var minTtlSec = 120
-            for (qtype in types) {
-                val recs = queryDoh(endpoint, hostname, qtype)
+            for (f in futures) {
+                val recs = runCatching { f.get(2_700L, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
                 for (r in recs) {
                     addrs.add(InetAddress.getByAddress(hostname, r.addressBytes))
                     if (r.ttlSec > 0) minTtlSec = minOf(minTtlSec, r.ttlSec)

@@ -210,4 +210,25 @@ class InfoCardPolicyTest {
         assertEquals(totalSlots - 1, idx)
         assertEquals(InfoCardQuickActionId.SETTINGS, actions[idx - recent.size])
     }
+
+    @Test
+    fun catchupProgramTimeLinePrependsConcreteSeekTimestampBeforeRange() {
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val startMs = java.time.Instant.parse("2026-12-18T10:00:00Z").toEpochMilli() // 18:00:00 CST
+        val endMs = java.time.Instant.parse("2026-12-18T11:00:00Z").toEpochMilli()   // 19:00:00 CST
+        val posMs = (24 * 60 + 35) * 1000L // +24m35s -> 18:24:35
+        assertEquals("18:24:35", InfoCardPolicy.catchupCurrentTimeLabel(startMs, endMs, posMs, zone))
+        assertEquals(
+            "18:24:35 · 18:00–19:00",
+            InfoCardPolicy.programTimeLine(startMs, endMs, endMs, catchup = true, lang = AppLang.ZH, catchupPositionMs = posMs, zoneId = zone),
+        )
+        // Clamps negative and overflow offsets cleanly to program bounds
+        assertEquals("18:00:00", InfoCardPolicy.catchupCurrentTimeLabel(startMs, endMs, -5_000L, zone))
+        assertEquals("19:00:00", InfoCardPolicy.catchupCurrentTimeLabel(startMs, endMs, 9_999_999L, zone))
+        // Without positionMs falls back to range only
+        assertEquals(
+            "18:00–19:00",
+            InfoCardPolicy.programTimeLine(startMs, endMs, endMs, catchup = true, lang = AppLang.ZH, catchupPositionMs = null, zoneId = zone),
+        )
+    }
 }

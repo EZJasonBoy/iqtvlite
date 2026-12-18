@@ -6,6 +6,7 @@ import java.net.DatagramPacket
 import java.net.InetAddress
 import java.net.MulticastSocket
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,10 +31,25 @@ import kotlinx.coroutines.withTimeoutOrNull
 object MulticastPrewarm {
     private const val TAG = "IQTV-PREWARM"
 
+    private class ActiveHandle(
+        val socket: MulticastSocket,
+        val groupAddr: InetAddress,
+        val port: Int,
+        @Volatile var joinedIfaces: List<java.net.NetworkInterface> = emptyList(),
+    ) {
+        private val closedOnce = AtomicBoolean(false)
+        fun leaveAndClose() {
+            if (!closedOnce.compareAndSet(false, true)) return
+            runCatching { MulticastNetworkSupport.leaveMulticastInterfaces(socket, groupAddr, port, joinedIfaces) }
+            runCatching { socket.close() }
+        }
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val running = AtomicBoolean(false)
+    private val activeToken = AtomicLong(0L)
     private var job: Job? = null
-    @Volatile private var activeSocket: MulticastSocket? = null
+    @Volatile private var activeHandle: ActiveHandle? = null
 
     @Volatile private var lastPassAt = 0L
 
@@ -52,38 +68,42 @@ object MulticastPrewarm {
         val neighbour = MulticastPrewarmPolicy.neighbour(urls.size, currentIndex) ?: return
         val endpoint = MulticastPrewarmPolicy.parse(urls.getOrNull(neighbour) ?: return) ?: return
         if (!running.compareAndSet(false, true)) return
+        val myToken = activeToken.incrementAndGet()
         lastPassAt = now
         val appContext = context.applicationContext
         job = scope.launch {
             val t0 = System.currentTimeMillis()
             var bytes = 0L
             var idrSeen = false
-            var socket: MulticastSocket? = null
-            var joinedIfaces: List<java.net.NetworkInterface> = emptyList()
-            val groupAddr = runCatching { InetAddress.getByName(endpoint.host) }.getOrNull()
+            var handle: ActiveHandle? = null
+            val groupAddr = runCatching {
+                NetUtil.dualStackDns.lookup(endpoint.host).firstOrNull()
+                    ?: InetAddress.getByName(endpoint.host)
+            }.getOrNull()
             val wifiLock = runCatching {
                 (appContext.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager)
                     ?.createMulticastLock("iqtvlite-prewarm")
                     ?.apply { setReferenceCounted(false); acquire() }
             }.getOrNull()
             try {
-                if (groupAddr == null) return@launch
+                if (groupAddr == null || activeToken.get() != myToken) return@launch
                 withTimeoutOrNull(MulticastPrewarmPolicy.TIMEOUT_MS) {
-                    socket = MulticastSocket(null).apply {
+                    val ms = MulticastSocket(null).apply {
                         reuseAddress = true
                         runCatching { receiveBufferSize = 512 * 1024 }
                         soTimeout = 600
                         MulticastNetworkSupport.bindMulticastSocket(this, groupAddr, endpoint.port)
                     }
-                    activeSocket = socket
-                    joinedIfaces = socket?.let { ms ->
-                        MulticastNetworkSupport.joinMulticastOnActiveInterfaces(ms, groupAddr, endpoint.port)
-                    }.orEmpty()
+                    val created = ActiveHandle(ms, groupAddr, endpoint.port)
+                    handle = created
+                    activeHandle = created
+                    created.joinedIfaces = MulticastNetworkSupport.joinMulticastOnActiveInterfaces(ms, groupAddr, endpoint.port)
+                    if (activeToken.get() != myToken) return@withTimeoutOrNull
                     val buffer = ByteArray(48 * 1024)
                     val packet = DatagramPacket(buffer, buffer.size)
-                    while (!MulticastPrewarmPolicy.reachedBudget(bytes)) {
+                    while (activeToken.get() == myToken && !MulticastPrewarmPolicy.reachedBudget(bytes)) {
                         try {
-                            socket?.receive(packet)
+                            ms.receive(packet)
                         } catch (_: java.net.SocketTimeoutException) {
                             break
                         }
@@ -104,11 +124,10 @@ object MulticastPrewarm {
             } catch (e: Exception) {
                 // silent by design
             } finally {
-                MulticastNetworkSupport.leaveMulticastInterfaces(socket, groupAddr, endpoint.port, joinedIfaces)
-                runCatching { socket?.close() }
-                if (activeSocket === socket) activeSocket = null
+                handle?.leaveAndClose()
+                if (activeHandle === handle) activeHandle = null
                 runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
-                running.set(false)
+                if (activeToken.get() == myToken) running.set(false)
                 if (Log.isLoggable(TAG, Log.DEBUG)) {
                     Log.d(
                         TAG,
@@ -138,10 +157,14 @@ object MulticastPrewarm {
         return false
     }
 
-    /** Called on every real zap and when the experiment is disabled; closes socket to unblock receive(). */
+    /** Called on every real zap and when the experiment is disabled; leaves multicast cleanly before closing socket. */
     fun cancel() {
-        runCatching { activeSocket?.close() }
-        activeSocket = null
+        activeToken.incrementAndGet()
+        val handle = activeHandle
+        activeHandle = null
+        if (handle != null) {
+            scope.launch { handle.leaveAndClose() }
+        }
         job?.cancel()
         job = null
         running.set(false)
