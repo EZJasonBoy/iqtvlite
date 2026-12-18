@@ -16,9 +16,9 @@ pc 00000000
 #04 SkEncodeImage(... SkEncodedImageFormat ...)   /system/lib/libhwui.so
 #05 Bitmap_compress(...)                          /system/lib/libandroid_runtime.so
 #14 android.graphics.Bitmap.compress              boot-framework.vdex
-#20 com.cjlhll.iptv.LogoLoader.writeBitmapToDisk$lambda$19+16
-#38 com.cjlhll.iptv.LogoDiskStore.writeAtomically+134
-#44 com.cjlhll.iptv.LogoLoader.writeBitmapToDisk+40
+#20 tv.iqtvlite.app.LogoLoader.writeBitmapToDisk$lambda$19+16
+#38 tv.iqtvlite.app.LogoDiskStore.writeAtomically+134
+#44 tv.iqtvlite.app.LogoLoader.writeBitmapToDisk+40
 ```
 
 - 设备：TR100-G9 / Android 9（API 28）/ **arm**（armeabi-v7a）/ 用户调试固件 `Sumavision/cucc_guangdong`。
@@ -96,10 +96,10 @@ return LogoDiskStore.writeAtomically(file) { out -> bitmap.compress(format, 80, 
 
 | 文件 | 变更 |
 |---|---|
-| `android/app/src/main/java/com/cjlhll/iptv/LogoLoader.kt` | PNG 写盘、防御层、`.png` 新后缀、旧 `.webp` 读兼容、stats/日志 |
-| `android/app/src/main/java/com/cjlhll/iptv/LogoDiskStore.kt` | `EXTENSION`/`LEGACY_EXTENSIONS`/`DISK_EXTENSIONS`，`scan`/`prune`/`clear` 支持多后缀 |
-| `android/app/src/test/java/com/cjlhll/iptv/LogoWriteFormatTest.kt` | 新增回归（6 个用例覆盖格式/兼容/失败不抛） |
-| `android/app/src/test/java/com/cjlhll/iptv/LogoDiskStoreTest.kt` | 适配多后缀 API |
+| `android/app/src/main/java/tv/iqtvlite/app/LogoLoader.kt` | PNG 写盘、防御层、`.png` 新后缀、旧 `.webp` 读兼容、stats/日志 |
+| `android/app/src/main/java/tv/iqtvlite/app/LogoDiskStore.kt` | `EXTENSION`/`LEGACY_EXTENSIONS`/`DISK_EXTENSIONS`，`scan`/`prune`/`clear` 支持多后缀 |
+| `android/app/src/test/java/tv/iqtvlite/app/LogoWriteFormatTest.kt` | 新增回归（6 个用例覆盖格式/兼容/失败不抛） |
+| `android/app/src/test/java/tv/iqtvlite/app/LogoDiskStoreTest.kt` | 适配多后缀 API |
 | `scripts/check_logo_webp.py` | 新增静态门禁（禁止 WEBP 编码器回归） |
 | `.github/workflows/apk.yml` | 校验步骤加 `check_logo_webp.py`；`push` 触发加入 `main` |
 | `docs/LOGO_WEBP_CRASH_FIX.md` | 本文（崩溃栈与修复对照、验收步骤） |

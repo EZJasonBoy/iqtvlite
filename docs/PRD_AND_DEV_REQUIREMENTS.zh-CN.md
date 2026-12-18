@@ -1,7 +1,7 @@
 # IQTV Lite 产品需求与工程迭代评估文档（PRD & Dev Requirements）
 
-> **文档状态**：`v0.3.17`（板块 0 全部 4 项体验优化 + 板块 A 全部 6 项核心修补）已落地并经双真机验证；板块 B~D 待后续排期评估  
-> **代码基线**：`main`（主版 **`v0.3.17`**，`versionCode=317`；Legacy 当前线上 **`v0.3.9-legacy`**）  
+> **文档状态**：`v0.3.17`（板块 0 全部 4 项体验优化 + 板块 A 全部 6 项核心修补）与 `v0.3.18`（全仓包名统一至 `tv.iqtvlite.app` + 高缩放/双 DPI UI 自适应修复）均已落地验证；板块 B~D 待后续排期评估  
+> **代码基线**：`main`（主版 **`v0.3.18`**，`versionCode=318`；Legacy 当前线上 **`v0.3.9-legacy`**）  
 > **编写目的**：系统盘点已完成并发布的成果、明确严禁触碰的产品红线，并将尚未实现但经源码级审查确认需要处理的开发要求整理为可评估、可排期、可验收的标准化需求清单，供决策「做 / 延后 / 砍掉」。  
 > **关联文档**：[ROADMAP.md](ROADMAP.md) · [DEVICE_HEALTH_PROTOCOL.md](DEVICE_HEALTH_PROTOCOL.md) · [RELEASE_SIGNING.md](RELEASE_SIGNING.md) · [LOGO_WEBP_CRASH_FIX.md](LOGO_WEBP_CRASH_FIX.md)
 

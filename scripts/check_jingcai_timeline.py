@@ -14,14 +14,14 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "android/app/src/main/java/com/cjlhll/iptv"
+SRC = ROOT / "android/app/src/main/java/tv/iqtvlite/app"
 TIMELINE = SRC / "JingcaiTimeline.kt"
 PIPELINE = SRC / "JingcaiTsPipeline.kt"
 DS = SRC / "JingcaiTsDataSource.kt"
 DIAG = SRC / "JingcaiDiag.kt"
 EXP = SRC / "JingcaiExperiment.kt"
 PLAYBACK = SRC / "StreamPlayback.kt"
-TEST = ROOT / "android/app/src/test/java/com/cjlhll/iptv/JingcaiTimelineTest.kt"
+TEST = ROOT / "android/app/src/test/java/tv/iqtvlite/app/JingcaiTimelineTest.kt"
 
 
 def main() -> int:

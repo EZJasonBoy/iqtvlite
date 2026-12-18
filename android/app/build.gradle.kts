@@ -12,8 +12,8 @@ android {
         minSdk = 24
         targetSdk = 35
         resValue("string", "app_name", if (providers.gradleProperty("ISOLATED_TEST_PACKAGE").orNull == "true") "IQTV Lite Validation" else "IQTV Lite")
-        versionCode = providers.gradleProperty("APP_VERSION_CODE").orNull?.toInt() ?: 317
-        versionName = (providers.gradleProperty("APP_VERSION_NAME").orNull ?: "0.3.17") +
+        versionCode = providers.gradleProperty("APP_VERSION_CODE").orNull?.toInt() ?: 318
+        versionName = (providers.gradleProperty("APP_VERSION_NAME").orNull ?: "0.3.18") +
             (if (providers.gradleProperty("ISOLATED_TEST_PACKAGE").orNull == "true") "-validation" else "")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (providers.gradleProperty("ENABLE_ABI_SPLITS").orNull != "true") {

@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "android/app/src/main/java/com/cjlhll/iptv"
+SRC = ROOT / "android/app/src/main/java/tv/iqtvlite/app"
 POLICY = SRC / "InfoCardPolicy.kt"
 BANNER = SRC / "ChannelInfoBanner.kt"
 ACTIVITY = SRC / "PlayerActivity.kt"

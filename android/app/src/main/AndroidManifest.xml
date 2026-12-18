@@ -13,7 +13,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <application
-        android:name="com.cjlhll.iptv.IptvApplication"
+        android:name="tv.iqtvlite.app.IptvApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -25,7 +25,7 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.IqtvLite">
         <activity
-            android:name="com.cjlhll.iptv.SplashActivity"
+            android:name="tv.iqtvlite.app.SplashActivity"
             android:exported="true"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.IqtvLite">
@@ -37,27 +37,24 @@
         </activity>
 
         <activity
-            android:name="com.cjlhll.iptv.LanguageSelectActivity"
+            android:name="tv.iqtvlite.app.LanguageSelectActivity"
             android:exported="false"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.IqtvLite" />
         <activity
-            android:name="com.cjlhll.iptv.MainActivity"
+            android:name="tv.iqtvlite.app.MainActivity"
             android:exported="false"
             android:screenOrientation="landscape"
             android:theme="@style/Theme.IqtvLite" />
         <activity
-            android:name="com.cjlhll.iptv.PlayerActivity"
+            android:name="tv.iqtvlite.app.PlayerActivity"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:screenOrientation="landscape"
             android:supportsPictureInPicture="true"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
 
-        <activity-alias android:name="tv.iqtvlite.app.MainActivity"
-            android:targetActivity="com.cjlhll.iptv.SplashActivity" android:exported="true" />
-
         <receiver
-            android:name="com.cjlhll.iptv.BootReceiver"
+            android:name="tv.iqtvlite.app.BootReceiver"
             android:enabled="true"
             android:exported="true">
             <intent-filter>

@@ -26,7 +26,7 @@ abi_specs = {
 target_abis = args.abi or ['armeabi-v7a', 'arm64-v8a']
 with ZipFile(path) as apk:
     dex = b''.join(apk.read(name) for name in apk.namelist() if name.endswith('.dex'))
-    for descriptor in [b'Ltv/iqtvlite/app/RustBridge;', b'Lcom/cjlhll/iptv/EpgData;', b'Lcom/cjlhll/iptv/EpgProgram;', b'Lcom/cjlhll/iptv/SplashActivity;']:
+    for descriptor in [b'Ltv/iqtvlite/app/RustBridge;', b'Ltv/iqtvlite/app/EpgData;', b'Ltv/iqtvlite/app/EpgProgram;', b'Ltv/iqtvlite/app/SplashActivity;']:
         assert descriptor in dex, f'R8 removed/renamed required class {descriptor.decode()}'
     report['required_dex_classes'] = 'present (runtime tests still required)'
     for abi in target_abis:

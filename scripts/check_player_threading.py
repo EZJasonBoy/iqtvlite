@@ -20,7 +20,7 @@ import re
 import sys
 from pathlib import Path
 
-DEFAULT_SRC = Path("android/app/src/main/java/com/cjlhll/iptv")
+DEFAULT_SRC = Path("android/app/src/main/java/tv/iqtvlite/app")
 
 BG_INLINE = re.compile(r"Dispatchers\.(Default|IO)\s*\{")
 LAUNCH = re.compile(r"\b(launch|async)\s*(\([^)]*\))?\s*\{")

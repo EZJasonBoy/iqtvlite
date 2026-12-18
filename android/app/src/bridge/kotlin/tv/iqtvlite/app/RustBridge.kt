@@ -74,7 +74,7 @@ object RustBridge {
         if (!json.optBoolean("ok", false)) {
             throw IllegalArgumentException(json.optString("error", "解析失败"))
         }
-        val channels = mutableListOf<Channel>()
+        val channels = mutableListOf<RustChannel>()
         val arr = json.getJSONArray("channels")
         for (i in 0 until arr.length()) {
             val o = arr.getJSONObject(i)
@@ -92,7 +92,7 @@ object RustBridge {
             ) else null
 
             channels.add(
-                Channel(
+                RustChannel(
                     id = o.getLong("id"),
                     providerId = o.optString("providerId", ""),
                     name = o.optString("name", "未命名"),
@@ -120,7 +120,7 @@ object RustBridge {
     }
 }
 
-data class Channel(
+data class RustChannel(
     val id: Long,
     val providerId: String,
     val name: String,
@@ -144,7 +144,7 @@ data class CatchupInfo(
 )
 
 data class PlaylistResult(
-    val channels: List<Channel>,
+    val channels: List<RustChannel>,
     val groups: List<String>,
     val epgUrls: List<String>,
 )

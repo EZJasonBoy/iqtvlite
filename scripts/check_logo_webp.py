@@ -15,10 +15,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SRC = ROOT / "android/app/src/main/java/com/cjlhll/iptv"
+SRC = ROOT / "android/app/src/main/java/tv/iqtvlite/app"
 LOADER = SRC / "LogoLoader.kt"
 STORE = SRC / "LogoDiskStore.kt"
-TEST = ROOT / "android/app/src/test/java/com/cjlhll/iptv/LogoWriteFormatTest.kt"
+TEST = ROOT / "android/app/src/test/java/tv/iqtvlite/app/LogoWriteFormatTest.kt"
 DOC = ROOT / "docs/LOGO_WEBP_CRASH_FIX.md"
 
 WEBP_TOKENS = [

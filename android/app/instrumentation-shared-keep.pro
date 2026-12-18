@@ -112,32 +112,32 @@
     void endSection();
     void forceEnableAppTracing();
 }
--keep class com.cjlhll.iptv.AudioDiagnosticFields { *; }
--keep class com.cjlhll.iptv.AvcTsTrackOutput { *; }
--keep class com.cjlhll.iptv.CatchupPlayRequest { *; }
--keep class com.cjlhll.iptv.Channel { *; }
--keep class com.cjlhll.iptv.ChannelGrouper { *; }
--keep class com.cjlhll.iptv.EpgData { *; }
--keep class com.cjlhll.iptv.EpgLoadResult { *; }
--keep class com.cjlhll.iptv.EpgProgram { *; }
--keep class com.cjlhll.iptv.EpgRepository { *; }
--keep class com.cjlhll.iptv.EpgSqlStore { *; }
--keep class com.cjlhll.iptv.LiveOwnerView { *; }
--keep class com.cjlhll.iptv.M3uParser { *; }
--keep class com.cjlhll.iptv.MediaPlaybackRequest { *; }
--keep class com.cjlhll.iptv.NowProgramUi { *; }
--keep class com.cjlhll.iptv.PlaybackFailure { *; }
--keep class com.cjlhll.iptv.PlaybackIntent$Companion { *; }
--keep class com.cjlhll.iptv.PlaybackIntent { *; }
--keep class com.cjlhll.iptv.PlaylistApplication { *; }
--keep class com.cjlhll.iptv.PlaylistCommit { *; }
--keep class com.cjlhll.iptv.PlaylistSelection { *; }
--keep class com.cjlhll.iptv.Prefs { *; }
--keep class com.cjlhll.iptv.PreparedPlayback { *; }
--keep class com.cjlhll.iptv.ReturnToLive { *; }
--keep class com.cjlhll.iptv.SourceConfigLanServer$Info { *; }
--keep class com.cjlhll.iptv.SourceConfigLanServer { *; }
--keep class com.cjlhll.iptv.StreamPlayback { *; }
+-keep class tv.iqtvlite.app.AudioDiagnosticFields { *; }
+-keep class tv.iqtvlite.app.AvcTsTrackOutput { *; }
+-keep class tv.iqtvlite.app.CatchupPlayRequest { *; }
+-keep class tv.iqtvlite.app.Channel { *; }
+-keep class tv.iqtvlite.app.ChannelGrouper { *; }
+-keep class tv.iqtvlite.app.EpgData { *; }
+-keep class tv.iqtvlite.app.EpgLoadResult { *; }
+-keep class tv.iqtvlite.app.EpgProgram { *; }
+-keep class tv.iqtvlite.app.EpgRepository { *; }
+-keep class tv.iqtvlite.app.EpgSqlStore { *; }
+-keep class tv.iqtvlite.app.LiveOwnerView { *; }
+-keep class tv.iqtvlite.app.M3uParser { *; }
+-keep class tv.iqtvlite.app.MediaPlaybackRequest { *; }
+-keep class tv.iqtvlite.app.NowProgramUi { *; }
+-keep class tv.iqtvlite.app.PlaybackFailure { *; }
+-keep class tv.iqtvlite.app.PlaybackIntent$Companion { *; }
+-keep class tv.iqtvlite.app.PlaybackIntent { *; }
+-keep class tv.iqtvlite.app.PlaylistApplication { *; }
+-keep class tv.iqtvlite.app.PlaylistCommit { *; }
+-keep class tv.iqtvlite.app.PlaylistSelection { *; }
+-keep class tv.iqtvlite.app.Prefs { *; }
+-keep class tv.iqtvlite.app.PreparedPlayback { *; }
+-keep class tv.iqtvlite.app.ReturnToLive { *; }
+-keep class tv.iqtvlite.app.SourceConfigLanServer$Info { *; }
+-keep class tv.iqtvlite.app.SourceConfigLanServer { *; }
+-keep class tv.iqtvlite.app.StreamPlayback { *; }
 -keep class com.google.common.util.concurrent.ListenableFuture
 -keepclassmembers class com.google.common.util.concurrent.ListenableFuture {
     androidx.concurrent.futures.ResolvableFuture create();

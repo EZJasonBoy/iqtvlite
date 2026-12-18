@@ -53,7 +53,7 @@ def generate(apk, app):
            '# Regenerate explicitly with scripts/generate_instrumentation_keep.py after test API changes.','']
     for owner in sorted(roots):
         name=java_type(owner)
-        if owner.startswith(('Lcom/cjlhll/iptv/','Ltv/iqtvlite/app/')):
+        if owner.startswith(('Ltv/iqtvlite/app/')):
             # Test assertions/serialization also call Object.equals/toString virtually outside the app graph.
             lines.append(f'-keep class {name} {{ *; }}')
             continue

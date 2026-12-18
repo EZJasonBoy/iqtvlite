@@ -20,9 +20,9 @@
 | 5 | `dumpsys meminfo \| head -12` + `cat /proc/loadavg` | loadavg 1min > 2×核数 → 冷却；mem free < 150MB 告警 |
 | 6 | `logcat -d -b main -t 200` 计数 | `storaged/installd/FATAL/ext4/I/O error/DeadObject` 任一 **>0 → 停并上报** |
 | 7 | `logcat -d -b crash -t 100` | 仅当 **FATAL 属于我方包** 才算阻断；系统组件 FATAL 记录不阻断 |
-| 8 | `du -sh /data/data/tv.iqtvlite.app* /data/data/com.cjlhll.iptv 2>/dev/null`（run-as） | 记录；单包 >100MB 告警 |
+| 8 | `du -sh /data/data/tv.iqtvlite.app* 2>/dev/null`（run-as） | 记录；单包 >100MB 告警 |
 | 9 | `ls -l /sdcard/Download/*.apk /sdcard/*.tar /sdcard/*.m3u /data/local/tmp/*` | 记录遗留；仅清理**我方**文件 |
-| 10 | `pm list packages -u \| grep -E 'iqtvlite\|cjlhll'` | **必须核对 4 个包是否都在**：`tv.iqtvlite.app`、`tv.iqtvlite.app.validation`、`tv.iqtvlite.app.validation.test`、`com.cjlhll.iptv` |
+| 10 | `pm list packages -u \| grep 'iqtvlite'` | **必须核对 3 个包是否都在**：`tv.iqtvlite.app`、`tv.iqtvlite.app.validation`、`tv.iqtvlite.app.validation.test` |
 
 ## 2. 安装纪律（体检通过后才允许）
 
@@ -30,7 +30,7 @@
 2. 签名冲突（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）时：
    - 先 `run-as <pkg> tar` 备份 data 到 PC 证据目录并核对字节数 >0；
    - **仅**卸载 `tv.iqtvlite.app.validation`（及其 `.test`），**一次**，随后立即安装；
-   - **绝不**卸载 `tv.iqtvlite.app` 与 `com.cjlhll.iptv`。
+   - **绝不**卸载正式包 `tv.iqtvlite.app`。
 3. **禁止**批量 force-stop；每日每台设备 force-stop ≤ 3 次。
 4. **禁止**连续安装多个版本；一次只装一个 pair，装完先体检再测。
 5. **禁止**边播放边抓大量 logcat：单次 `logcat -d` 输出 ≤ 2000 行、间隔 ≥ 10s；调试前 `logcat -c`，避免缓冲区压力。

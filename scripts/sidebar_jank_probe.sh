@@ -10,7 +10,7 @@ PKG="${2:-tv.iqtvlite.app.validation}"
 ADB=(adb); [ -n "$SERIAL" ] && ADB=(adb -s "$SERIAL")
 
 "${ADB[@]}" shell am force-stop "$PKG" >/dev/null 2>&1 || true
-"${ADB[@]}" shell am start -W -n "$PKG/com.cjlhll.iptv.SplashActivity" >/dev/null
+"${ADB[@]}" shell am start -W -n "$PKG/tv.iqtvlite.app.SplashActivity" >/dev/null
 sleep 8
 
 "${ADB[@]}" shell dumpsys gfxinfo "$PKG" reset >/dev/null

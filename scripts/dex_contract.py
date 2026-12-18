@@ -61,7 +61,7 @@ class Apk:
                 dex=Dex(z.read(name)); self.classes.update(dex.classes)
                 self.types.update(dex.types); self.methods.update(dex.methods); self.fields.update(dex.fields)
 
-SHARED=('Lkotlin/','Lkotlinx/','Lcom/cjlhll/iptv/','Ltv/iqtvlite/app/','Lokhttp3/','Lokio/','Landroidx/','Lcom/google/','Lfi/iki/elonen/','Lorg/jetbrains/')
+SHARED=('Lkotlin/','Lkotlinx/','Ltv/iqtvlite/app/','Lokhttp3/','Lokio/','Landroidx/','Lcom/google/','Lfi/iki/elonen/','Lorg/jetbrains/')
 METADATA=('Landroidx/annotation/','Lorg/jetbrains/annotations/','Lcom/google/errorprone/annotations/',
           'Lkotlin/jvm/JvmField;','Lkotlin/jvm/JvmName;','Lkotlin/jvm/JvmOverloads;','Lkotlin/jvm/JvmStatic;',
           'Lkotlin/jvm/internal/SourceDebugExtension;','Landroidx/compose/runtime/internal/StabilityInferred;')
