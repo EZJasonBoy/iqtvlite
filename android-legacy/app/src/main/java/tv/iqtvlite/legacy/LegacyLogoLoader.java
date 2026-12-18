@@ -13,6 +13,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.IOException;
 import java.nio.charset.Charset;
 import java.security.MessageDigest;
 import java.util.Collections;
@@ -29,6 +30,7 @@ import okhttp3.Response;
 public final class LegacyLogoLoader {
     public static final String DEFAULT_LOGO_BASE_URL = "https://logo.laobaitv.net/";
     private static final int MAX_DIM_PX = 96;
+    private static final int MAX_LOGO_BYTES = 2 * 1024 * 1024;
     private static final Charset UTF8 = Charset.forName("UTF-8");
 
     private final File diskDir;
@@ -182,16 +184,17 @@ public final class LegacyLogoLoader {
     }
 
     private Bitmap fetchAndCache(String url) {
-        Request req = new Request.Builder()
-            .url(url)
-            .header("User-Agent", "IQTVLiteLegacy/1.0")
-            .build();
         Response resp = null;
         try {
+            Request req = new Request.Builder()
+                .url(url)
+                .header("User-Agent", "IQTVLiteLegacy/1.0")
+                .build();
             resp = LegacyHttpClient.get().newCall(req).execute();
             if (!resp.isSuccessful() || resp.body() == null) return null;
-            byte[] data = resp.body().bytes();
-            if (data.length == 0 || data.length > 2 * 1024 * 1024) return null;
+            if (resp.body().contentLength() > MAX_LOGO_BYTES) return null;
+            byte[] data = readBytes(resp.body().byteStream());
+            if (data.length == 0) return null;
             Bitmap bmp = decodeSampled(data);
             if (bmp == null) return null;
             File out = cacheFileFor(url);
@@ -245,11 +248,12 @@ public final class LegacyLogoLoader {
         }
     }
 
-    private static byte[] readBytes(InputStream is) throws Exception {
+    static byte[] readBytes(InputStream is) throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];
         int n;
         while ((n = is.read(buf)) > 0) {
+            if (n > MAX_LOGO_BYTES - baos.size()) throw new IOException("Logo exceeds 2 MiB");
             baos.write(buf, 0, n);
         }
         return baos.toByteArray();

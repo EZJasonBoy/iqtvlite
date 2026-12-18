@@ -611,8 +611,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
- "tracing",
- "url",
  "xxhash-rust",
 ]
 
@@ -621,11 +619,8 @@ name = "iqtvlite-epg"
 version = "0.1.0"
 dependencies = [
  "iqtvlite-core",
- "iqtvlite-store",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
- "tracing",
  "unicode-normalization",
 ]
 
@@ -648,10 +643,7 @@ dependencies = [
 name = "iqtvlite-player"
 version = "0.1.0"
 dependencies = [
- "iqtvlite-core",
  "serde",
- "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
@@ -674,9 +666,7 @@ version = "0.1.0"
 dependencies = [
  "iqtvlite-core",
  "iqtvlite-epg",
- "iqtvlite-player",
  "iqtvlite-store",
- "iqtvlite-tvfocus",
  "rusqlite",
  "serde_json",
  "tempfile",
@@ -687,7 +677,6 @@ name = "iqtvlite-tvfocus"
 version = "0.1.0"
 dependencies = [
  "serde",
- "thiserror 2.0.21",
 ]
 
 [[package]]

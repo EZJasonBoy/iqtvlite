@@ -47,17 +47,19 @@ object EpgRepository {
         return work.await()
     }
 
-    private suspend fun loadCore(context: Context, source: String, force: Boolean): EpgLoadResult = withContext(Dispatchers.IO) {
-        val hasSql = EpgSqlStore.ensureIndexLoaded(context, source)
-        if (!force && hasSql) {
-            return@withContext EpgLoadResult.CacheFallback(source, SQL_READY_SENTINEL)
-        }
+    /** Source switches only inspect local data. The scheduler owns any network request. */
+    fun loadCached(context: Context, source: String): EpgData? {
+        if (source.isBlank()) return null
+        if (EpgSqlStore.ensureIndexLoaded(context, source)) return SQL_READY_SENTINEL
+        return migrateLegacy(context, source)
+    }
 
+    private fun migrateLegacy(context: Context, source: String): EpgData? {
         // 若本地还有旧版原始 XMLTV 缓存（尚未迁移进 SQLite），先尝试无网迁移一次
         val name = EpgCache.fileNameForSource(source)
         val raw = File(context.filesDir, name)
         val legacySer = File(context.filesDir, "$name.rust-v1.ser")
-        if (!force && !hasSql && raw.exists()) {
+        if (raw.exists()) {
             val migrated = runCatching {
                 val parsed = XmlTvParser.parseFile(raw)
                 if (!EpgSqlStore.replaceAll(context, source, parsed)) return@runCatching false
@@ -65,8 +67,21 @@ object EpgRepository {
                 true
             }.getOrDefault(false)
             if (migrated) {
-                return@withContext EpgLoadResult.CacheFallback(source, SQL_READY_SENTINEL)
+                return SQL_READY_SENTINEL
             }
+        }
+        return null
+    }
+
+    private suspend fun loadCore(context: Context, source: String, force: Boolean): EpgLoadResult = withContext(Dispatchers.IO) {
+        val hasSql = EpgSqlStore.ensureIndexLoaded(context, source)
+        if (!force && hasSql) {
+            return@withContext EpgLoadResult.CacheFallback(source, SQL_READY_SENTINEL)
+        }
+
+        val legacySer = File(context.filesDir, EpgCache.fileNameForSource(source) + ".rust-v1.ser")
+        if (!force && migrateLegacy(context, source) != null) {
+            return@withContext EpgLoadResult.CacheFallback(source, SQL_READY_SENTINEL)
         }
 
         val candidate = File.createTempFile("epg-", ".xmltv", context.cacheDir)

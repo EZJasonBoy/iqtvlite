@@ -11,7 +11,11 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CoroutineScope
@@ -44,6 +48,38 @@ object StreamPlayback {
     private val sessions = java.util.WeakHashMap<ExoPlayer, Metrics>()
     /** 记录无标准后缀但经链式 302 指向 HLS/DASH 的地址（URL -> MIME），下次切台 0ms 直走对应 MediaSource。 */
     private val streamMimeHintCache = LinkedHashMap<StreamEndpoint, String>()
+    /** 记录已探测为标准 Elementary RTP（非 MP2T）的 RTSP 端点，后续切台直走 Media3 RtspMediaSource。 */
+    private val rtspElementaryCache = LinkedHashMap<StreamEndpoint, String>()
+
+    private fun cachedRtspElementaryUri(endpoint: StreamEndpoint): String? = synchronized(rtspElementaryCache) {
+        rtspElementaryCache[endpoint]
+    }
+
+    private fun rememberRtspElementaryUri(endpoint: StreamEndpoint, resolvedUri: String) = synchronized(rtspElementaryCache) {
+        if (rtspElementaryCache.size >= 128 && !rtspElementaryCache.containsKey(endpoint)) {
+            val it = rtspElementaryCache.entries.iterator()
+            if (it.hasNext()) { it.next(); it.remove() }
+        }
+        rtspElementaryCache[endpoint] = resolvedUri
+    }
+
+    private fun clearRtspElementaryUri(endpoint: StreamEndpoint) = synchronized(rtspElementaryCache) {
+        rtspElementaryCache.remove(endpoint)
+    }
+
+    private fun isRtspUrl(url: String): Boolean =
+        url.startsWith("rtsp://", ignoreCase = true) || url.startsWith("rtsps://", ignoreCase = true)
+
+    private fun findRtspElementaryFallback(error: Throwable?): RtspElementaryFallbackException? {
+        var cur = error
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is RtspElementaryFallbackException) return cur
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
 
     internal fun nextMimeFallback(
         streamUrl: String,
@@ -179,8 +215,9 @@ object StreamPlayback {
                     .setDefaultRequestProperties(headers)
             }
         val dataSourceFactory = IptvStreamDataSourceFactory(context, http)
+        val auxExtractors = tsExtractors(channel, req.streamUrl, emptyList(), experiment)
         val factory = DefaultMediaSourceFactory(
-            dataSourceFactory, tsExtractors(channel, req.streamUrl, emptyList(), experiment),
+            dataSourceFactory, auxExtractors,
             androidx.media3.extractor.text.DefaultSubtitleParserFactory(),
         )
         player.volume = 0f
@@ -192,7 +229,17 @@ object StreamPlayback {
         val auxItem = MediaItem.Builder().setUri(req.streamUrl).apply {
             cachedMimeHint(endpoint)?.let { setMimeType(it) }
         }.build()
-        player.setMediaSource(createMediaSource(factory, dataSourceFactory, auxItem))
+        val auxUserAgent = headers.getValue("User-Agent")
+        player.setMediaSource(
+            createMediaSource(
+                defaultFactory = factory,
+                dataSourceFactory = dataSourceFactory,
+                extractors = auxExtractors,
+                item = auxItem,
+                userAgent = auxUserAgent,
+                rtspElementaryUri = cachedRtspElementaryUri(endpoint),
+            )
+        )
         player.prepare()
         player.playWhenReady = true
     }
@@ -209,17 +256,79 @@ object StreamPlayback {
         return ProgressiveTsExtractors(captions, effectiveSearchBytes)
     }
 
+    internal fun shouldRetryRedirected403(originalHost: String, response: okhttp3.Response): Boolean =
+        response.code == 403 &&
+            response.priorResponse != null &&
+            !response.request.url.host.equals(originalHost, ignoreCase = true)
+
+    internal fun extractHttpStatusCode(error: Throwable?): Int? {
+        var cur = error
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                return cur.responseCode
+            }
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
+
+    /**
+     * Fails fast on terminal / token-expired HTTP responses (`401/403/404/410/605`) instead of
+     * burning 4x Media3 exponential-backoff retries on a dead or expired URL — handing control
+     * immediately to [LiveSourcePolicy] so expired tokens trigger playlist refresh in ~1 s and
+     * dead 404 channels do not spam servers.
+     */
+    internal class LiveLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val status = extractHttpStatusCode(loadErrorInfo.exception)
+            if (status != null && isTerminalHttpStatus(status)) {
+                return androidx.media3.common.C.TIME_UNSET
+            }
+            return super.getRetryDelayMsFor(loadErrorInfo)
+        }
+
+        companion object {
+            private val TERMINAL_HTTP_STATUS_CODES = setOf(401, 403, 404, 410, 605)
+            internal fun isTerminalHttpStatus(statusCode: Int): Boolean = statusCode in TERMINAL_HTTP_STATUS_CODES
+        }
+    }
+
+    private val liveLoadErrorPolicy = LiveLoadErrorHandlingPolicy()
+
     private fun createMediaSource(
         defaultFactory: DefaultMediaSourceFactory,
         dataSourceFactory: androidx.media3.datasource.DataSource.Factory,
+        extractors: ProgressiveTsExtractors,
         item: MediaItem,
+        userAgent: String,
         parseSubtitlesDuringExtraction: Boolean = false,
+        rtspElementaryUri: String? = null,
     ): androidx.media3.exoplayer.source.MediaSource {
         val target = checkNotNull(item.localConfiguration)
+        val scheme = target.uri.scheme?.lowercase(java.util.Locale.US)
+        if (scheme == "rtsp" || scheme == "rtsps") {
+            if (rtspElementaryUri != null) {
+                val rtspItem = item.buildUpon().setUri(rtspElementaryUri).build()
+                return RtspMediaSource.Factory()
+                    .setForceUseRtpTcp(true)
+                    .setUserAgent(userAgent)
+                    .setTimeoutMs(10_000L)
+                    .createMediaSource(rtspItem)
+            }
+            val rtspTsFactory = androidx.media3.datasource.DataSource.Factory {
+                RtspTsDataSource(userAgent = userAgent)
+            }
+            return ProgressiveMediaSource.Factory(rtspTsFactory, extractors)
+                .setLoadErrorHandlingPolicy(liveLoadErrorPolicy)
+                .createMediaSource(item)
+        }
         val contentType = androidx.media3.common.util.Util.inferContentTypeForUriAndMimeType(target.uri, target.mimeType)
         if (contentType != androidx.media3.common.C.CONTENT_TYPE_HLS) return defaultFactory.createMediaSource(item)
         return HlsMediaSource.Factory(dataSourceFactory)
             .setExtractorFactory(AvcTsHlsExtractorFactory())
+            .setLoadErrorHandlingPolicy(liveLoadErrorPolicy)
             .apply {
                 if (parseSubtitlesDuringExtraction) {
                     @Suppress("DEPRECATION")
@@ -234,6 +343,7 @@ object StreamPlayback {
                 resume: CatchupResume? = null,
                 hasAlternate: () -> Boolean = { false },
                 onPlayable: (PreparedPlayback) -> Unit = {},
+                onSustainedPlayback: (PreparedPlayback) -> Unit = {},
                 onFailure: (PlaybackFailure) -> Unit = {}): PreparedPlayback {
         val channel = request.channel
         val streamUrl = request.streamUrl
@@ -266,7 +376,26 @@ object StreamPlayback {
             } else {
                 val diagClient = NetUtil.okHttpClient.newBuilder()
                     .addInterceptor { chain ->
-                        val resp = chain.proceed(chain.request())
+                        val req = chain.request()
+                        var resp = chain.proceed(req)
+                        var redirectRetries = 0
+                        // Cross-host 302 redirectors (e.g. Huya CDN pool) intermittently hand out a
+                        // rejected 403 edge node; re-query the redirector up to 2 times without
+                        // delaying direct non-redirected 403 token-expiry responses.
+                        while (redirectRetries < 2 &&
+                            shouldRetryRedirected403(req.url.host, resp) &&
+                            !chain.call().isCanceled()
+                        ) {
+                            resp.close()
+                            redirectRetries++
+                            try {
+                                Thread.sleep(250L)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                throw java.io.InterruptedIOException("Interrupted during redirect 403 retry")
+                            }
+                            resp = chain.proceed(req)
+                        }
                         val finalUrl = resp.request.url.toString()
                         val ct = resp.header("Content-Type").orEmpty().lowercase(java.util.Locale.US)
                         val isManifest = ct.contains("mpegurl") || ct.contains("dash+xml")
@@ -308,7 +437,7 @@ object StreamPlayback {
             }
         }
         val liveHttp = if (request.isCatchup) http else androidx.media3.datasource.DataSource.Factory {
-            LiveFlvDataSource(http.createDataSource())
+            LiveFlvDataSource(http)
         }
         val upstreamFactory = IptvStreamDataSourceFactory(context, liveHttp, rtpSession)
         val mediaDataSourceFactory: androidx.media3.datasource.DataSource.Factory =
@@ -323,7 +452,7 @@ object StreamPlayback {
             mediaDataSourceFactory,
             extractors,
             androidx.media3.extractor.text.DefaultSubtitleParserFactory(),
-        ).apply {
+        ).setLoadErrorHandlingPolicy(liveLoadErrorPolicy).apply {
             if (JingcaiExperiment.injectCaptions(experiment)) {
                 @Suppress("DEPRECATION")
                 experimentalParseSubtitlesDuringExtraction(true)
@@ -351,21 +480,78 @@ object StreamPlayback {
         }
         val startPosition = resume?.positionMs ?: androidx.media3.common.C.TIME_UNSET
         val autoplay = resume?.playWhenReady ?: true
-        val mimeFallback: (String) -> Unit = { nextMime ->
-            rememberMimeHint(endpoint, nextMime)
+        val userAgent = headers.getValue("User-Agent")
+        val videoDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_VIDEO)
+        fun maybeArmVideoWatchdog() {
+            if (!channel.radio && !videoDisabled) {
+                armWatchdog(player, channelId, experiment, intent, prepared) { timeout() }
+            } else {
+                watchdogJobs.remove(player)?.cancel()
+                watchdogs.remove(player)?.cancel()
+            }
+        }
+        val mimeFallback: (String?) -> Unit = { nextMime ->
+            if (nextMime != null) rememberMimeHint(endpoint, nextMime) else clearMimeHint(endpoint)
             val retryItem = MediaItem.Builder()
                 .setUri(streamUrl)
                 .setMediaId(id)
-                .setMimeType(nextMime)
+                .apply { if (nextMime != null) setMimeType(nextMime) }
                 .build()
-            Log.i("IQTV-PLAY", "Retrying with mime=$nextMime")
-            player.setMediaSource(createMediaSource(factory, mediaDataSourceFactory, retryItem, captions.isNotEmpty()), startPosition)
+            Log.i("IQTV-PLAY", "Retrying with mime=${nextMime ?: "progressive"}")
+            player.setMediaSource(
+                createMediaSource(
+                    defaultFactory = factory,
+                    dataSourceFactory = mediaDataSourceFactory,
+                    extractors = extractors,
+                    item = retryItem,
+                    userAgent = userAgent,
+                    parseSubtitlesDuringExtraction = captions.isNotEmpty(),
+                ),
+                startPosition,
+            )
+            maybeArmVideoWatchdog()
             player.prepare()
             player.playWhenReady = autoplay
         }
-        metrics.begin(prepared, onFailure, initialMimeHint = initialMimeHint, mimeRetryAction = mimeFallback)
-        player.setMediaSource(createMediaSource(factory, mediaDataSourceFactory, item, captions.isNotEmpty()), startPosition)
-        metrics.watchPlayback(prepared, hasAlternate, onPlayable, ::timeout)
+        val rtspElementaryFallback: (String) -> Unit = { resolvedUri ->
+            rememberRtspElementaryUri(endpoint, resolvedUri)
+            Log.i("IQTV-PLAY", "RTSP stream is elementary RTP, switching to Media3 RtspMediaSource")
+            player.setMediaSource(
+                createMediaSource(
+                    defaultFactory = factory,
+                    dataSourceFactory = mediaDataSourceFactory,
+                    extractors = extractors,
+                    item = item,
+                    userAgent = userAgent,
+                    parseSubtitlesDuringExtraction = captions.isNotEmpty(),
+                    rtspElementaryUri = resolvedUri,
+                ),
+                startPosition,
+            )
+            maybeArmVideoWatchdog()
+            player.prepare()
+            player.playWhenReady = autoplay
+        }
+        metrics.begin(
+            prepared,
+            onFailure,
+            initialMimeHint = initialMimeHint,
+            mimeRetryAction = mimeFallback,
+            rtspFallbackAction = rtspElementaryFallback,
+        )
+        player.setMediaSource(
+            createMediaSource(
+                defaultFactory = factory,
+                dataSourceFactory = mediaDataSourceFactory,
+                extractors = extractors,
+                item = item,
+                userAgent = userAgent,
+                parseSubtitlesDuringExtraction = captions.isNotEmpty(),
+                rtspElementaryUri = cachedRtspElementaryUri(endpoint),
+            ),
+            startPosition,
+        )
+        metrics.watchPlayback(prepared, hasAlternate, onPlayable, onSustainedPlayback, ::timeout)
         // t204 (ZAP-TIMING-01): the stopwatch is armed at the USER entry (PlayerActivity.playChannel);
         // preparation only records its own timestamp, so the measurement is the real key-to-first-frame
         // latency rather than prepare-to-first-frame.
@@ -379,13 +565,7 @@ object StreamPlayback {
         }
         // t225/t228: arm BEFORE prepare — a fast first frame must never arrive un-armed (ARM-01).
         // Radio/audio-only channels and explicit Audio-Only mode do not produce video frames.
-        val videoDisabled = player.trackSelectionParameters.disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_VIDEO)
-        if (!channel.radio && !videoDisabled) {
-            armWatchdog(player, channelId, experiment, intent, prepared) { timeout() }
-        } else {
-            watchdogJobs.remove(player)?.cancel()
-            watchdogs.remove(player)?.cancel()
-        }
+        maybeArmVideoWatchdog()
         PlaybackDiagCenter.onTune(channel.title, streamUrl)
         PlaybackDiagCenter.updateRequestHeaders(headers)
         if (zapTracking) ZapTrace.onPrepare(android.os.SystemClock.elapsedRealtime())
@@ -504,33 +684,49 @@ object StreamPlayback {
         private var binding: PreparedPlayback? = null
         private var onFailure: (PlaybackFailure) -> Unit = {}
         private var currentMimeHint: String? = null
-        private var mimeRetryAction: ((String) -> Unit)? = null
+        private var startedWithCachedMimeHint = false
+        private var triedProgressiveFallback = false
+        private var mimeRetryAction: ((String?) -> Unit)? = null
+        private var rtspFallbackAction: ((String) -> Unit)? = null
+        private var rtspFallbackUsed = false
         private var startupCheck: Job? = null
         private var rebufferCheck: Job? = null
         private var playableCheck: Job? = null
+        private var sustainedCheck: Job? = null
+        private var stallCheck: Job? = null
         private var playableCallback: ((PreparedPlayback) -> Unit)? = null
+        private var sustainedCallback: ((PreparedPlayback) -> Unit)? = null
         private var alternateAvailable: () -> Boolean = { false }
         private var timeoutCallback: (Boolean) -> Unit = {}
         private val session get() = binding?.mediaId ?: ""
         private var preparedAt = 0L
         private var firstFrame = false
         private var audioStarted = false
+        private var sustainedPlayingAccumMs = 0L
+        private var sustainedPlayingSinceMs = 0L
 
         fun cancelPlaybackChecks() {
             startupCheck?.cancel()
             rebufferCheck?.cancel()
             playableCheck?.cancel()
+            sustainedCheck?.cancel()
+            stallCheck?.cancel()
             playableCallback = null
+            sustainedCallback = null
+            sustainedPlayingAccumMs = 0L
+            sustainedPlayingSinceMs = 0L
         }
 
         fun watchPlayback(
             prepared: PreparedPlayback,
             hasAlternate: () -> Boolean,
             onPlayable: (PreparedPlayback) -> Unit,
+            onSustainedPlayback: (PreparedPlayback) -> Unit,
             onTimeout: (Boolean) -> Unit,
         ) {
             alternateAvailable = hasAlternate
             playableCallback = onPlayable
+            sustainedCallback = onSustainedPlayback
             timeoutCallback = onTimeout
             if (prepared.request.isCatchup) return
             startupCheck = watchdogScope.launch(Dispatchers.Main) {
@@ -573,16 +769,65 @@ object StreamPlayback {
                 audioStarted = true
             }
             startupCheck?.cancel()
-            val callback = playableCallback ?: return
-            if (playableCheck?.isActive == true) return
-            playableCheck = watchdogScope.launch(Dispatchers.Main) {
-                delay(LiveSourcePolicy.CONFIRM_PLAYBACK_MS)
-                if (owns(prepared) && player.isPlaying) {
-                    playableCallback = null
-                    if (!prepared.request.isCatchup) {
-                        StreamSourceRacer.recordSuccess(prepared.endpoint, (firstFrameAt - preparedAt).coerceAtLeast(1L))
+            val callback = playableCallback
+            if (callback != null && playableCheck?.isActive != true) {
+                playableCheck = watchdogScope.launch(Dispatchers.Main) {
+                    delay(LiveSourcePolicy.CONFIRM_PLAYBACK_MS)
+                    if (owns(prepared) && player.isPlaying) {
+                        playableCallback = null
+                        if (!prepared.request.isCatchup) {
+                            StreamSourceRacer.recordSuccess(prepared.endpoint, (firstFrameAt - preparedAt).coerceAtLeast(1L))
+                        }
+                        callback(prepared)
                     }
-                    callback(prepared)
+                }
+            }
+            // Sustained healthy playback resets per-episode recovery budgets (e.g. rolling tokens).
+            // Accumulate actual playing duration so brief HLS discontinuities or micro-rebuffers
+            // do not endlessly reset the 30 s budget timer back to zero.
+            if (!prepared.request.isCatchup && sustainedCallback != null && sustainedCheck?.isActive != true) {
+                val nowMs = SystemClock.elapsedRealtime()
+                if (sustainedPlayingSinceMs == 0L) sustainedPlayingSinceMs = nowMs
+                val remaining = (LiveSourcePolicy.SUSTAINED_PLAYBACK_MS - sustainedPlayingAccumMs).coerceAtLeast(0L)
+                sustainedCheck = watchdogScope.launch(Dispatchers.Main) {
+                    if (remaining > 0L) delay(remaining)
+                    if (owns(prepared) && player.isPlaying) {
+                        sustainedCallback?.invoke(prepared)
+                        sustainedCallback = null
+                        sustainedPlayingSinceMs = 0L
+                    }
+                }
+            }
+            armLiveStallWatchdog(prepared)
+        }
+
+        private fun armLiveStallWatchdog(prepared: PreparedPlayback) {
+            if (prepared.request.isCatchup || prepared.request.channel.radio || !firstFrame) return
+            if (stallCheck?.isActive == true) return
+            cadence.lastFrameElapsedMs = SystemClock.elapsedRealtime()
+            stallCheck = watchdogScope.launch(Dispatchers.Main) {
+                while (owns(prepared)) {
+                    delay(3_000L)
+                    if (!owns(prepared)) break
+                    val videoDisabled = androidx.media3.common.C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes
+                    val videoSelected = player.currentTracks.isTypeSelected(androidx.media3.common.C.TRACK_TYPE_VIDEO)
+                    if (videoDisabled || !videoSelected || !player.playWhenReady ||
+                        player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+                        player.playbackState != Player.STATE_READY
+                    ) {
+                        cadence.lastFrameElapsedMs = SystemClock.elapsedRealtime()
+                        continue
+                    }
+                    val lastFrame = cadence.lastFrameElapsedMs
+                    val stalledFor = if (lastFrame > 0L) SystemClock.elapsedRealtime() - lastFrame else 0L
+                    if (stalledFor >= LiveSourcePolicy.LIVE_STALL_TIMEOUT_MS) {
+                        Log.w(WATCHDOG_TAG, "Live video stalled for ${stalledFor}ms in STATE_READY; recovering")
+                        PlaybackDiagCenter.recordEvent("WATCHDOG", "live_stall_ms=$stalledFor")
+                        cancelWatchdog(player)
+                        cancelPlaybackChecks()
+                        onFailure(PlaybackFailure(prepared, "LIVE_PLAYBACK_STALLED", message = "Video rendering stalled"))
+                        break
+                    }
                 }
             }
         }
@@ -646,13 +891,18 @@ object StreamPlayback {
             prepared: PreparedPlayback,
             callback: (PlaybackFailure) -> Unit,
             initialMimeHint: String? = null,
-            mimeRetryAction: ((String) -> Unit)? = null,
+            mimeRetryAction: ((String?) -> Unit)? = null,
+            rtspFallbackAction: ((String) -> Unit)? = null,
         ) {
             cancelPlaybackChecks()
             binding = prepared
             onFailure = callback
             this.currentMimeHint = initialMimeHint
+            this.startedWithCachedMimeHint = initialMimeHint != null
+            this.triedProgressiveFallback = false
             this.mimeRetryAction = mimeRetryAction
+            this.rtspFallbackAction = rtspFallbackAction
+            this.rtspFallbackUsed = false
             preparedAt = SystemClock.elapsedRealtime()
             // t165: debug-only audio cost counters (default off; see AudioCostCounters).
             AudioCostCounters.enabled = BuildConfig.DEBUG && Log.isLoggable("IQTV-AUDIO", Log.DEBUG)
@@ -808,6 +1058,20 @@ object StreamPlayback {
             // The Analytics event timeline identifies the media that failed, not the later consumer's current row.
             if (!matches(eventTime)) return
             val currentBinding = binding
+            val rtspFallback = rtspFallbackAction
+            if (currentBinding != null && rtspFallback != null && !rtspFallbackUsed) {
+                val elementary = findRtspElementaryFallback(error)
+                if (elementary != null) {
+                    rtspFallbackUsed = true
+                    rtspFallback.invoke(elementary.resolvedUri)
+                    return
+                }
+            }
+            if (currentBinding != null && isRtspUrl(currentBinding.request.streamUrl) &&
+                cachedRtspElementaryUri(currentBinding.endpoint) != null && !rtspFallbackUsed
+            ) {
+                clearRtspElementaryUri(currentBinding.endpoint)
+            }
             val retryWithMime = mimeRetryAction
             if (currentBinding != null && retryWithMime != null) {
                 val nextMime = nextMimeFallback(
@@ -823,6 +1087,20 @@ object StreamPlayback {
                 }
                 if (currentMimeHint != null) {
                     clearMimeHint(currentBinding.endpoint)
+                    // Dynamic redirect endpoints (e.g. Huya/proxy) can switch between HLS and FLV/TS.
+                    // If we started with a stale cached HLS/DASH hint and manifest parsing failed, retry Progressive once.
+                    val pathOnly = currentBinding.request.streamUrl.substringBefore('?').substringBefore('#')
+                    val isParseError = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
+                        error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                    if (startedWithCachedMimeHint && !triedProgressiveFallback && isParseError &&
+                        !pathOnly.endsWith(".m3u8", ignoreCase = true) && !pathOnly.endsWith(".mpd", ignoreCase = true)
+                    ) {
+                        triedProgressiveFallback = true
+                        currentMimeHint = null
+                        retryWithMime.invoke(null)
+                        return
+                    }
                 }
             }
             PlaybackDiagCenter.recordError("EXO", error.errorCodeName)
@@ -844,18 +1122,6 @@ object StreamPlayback {
             }
         }
 
-        private fun extractHttpStatusCode(error: Throwable?): Int? {
-            var cur = error
-            var depth = 0
-            while (cur != null && depth < 8) {
-                if (cur is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
-                    return cur.responseCode
-                }
-                cur = cur.cause
-                depth++
-            }
-            return null
-        }
         override fun onLoadCompleted(eventTime: AnalyticsListener.EventTime, loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData) {
             // t231: how much the loader actually pulled before giving up / stalling.
             loaderBytes += loadEventInfo.bytesLoaded
@@ -940,7 +1206,17 @@ object StreamPlayback {
         }
         override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
             if (!matches(eventTime)) return
-            if (isPlaying) confirmPlayable() else playableCheck?.cancel()
+            if (isPlaying) {
+                cadence.lastFrameElapsedMs = SystemClock.elapsedRealtime()
+                confirmPlayable()
+            } else {
+                playableCheck?.cancel()
+                if (sustainedPlayingSinceMs > 0L) {
+                    sustainedPlayingAccumMs += (SystemClock.elapsedRealtime() - sustainedPlayingSinceMs).coerceAtLeast(0L)
+                    sustainedPlayingSinceMs = 0L
+                }
+                sustainedCheck?.cancel()
+            }
         }
 
         override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {

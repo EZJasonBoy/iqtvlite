@@ -47,6 +47,16 @@ object PlaylistCache {
         }
     }
 
+    fun headerEpgUrl(context: Context, fileName: String): String? {
+        val file = File(context.filesDir, fileName)
+        if (!file.isFile) return null
+        return try {
+            file.useLines { HttpStreamAddress.findHeaderEpgUrl(it) }
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
     fun read(context: Context, fileName: String): String? {
         val file = File(context.filesDir, fileName)
         if (!file.exists()) return null

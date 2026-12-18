@@ -7,14 +7,10 @@ license.workspace = true
 description = "iqtvlite 集成测试：用真实形态的 fixture 验证协议层。"
 publish = false
 
-[dependencies]
+[dev-dependencies]
 iqtvlite-core = { workspace = true }
 iqtvlite-store = { workspace = true }
 iqtvlite-epg = { workspace = true }
-iqtvlite-player = { workspace = true }
-iqtvlite-tvfocus = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
-
-[dev-dependencies]
 tempfile = "3"

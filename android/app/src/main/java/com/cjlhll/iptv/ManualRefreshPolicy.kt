@@ -1,5 +1,8 @@
 package com.cjlhll.iptv
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 /**
  * t189 (MANUAL-POLICY-01 / SOURCE-SAVE-02): pure policy for the manual EPG refresh, the saved-source
  * flow and the "one network pass at a time" gate.
@@ -32,22 +35,25 @@ object ManualRefreshPolicy {
      * pass). Thread-safe because the scheduler touches it from IO coroutines.
      */
     class RefreshGate {
-        @Volatile
-        private var inFlight = false
+        private val lock = Mutex()
+        private data class Request(val sourceVersion: Long, val playlist: Boolean, val epg: Boolean)
+        private val pending = mutableSetOf<Request>()
 
-        /** @return true when this caller now owns the pass and must call [exit] when finished. */
-        @Synchronized
-        fun tryEnter(): Boolean {
-            if (inFlight) return false
-            inFlight = true
-            return true
+        fun tryEnter(): Boolean = lock.tryLock()
+        fun exit() = lock.unlock()
+        fun isInFlight(): Boolean = lock.isLocked
+
+        suspend fun afterCurrent(block: suspend () -> Unit) = lock.withLock { block() }
+
+        // Reserve before waiting. Repeated clicks share one pass, but a distinct task still runs.
+        suspend fun manual(sourceVersion: Long, playlist: Boolean, epg: Boolean, block: suspend () -> Unit) {
+            val request = Request(sourceVersion, playlist, epg)
+            if (!synchronized(pending) { pending.add(request) }) return
+            try {
+                afterCurrent(block)
+            } finally {
+                synchronized(pending) { pending.remove(request) }
+            }
         }
-
-        @Synchronized
-        fun exit() {
-            inFlight = false
-        }
-
-        fun isInFlight(): Boolean = inFlight
     }
 }

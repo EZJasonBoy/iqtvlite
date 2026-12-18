@@ -1,6 +1,7 @@
 package com.cjlhll.iptv
 
 import android.media.MediaFormat
+import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
@@ -12,6 +13,8 @@ import kotlin.math.abs
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class VideoCadence(private val mediaId: String) : VideoFrameMetadataListener {
     @Volatile var rendered = false
+    /** Elapsed-realtime timestamp of the most recent video frame delivered to the renderer. */
+    @Volatile var lastFrameElapsedMs = 0L
     val stable = MutableStateFlow<Float?>(null)
     private val tracker = FrameRateEstimator.PtsFrameRateTracker()
     private var candidate = 0f
@@ -22,6 +25,7 @@ internal class VideoCadence(private val mediaId: String) : VideoFrameMetadataLis
         presentationTimeUs: Long, releaseTimeNs: Long, format: Format, mediaFormat: MediaFormat?,
     ) {
         if (!rendered || !PlaybackSession.isCurrent(mediaId)) return
+        lastFrameElapsedMs = SystemClock.elapsedRealtime()
         if (lastFormat !== format) {
             lastFormat = format
             tracker.reset()

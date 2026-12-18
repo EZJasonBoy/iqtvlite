@@ -68,11 +68,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.Call
-import okhttp3.Request
 import tv.iqtvlite.app.R
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalTvMaterial3Api::class)
@@ -110,9 +107,8 @@ fun MainScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var requestGeneration by remember { mutableLongStateOf(0L) }
-    var sourceCall by remember { mutableStateOf<Call?>(null) }
     var sourceJob by remember { mutableStateOf<Job?>(null) }
-    DisposableEffect(Unit) { onDispose { sourceCall?.cancel(); sourceJob?.cancel() } }
+    DisposableEffect(Unit) { onDispose { sourceJob?.cancel() } }
 
     var lanUrl by remember { mutableStateOf<String?>(null) }
     var lanError by remember { mutableStateOf<String?>(null) }
@@ -151,7 +147,6 @@ fun MainScreen() {
                 userAgent = sourceUa,
             )
         }
-        sourceCall?.cancel()
         sourceJob?.cancel()
         requestGeneration += 1
         val generation = requestGeneration
@@ -168,30 +163,16 @@ fun MainScreen() {
                             ?: throw IOException("Local playlist not found")
                     }
                 } else {
-                    val client = NetUtil.okHttpClient.newBuilder()
-                        .callTimeout(30, TimeUnit.SECONDS)
-                        .build()
-                    val ua = sourceUa.ifBlank { Prefs.getGlobalUserAgent(context) }.ifBlank { HttpStreamAddress.DEFAULT_USER_AGENT }
-                    val reqBuilder = Request.Builder().url(trimmedUrl).header("User-Agent", ua)
-                    for ((k, v) in PlaylistSources.parseCustomHeaders(Prefs.getGlobalCustomHeaders(context))) {
-                        if (!k.equals("User-Agent", ignoreCase = true)) {
-                            reqBuilder.header(k, v)
-                        }
-                    }
-                    val call = client.newCall(reqBuilder.build())
-                    sourceCall = call
-                    withContext(Dispatchers.IO) {
-                        call.execute().use { response ->
-                            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                            response.body?.string() ?: throw IOException("empty response")
-                        }
-                    }
+                    PlaylistDownload.fetch(
+                        trimmedUrl, sourceUa.ifBlank { upsertItem.userAgent },
+                        Prefs.getGlobalUserAgent(context), Prefs.getGlobalCustomHeaders(context),
+                    )
                 }
-                val detectedEpg = HttpStreamAddress.extractM3uExtras(content).headerEpgUrl.orEmpty()
+                val (groups, detectedEpg) = withContext(Dispatchers.Default) {
+                    val playlist = M3uParser.parsePlaylist(content, trimmedUrl)
+                    ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
+                }
                 val effectiveEpg = trimmedEpg.ifBlank { detectedEpg }.ifBlank { Prefs.getEpgSource(context) }
-                val groups = withContext(Dispatchers.Default) {
-                    ChannelGrouper.group(M3uParser.parse(content, trimmedUrl))
-                }
                 if (generation != requestGeneration) return@launch
                 if (groups.isEmpty()) {
                     statusBanner = AppStrings.tr("未找到有效直播频道", "No valid channels found")
@@ -199,7 +180,8 @@ fun MainScreen() {
                     return@launch
                 }
                 val committed = withContext(Dispatchers.IO) {
-                    SourceStore.activate(context, upsertItem.copy(epgUrl = effectiveEpg), content, expectedVersion)
+                    SourceStore.activate(context, upsertItem.copy(epgUrl = effectiveEpg),
+                        content.takeUnless { PlaylistSources.isLocalSourceUrl(trimmedUrl) }, expectedVersion)
                 }
                 if (generation != requestGeneration) return@launch
                 if (!committed) throw IOException("Unable to save playlist cache")
@@ -234,7 +216,6 @@ fun MainScreen() {
             } finally {
                 if (generation == requestGeneration) {
                     isLoading = false
-                    sourceCall = null
                 }
             }
         }

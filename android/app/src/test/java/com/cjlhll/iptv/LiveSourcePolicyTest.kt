@@ -60,15 +60,26 @@ class LiveSourcePolicyTest {
     }
 
     @Test
-    fun staleWindowGetsOneFreshLivePositionBeforeOrdinaryRecovery() {
+    fun staleWindowGetsBoundedLiveEdgeRetriesBeforeOrdinaryRecovery() {
         val a = Channel("News", "https://example.test/live.m3u8")
         val owner = PlaybackIntent()
         val code = "ERROR_CODE_BEHIND_LIVE_WINDOW"
         fun fail() = owner.liveAttempts.onFailure(group(a), LiveSourcePolicy.line(a), code)
         assertEquals(LiveSourcePolicy.Recovery.LiveEdge, fail())
-        owner.prepared(MediaPlaybackRequest(a), "new-window")
+        assertEquals(0L, owner.liveAttempts.liveEdgeBackoffMs())
+        owner.prepared(MediaPlaybackRequest(a), "new-window-1")
+        assertEquals(LiveSourcePolicy.Recovery.LiveEdge, fail())
+        assertEquals(400L, owner.liveAttempts.liveEdgeBackoffMs())
+        owner.prepared(MediaPlaybackRequest(a), "new-window-2")
+        assertEquals(LiveSourcePolicy.Recovery.LiveEdge, fail())
+        assertEquals(1_000L, owner.liveAttempts.liveEdgeBackoffMs())
+        owner.prepared(MediaPlaybackRequest(a), "new-window-3")
         assertEquals(LiveSourcePolicy.Recovery.Refresh, fail())
         assertEquals(LiveSourcePolicy.Recovery.Stop, fail())
+        // Sustained healthy playback resets the live-edge budget so long sessions never die from repeated jumps.
+        owner.liveAttempts.onSustainedPlayback()
+        assertEquals(LiveSourcePolicy.Recovery.LiveEdge, fail())
+        assertEquals(0L, owner.liveAttempts.liveEdgeBackoffMs())
         owner.beginSelection()
         assertEquals(LiveSourcePolicy.Recovery.LiveEdge, fail())
     }
@@ -101,5 +112,80 @@ class LiveSourcePolicyTest {
         assertFalse(intent.isCurrent(a))
         assertTrue(intent.matches(b))
         assertEquals(ZapRebuildPolicy.Stage.NORMAL, intent.rebuildLadder.stageFor("a"))
+    }
+
+    @Test fun sustainedPlaybackResetsRecoveryBudgetForRecurringExpiringTokens() {
+        val a = Channel("CCTV-1", "https://example.test/live.m3u8?auth_key=1")
+        val line = LiveSourcePolicy.line(a)
+        val attempts = LiveSourcePolicy.Attempts()
+        // First 403 skips transient reload and refreshes tokens immediately
+        assertEquals(LiveSourcePolicy.Recovery.Refresh, attempts.onFailure(group(a), line, "ERROR_CODE_IO_BAD_HTTP_STATUS", 403))
+        // Immediate second 403 without sustained playback stops
+        assertEquals(LiveSourcePolicy.Recovery.Stop, attempts.onFailure(group(a), line, "ERROR_CODE_IO_BAD_HTTP_STATUS", 403))
+        // After sustained healthy playback, budget resets so the next rolling token expiry recovers cleanly
+        attempts.onSustainedPlayback()
+        assertEquals(LiveSourcePolicy.Recovery.Refresh, attempts.onFailure(group(a), line, "ERROR_CODE_IO_BAD_HTTP_STATUS", 403))
+    }
+
+    @Test fun transientMidPlaybackErrorReloadsBeforeFullPlaylistRefresh() {
+        val a = Channel("Movie", "https://example.test/live.flv")
+        val line = LiveSourcePolicy.line(a)
+        val attempts = LiveSourcePolicy.Attempts()
+        assertEquals(LiveSourcePolicy.Recovery.Reload, attempts.onFailure(group(a), line, "LIVE_STREAM_ENDED"))
+        assertEquals(LiveSourcePolicy.Recovery.Refresh, attempts.onFailure(group(a), line, "LIVE_STREAM_ENDED"))
+        assertEquals(LiveSourcePolicy.Recovery.Stop, attempts.onFailure(group(a), line, "LIVE_STREAM_ENDED"))
+    }
+
+    @Test fun multiLineChannelRefreshesPlaylistAfterAllLinesFailWithAuthExpiry() {
+        val a = Channel("CCTV-1", "https://example.test/a?auth_key=old")
+        val b = a.copy(url = "https://example.test/b?auth_key=old")
+        val g = group(a, b)
+        val attempts = LiveSourcePolicy.Attempts()
+        assertEquals(LiveSourcePolicy.Recovery.Switch(0, 1), attempts.onFailure(g, LiveSourcePolicy.line(a), "ERROR_CODE_IO_BAD_HTTP_STATUS", 403))
+        assertEquals(LiveSourcePolicy.Recovery.Refresh, attempts.onFailure(g, LiveSourcePolicy.line(b), "ERROR_CODE_IO_BAD_HTTP_STATUS", 403))
+    }
+
+    @Test fun liveLoadErrorPolicyFailsFastOnTerminalHttpCodesAndRetriesTransient() {
+        for (code in listOf(401, 403, 404, 410, 605)) {
+            assertTrue("HTTP $code should fail fast", StreamPlayback.LiveLoadErrorHandlingPolicy.isTerminalHttpStatus(code))
+        }
+        for (code in listOf(408, 429, 500, 502, 503, 504)) {
+            assertFalse("HTTP $code should allow retry backoff", StreamPlayback.LiveLoadErrorHandlingPolicy.isTerminalHttpStatus(code))
+        }
+    }
+
+    @Test fun redirected403RetryAppliesOnlyToCrossHostRedirects() {
+        val originReq = okhttp3.Request.Builder().url("https://redirector.example.test/live/1").build()
+        val edgeReq = okhttp3.Request.Builder().url("https://edge.cdn.example.test/src/test.flv").build()
+        val prior302 = okhttp3.Response.Builder()
+            .request(originReq)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(302)
+            .message("Found")
+            .build()
+        val crossHost403 = okhttp3.Response.Builder()
+            .request(edgeReq)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(403)
+            .message("Forbidden")
+            .priorResponse(prior302)
+            .build()
+        val direct403 = okhttp3.Response.Builder()
+            .request(originReq)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(403)
+            .message("Forbidden")
+            .build()
+        val sameHostRedirect403 = okhttp3.Response.Builder()
+            .request(originReq)
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(403)
+            .message("Forbidden")
+            .priorResponse(prior302)
+            .build()
+
+        assertTrue(StreamPlayback.shouldRetryRedirected403(originReq.url.host, crossHost403))
+        assertFalse(StreamPlayback.shouldRetryRedirected403(originReq.url.host, direct403))
+        assertFalse(StreamPlayback.shouldRetryRedirected403(originReq.url.host, sameHostRedirect403))
     }
 }

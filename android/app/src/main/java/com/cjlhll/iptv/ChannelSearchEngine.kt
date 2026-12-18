@@ -7,6 +7,7 @@ data class ChannelSearchResult(
     val groupIndex: Int,
     val channel: Channel,
     val channelNumber: Int,
+    val category: String? = channel.group,
 )
 
 /**
@@ -71,16 +72,16 @@ object ChannelSearchEngine {
     }
 
     fun row(index: Int, group: ChannelGroup) =
-        ChannelSearchResult(index, group.defaultChannel, index + 1)
+        ChannelSearchResult(index, group.defaultChannel, index + 1, group.defaultChannel.group ?: group.group)
 
     /** Input is the full playlist in dial order. Never derive a number from a stream URL. */
     class Index(groups: List<ChannelGroup>) {
-        private class Item(val result: ChannelSearchResult, group: ChannelGroup) {
+        private class Item(val result: ChannelSearchResult) {
             val number = result.channelNumber.toString()
             val title = result.channel.title.lowercase(Locale.US)
             val compact = title.filter(Char::isLetterOrDigit)
             val initials = pinyinInitials(title)
-            val category = (result.channel.group ?: group.group).orEmpty().lowercase(Locale.US)
+            val category = result.category.orEmpty().lowercase(Locale.US)
 
             fun rank(q: String, key: String): Int = when {
                 number == q -> 0
@@ -96,7 +97,9 @@ object ChannelSearchEngine {
             }
         }
 
-        private val items = groups.mapIndexed { i, group -> Item(row(i, group), group) }
+        private val items = groups.mapIndexed { i, group -> Item(row(i, group)) }
+
+        internal fun firstRows() = items.take(50).map { it.result }
 
         fun search(query: String, limit: Int = 60): List<ChannelSearchResult> {
             val q = query.trim().lowercase(Locale.US)
@@ -109,6 +112,27 @@ object ChannelSearchEngine {
                 if (rank >= 0 && buckets[rank].size < limit) buckets[rank].add(item.result)
             }
             return buckets.asSequence().flatten().take(limit).toList()
+        }
+    }
+
+    /** One index per open LAN console. Concurrent keystrokes share the same parse. */
+    internal class Session {
+        private var currentSource: String? = null
+        private var currentVersion = -1L
+        private var index: Index? = null
+
+        @Synchronized
+        fun search(source: String, version: Long, query: String, load: () -> List<ChannelGroup>): List<ChannelSearchResult> {
+            val active = index?.takeIf { source == currentSource && version == currentVersion } ?: run {
+                val groups = load()
+                if (groups.isEmpty()) return emptyList()
+                Index(groups).also {
+                    currentSource = source
+                    currentVersion = version
+                    index = it
+                }
+            }
+            return if (query.isBlank()) active.firstRows() else active.search(query)
         }
     }
 }

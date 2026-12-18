@@ -153,6 +153,11 @@ object HttpStreamAddress {
             .firstOrNull { it.isNotEmpty() }
     }
 
+    internal fun findHeaderEpgUrl(lines: Sequence<String>): String? =
+        lines.map { it.trimStart().removePrefix("\uFEFF").trimStart() }
+            .filter { it.startsWith("#EXTM3U", ignoreCase = true) }
+            .firstNotNullOfOrNull(::extractHeaderEpgUrl)
+
     fun extractM3uExtras(content: String): M3uExtras {
         var headerEpg: String? = null
         var headerCatchupMode: String? = null
@@ -164,7 +169,7 @@ object HttpStreamAddress {
         var currentExtGrp: String? = null
         var pendingExtinf = false
 
-        for (rawLine in content.lineSequence()) {
+        for (rawLine in content.removePrefix("\uFEFF").lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             when {

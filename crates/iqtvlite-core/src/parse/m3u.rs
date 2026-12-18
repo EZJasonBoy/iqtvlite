@@ -375,10 +375,8 @@ fn apply_entry_attrs(attrs: &[(String, String)], entry: &mut M3uEntry) {
             "adult" | "parent-code" => entry.adult = parse_bool(value).unwrap_or(false),
             "audio-track" => entry.audio_track = Some(value.clone()),
             "catchup" | "catchup-type" | "catchup-mode" => {
-                entry.catchup = Some(CatchupConfig {
-                    catchup_type: CatchupType::from_attr(value).unwrap_or_default(),
-                    ..Default::default()
-                })
+                let cfg = entry.catchup.get_or_insert_with(Default::default);
+                cfg.catchup_type = CatchupType::from_attr(value).unwrap_or_default();
             }
             "catchup-source" | "catchup-url" => {
                 let cfg = entry.catchup.get_or_insert_with(Default::default);
@@ -700,6 +698,18 @@ mod tests {
         let cfg = p.entries[0].catchup.as_ref().unwrap();
         assert_eq!(cfg.catchup_type, CatchupType::Shift);
         assert_eq!(cfg.days, Some(3));
+    }
+
+    #[test]
+    fn catchup_attribute_after_source_preserves_source_and_days() {
+        let input = "#EXTM3U\n\
+                     #EXTINF:-1 catchup-source=\"rtsp://1.2.3.4/TVOD/ch.smil?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}\" catchup-days=\"7\" catchup=\"default\",CCTV1\n\
+                     rtsp://1.2.3.4/PLTV/ch.smil\n";
+        let p = parse(input).unwrap();
+        let cfg = p.entries[0].catchup.as_ref().unwrap();
+        assert_eq!(cfg.catchup_type, CatchupType::Default);
+        assert_eq!(cfg.days, Some(7));
+        assert!(cfg.source.as_deref().unwrap().contains("playseek="));
     }
 
     #[test]

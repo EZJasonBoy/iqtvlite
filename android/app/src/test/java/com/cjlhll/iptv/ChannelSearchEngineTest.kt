@@ -5,6 +5,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChannelSearchEngineTest {
+    @Test fun consoleReusesIndexOnlyForTheSameSourceAndRevision() {
+        val session = ChannelSearchEngine.Session()
+        var loads = 0
+        fun query(source: String, version: Long, q: String) = session.search(source, version, q) {
+            loads++
+            if (source == "A") makeGroups() else makeGroups().reversed()
+        }
+        assertEquals(5, query("A", 1, "").size)
+        assertEquals(3, query("A", 1, "bjws").first().channelNumber)
+        assertEquals(1, query("A", 1, "cctv1").first().channelNumber)
+        assertEquals(1, loads)
+        // Both CCTV-16 and CCTV-1 match this prefix in playlist order.
+        assertEquals(listOf(1, 5), query("B", 1, "cctv1").map { it.channelNumber })
+        assertEquals(5, query("B", 1, "cctv1综合").single().channelNumber)
+        query("B", 2, "cctv1")
+        assertEquals(3, loads)
+    }
+
     private fun makeGroups(): List<ChannelGroup> {
         val channels = listOf(
             Channel(title = "CCTV-1 综合", url = "http://ex/1", group = "央视频道"),

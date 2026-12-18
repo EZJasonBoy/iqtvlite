@@ -2,30 +2,16 @@ package com.cjlhll.iptv
 
 import android.content.Context
 import android.util.Log
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 
 object BackgroundSourceUpdater {
     private const val TAG = "SourceRefresh"
-    // t50: revert the t42/t46 8s/12s defers — t45 showed it moved the CPU spike into the user-browsing
-    // window. Refresh immediately on IO (independent coroutines); the small EPG stagger only stops the
-    // two parses colliding at t=0.
-    private const val PLAYLIST_STARTUP_DELAY_MS = 0L
-    private const val EPG_STARTUP_DELAY_MS = 1_500L
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val httpClient = NetUtil.ipv4OkHttpClient
     private val playlistRefreshMutex = Mutex()
 
     data class PlaylistUpdate(val source: String, val version: Long, val groups: List<ChannelGroup>) {
@@ -57,39 +43,20 @@ object BackgroundSourceUpdater {
                         val groups = ChannelGrouper.group(M3uParser.parse(content, liveSource))
                         return@withContext if (groups.isEmpty()) null else PlaylistUpdate(liveSource, expectedVersion, groups)
                     }
-                    val activeUa = Prefs.getActiveSource(context)?.userAgent?.trim().orEmpty()
-                        .ifBlank { Prefs.getGlobalUserAgent(context).trim() }
-                        .ifBlank { HttpStreamAddress.DEFAULT_USER_AGENT }
-                    val reqBuilder = Request.Builder().url(liveSource)
-                    HttpStreamAddress.normalizeUserAgent(activeUa)?.let { reqBuilder.header("User-Agent", it) }
-                    for ((k, v) in PlaylistSources.parseCustomHeaders(Prefs.getGlobalCustomHeaders(context))) {
-                        if (!k.equals("User-Agent", ignoreCase = true)) {
-                            reqBuilder.header(k, v)
-                        }
+                    val content = PlaylistDownload.fetch(
+                        liveSource, Prefs.getActiveSource(context)?.userAgent.orEmpty(),
+                        Prefs.getGlobalUserAgent(context), Prefs.getGlobalCustomHeaders(context),
+                    )
+                    if (content.isBlank()) return@withContext null
+                    val playlist = M3uParser.parsePlaylist(content, liveSource)
+                    if (playlist.channels.isEmpty()) return@withContext null
+                    val groups = ChannelGrouper.group(playlist.channels)
+                    if (!SourceStore.commitBackground(context, expectedVersion, liveSource, content)) return@withContext null
+                    val detected = playlist.headerEpgUrl.orEmpty()
+                    if (detected.isNotBlank() && Prefs.getEpgSource(context).isBlank()) {
+                        Prefs.persistDetectedEpgForActiveSource(context, detected, expectedVersion + 1)
                     }
-                    val request = reqBuilder.build()
-                    httpClient.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            Log.w(TAG, "playlist download failed code=${response.code}")
-                            return@withContext null
-                        }
-                        val content = response.body?.string()
-                        if (content.isNullOrBlank()) {
-                            Log.w(TAG, "playlist download empty body")
-                            return@withContext null
-                        }
-                        val parsed = M3uParser.parse(content, liveSource)
-                        if (parsed.isEmpty()) return@withContext null
-                        val groups = ChannelGrouper.group(parsed)
-                        if (!SourceStore.commitBackground(context, expectedVersion, liveSource, content)) return@withContext null
-                        if (Prefs.getEpgSource(context).isBlank()) {
-                            val detected = HttpStreamAddress.extractM3uExtras(content).headerEpgUrl.orEmpty()
-                            if (detected.isNotBlank()) {
-                                Prefs.persistDetectedEpgForActiveSource(context, detected, expectedVersion + 1)
-                            }
-                        }
-                        PlaylistUpdate(liveSource, expectedVersion + 1, groups)
-                    }
+                    PlaylistUpdate(liveSource, expectedVersion + 1, groups)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -129,10 +96,7 @@ object BackgroundSourceUpdater {
         if (current.isNotBlank()) return current
         val fileName = Prefs.getPlaylistFileName(context)
             ?: Prefs.getLiveSource(context).takeIf { it.isNotBlank() }?.let { PlaylistCache.fileNameForSource(it) }
-        val cached = if (fileName != null) PlaylistCache.read(context, fileName).orEmpty() else ""
-        val detected = if (cached.isNotBlank()) {
-            HttpStreamAddress.extractM3uExtras(cached).headerEpgUrl.orEmpty().trim()
-        } else ""
+        val detected = fileName?.let { PlaylistCache.headerEpgUrl(context, it) }.orEmpty()
         if (detected.isNotBlank()) {
             Prefs.persistDetectedEpgForActiveSource(context, detected, version)
             return Prefs.getEpgSource(context).ifBlank { DEFAULT_FALLBACK_EPG_URL }
@@ -145,7 +109,6 @@ object BackgroundSourceUpdater {
             val result = EpgRepository.loadStructured(context, epgSource, forceRefresh = true)
             val data = result.dataOrNull
             if (data == null || !isEffectiveEpgMatch(context, epgSource)) return null
-            if (result.isNetworkSuccess) Prefs.setLastEpgUpdateTime(context, System.currentTimeMillis())
             if (result.isNetworkSuccess || result is EpgLoadResult.Alternate) _epgUpdated.emit(data)
             result
         } catch (e: Exception) {

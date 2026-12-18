@@ -123,6 +123,46 @@ class RtpMulticastAndDualStackTest {
     }
 
     @Test
+    fun netUtilOrderForConnectInterleavesFirstIpv6AndDemotesBrokenIpv6() {
+        val v4a = InetAddress.getByAddress("a.example", byteArrayOf(10, 0, 0, 1))
+        val v4b = InetAddress.getByAddress("a.example", byteArrayOf(10, 0, 0, 2))
+        val v6a = InetAddress.getByAddress(
+            "a.example",
+            byteArrayOf(0x20, 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1),
+        )
+        val v6b = InetAddress.getByAddress(
+            "a.example",
+            byteArrayOf(0x20, 0x01, 0x0d, 0xb8.toByte(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2),
+        )
+        val mixed = listOf(v4a, v6a, v4b, v6b)
+        NetUtil.resetIpv6HealthForTest()
+        try {
+            // Healthy IPV6_FIRST puts only 1 IPv6 probe before IPv4 so dead AAAA sets never burn past 8s watchdog.
+            assertEquals(
+                listOf(v6a, v4a, v4b, v6b),
+                NetUtil.orderForConnect(mixed, IpStackPreference.IPV6_FIRST, nowMs = 1_000L),
+            )
+            // After an IPv6 connect failure, IPv6 is temporarily demoted behind IPv4.
+            NetUtil.noteConnectFailed(v6a, nowMs = 1_000L)
+            assertTrue(NetUtil.isIpv6Penalized(nowMs = 2_000L))
+            assertEquals(
+                listOf(v4a, v4b, v6a, v6b),
+                NetUtil.orderForConnect(mixed, IpStackPreference.IPV6_FIRST, nowMs = 2_000L),
+            )
+            // After penalty expires or an IPv6 connect succeeds, IPv6 probe resumes.
+            assertEquals(
+                listOf(v6a, v4a, v4b, v6b),
+                NetUtil.orderForConnect(mixed, IpStackPreference.IPV6_FIRST, nowMs = 1_000L + NetUtil.IPV6_PENALTY_MS + 1L),
+            )
+            NetUtil.noteConnectFailed(v6a, nowMs = 10_000L)
+            NetUtil.noteConnectSucceeded(v6a)
+            assertFalse(NetUtil.isIpv6Penalized(nowMs = 10_500L))
+        } finally {
+            NetUtil.resetIpv6HealthForTest()
+        }
+    }
+
+    @Test
     fun selectSoftwareOnlyVideoDecodersRejects1080pCappedSwDecodersOn4k() {
         val mixed1080p = listOf(
             VideoDecoderCandidate("hw-hevc", "OMX.goke.video.decoder.hevc", softwareOnly = false, sizeSupported = true),

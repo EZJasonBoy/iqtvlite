@@ -1,5 +1,10 @@
 package com.cjlhll.iptv
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -7,6 +12,38 @@ import org.junit.Test
 
 /** t182: one manual EPG execution, source-save gating, single refresh path. */
 class ManualRefreshPolicyTest {
+    @Test
+    fun repeatedManualClicksCoalesceButOtherTasksWait() = runBlocking {
+        val gate = ManualRefreshPolicy.RefreshGate()
+        val passes = mutableListOf<String>()
+        fun submit(version: Long, epg: Boolean, label: String) = launch(start = CoroutineStart.UNDISPATCHED) {
+            gate.manual(version, !epg, epg) { passes.add(label) }
+        }
+        assertTrue(gate.tryEnter())
+        val jobs = listOf(
+            submit(1, true, "guide"), submit(1, true, "duplicate"),
+            submit(1, false, "playlist"), submit(2, true, "new source"),
+        )
+        assertTrue(passes.isEmpty())
+        gate.exit()
+        jobs.forEach { it.join() }
+        assertEquals(listOf("guide", "playlist", "new source"), passes)
+        assertFalse(gate.isInFlight())
+    }
+
+    @Test
+    fun cancelledWaiterReleasesItsReservation() = runBlocking {
+        val gate = ManualRefreshPolicy.RefreshGate()
+        assertTrue(gate.tryEnter())
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            gate.manual(1, true, true) { error("cancelled request ran") }
+        }.cancelAndJoin()
+        gate.exit()
+        var ran = false
+        gate.manual(1, true, true) { ran = true }
+        assertTrue(ran)
+    }
+
 
     @Test
     fun manualEpgRunsExactlyOnce() {

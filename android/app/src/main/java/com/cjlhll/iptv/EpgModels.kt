@@ -1,7 +1,6 @@
 package com.cjlhll.iptv
 
 import java.io.Serializable
-import java.util.concurrent.ConcurrentHashMap
 
 data class EpgProgram(
     val channelId: String,
@@ -15,51 +14,12 @@ data class EpgData(
     val programsByChannelId: Map<String, List<EpgProgram>>,
     val normalizedDisplayNameToChannelId: Map<String, String>
 ) : Serializable {
-    @Transient
-    private var resolvedChannelIdCache: ConcurrentHashMap<String, String>? = null
-
-    private fun channelIdCache(): ConcurrentHashMap<String, String> {
-        val existing = resolvedChannelIdCache
-        if (existing != null) return existing
-        val created = ConcurrentHashMap<String, String>()
-        resolvedChannelIdCache = created
-        return created
-    }
+    @Transient @Volatile private var index: EpgChannelIndex? = null
 
     fun resolveChannelId(channel: Channel): String? {
-        val key = channel.url
-        val cache = channelIdCache()
-        val cached = cache[key]
-        if (cached != null) return if (cached == NOT_FOUND) null else cached
-
-        val resolved = resolveChannelIdUncached(channel)
-        cache[key] = resolved ?: NOT_FOUND
-        return resolved
-    }
-
-    private fun resolveChannelIdUncached(channel: Channel): String? {
-        val tvgId = channel.tvgId?.trim().orEmpty()
-        if (tvgId.isNotEmpty()) {
-            if (programsByChannelId.containsKey(tvgId)) return tvgId
-            for (key in EpgNormalize.keys(tvgId)) {
-                val id = normalizedDisplayNameToChannelId[key]
-                if (id != null && programsByChannelId.containsKey(id)) return id
-            }
-        }
-
-        val tvgName = channel.tvgName?.trim().orEmpty()
-        if (tvgName.isNotEmpty()) {
-            for (key in EpgNormalize.keys(tvgName)) {
-                val id = normalizedDisplayNameToChannelId[key]
-                if (id != null && programsByChannelId.containsKey(id)) return id
-            }
-        }
-
-        for (key in EpgNormalize.keys(channel.title)) {
-            val id = normalizedDisplayNameToChannelId[key]
-            if (id != null && programsByChannelId.containsKey(id)) return id
-        }
-        return null
+        val current = index ?: EpgChannelIndex(programsByChannelId.keys, normalizedDisplayNameToChannelId)
+            .also { index = it }
+        return current.resolve(channel)
     }
 
     fun nowProgramTitle(channel: Channel, nowMillis: Long): String? {
@@ -148,9 +108,6 @@ data class EpgData(
         return !programsByChannelId[channelId].isNullOrEmpty()
     }
 
-    companion object {
-        private const val NOT_FOUND = "\u0000"
-    }
 }
 
 data class NowProgramUi(

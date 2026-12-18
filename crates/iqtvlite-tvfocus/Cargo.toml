@@ -8,4 +8,3 @@ description = "iqtvlite TV 焦点层：自研空间导航（Slint 没有内置�
 
 [dependencies]
 serde = { workspace = true }
-thiserror = { workspace = true }

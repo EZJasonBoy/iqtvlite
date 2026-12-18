@@ -11,9 +11,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 
 /**
  * t172 (F3): executes the playlist / EPG auto-update policy from [AutoUpdateConfig].
@@ -34,7 +31,6 @@ object AutoUpdateScheduler {
     private const val STARTUP_DELAY_MS = 10_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val mutex = Mutex()
 
     @Volatile private var started = false
     @Volatile private var startupDone = false
@@ -50,6 +46,7 @@ object AutoUpdateScheduler {
     }
 
     /** Idempotent: starts the policy loop once per process (never on the main thread). */
+    @Synchronized
     fun start(context: Context) {
         if (started) return
         started = true
@@ -79,8 +76,7 @@ object AutoUpdateScheduler {
     fun onSourceChanged(context: Context, playlistAlreadyFresh: Boolean = false) {
         val appContext = context.applicationContext
         scope.launch {
-            mutex.withLock {
-                if (!refreshGate.tryEnter()) return@withLock
+            refreshGate.afterCurrent {
                 startupDone = false
                 var allOk = true
                 var attempted = false
@@ -106,7 +102,6 @@ object AutoUpdateScheduler {
                     }
                 } finally {
                     startupDone = true
-                    refreshGate.exit()
                 }
                 val lang = Prefs.getAppLanguage(appContext)
                 _events.tryEmit(
@@ -124,10 +119,7 @@ object AutoUpdateScheduler {
     fun refreshNow(context: Context, playlist: Boolean, epg: Boolean) {
         val appContext = context.applicationContext
         scope.launch {
-            mutex.withLock {
-                // t189: a manual request must not stack on top of a running automatic/save pass.
-                if (!refreshGate.tryEnter()) return@withLock
-                try {
+            refreshGate.manual(SourceStore.currentVersion(appContext), playlist, epg) {
                 val lang = Prefs.getAppLanguage(appContext)
                 if (playlist) {
                     val ok = BackgroundSourceUpdater.refreshPlaylistUrgent(appContext)
@@ -148,9 +140,6 @@ object AutoUpdateScheduler {
                         else AppStrings.tr(lang, "EPG 更新失败", "EPG update failed")
                     )
                 }
-                } finally {
-                    refreshGate.exit()
-                }
             }
         }
     }
@@ -167,56 +156,51 @@ object AutoUpdateScheduler {
     fun isStartupDone(): Boolean = startupDone
 
     private suspend fun runDue(context: Context, startup: Boolean) {
-        if (refreshGate.isInFlight()) return
-        val playlistInterval = Prefs.getAutoUpdatePlaylist(context)
-        val epgInterval = Prefs.getAutoUpdateEpg(context)
-        val now = System.currentTimeMillis()
-        val firstPass = startup && !startupDone
+        if (!refreshGate.tryEnter()) return
+        try {
+            val playlistInterval = Prefs.getAutoUpdatePlaylist(context)
+            val epgInterval = Prefs.getAutoUpdateEpg(context)
+            val now = System.currentTimeMillis()
+            val firstPass = startup && !startupDone
 
-        val playlistDue = AutoUpdateConfig.shouldRefresh(
-            interval = playlistInterval,
-            lastSuccessAt = Prefs.getPlaylistLastSuccess(context),
-            lastFailureAt = Prefs.getPlaylistLastFailure(context),
-            failureCount = Prefs.getPlaylistFailCount(context),
-            startupRefreshDone = !firstPass,
-            now = now,
-        )
-        val epgDue = AutoUpdateConfig.shouldRefresh(
-            interval = epgInterval,
-            lastSuccessAt = Prefs.getLastEpgUpdateTime(context),
-            lastFailureAt = Prefs.getEpgLastFailure(context),
-            failureCount = Prefs.getEpgFailCount(context),
-            startupRefreshDone = !firstPass,
-            now = now,
-        )
-        if (!playlistDue && !epgDue) {
+            val playlistDue = AutoUpdateConfig.shouldRefresh(
+                interval = playlistInterval,
+                lastSuccessAt = Prefs.getPlaylistLastSuccess(context),
+                lastFailureAt = Prefs.getPlaylistLastFailure(context),
+                failureCount = Prefs.getPlaylistFailCount(context),
+                startupRefreshDone = !firstPass,
+                now = now,
+            )
+            val epgDue = AutoUpdateConfig.shouldRefresh(
+                interval = epgInterval,
+                lastSuccessAt = Prefs.getLastEpgUpdateTime(context),
+                lastFailureAt = Prefs.getEpgLastFailure(context),
+                failureCount = Prefs.getEpgFailCount(context),
+                startupRefreshDone = !firstPass,
+                now = now,
+            )
+            if (!playlistDue && !epgDue) {
+                if (startup) startupDone = true
+                return
+            }
+
+            if (playlistDue) {
+                Log.i(TAG, "playlist auto refresh (startup=$startup)")
+                val ok = BackgroundSourceUpdater.refreshPlaylistUrgent(context)
+                onPlaylistResult(context, ok)
+            }
+            if (epgDue) {
+                val source = BackgroundSourceUpdater.resolveOrDetectEpgSource(context)
+                if (source.isNotBlank()) {
+                    Log.i(TAG, "epg auto refresh (startup=$startup)")
+                    val data = BackgroundSourceUpdater.refreshEpg(context, source)
+                    onEpgResult(context, data?.isNetworkSuccess == true)
+                }
+            }
             if (startup) startupDone = true
-            return
+        } finally {
+            refreshGate.exit()
         }
-
-        mutex.withLock {
-            if (!refreshGate.tryEnter()) return@withLock
-            try {
-            withContext(Dispatchers.IO) {
-                if (playlistDue) {
-                    Log.i(TAG, "playlist auto refresh (startup=$startup)")
-                    val ok = BackgroundSourceUpdater.refreshPlaylistUrgent(context)
-                    onPlaylistResult(context, ok)
-                }
-                if (epgDue) {
-                    val source = BackgroundSourceUpdater.resolveOrDetectEpgSource(context)
-                    if (source.isNotBlank()) {
-                        Log.i(TAG, "epg auto refresh (startup=$startup)")
-                        val data = BackgroundSourceUpdater.refreshEpg(context, source)
-                        onEpgResult(context, data?.isNetworkSuccess == true)
-                    }
-                }
-            }
-            } finally {
-                refreshGate.exit()
-            }
-        }
-        if (startup) startupDone = true
     }
 
     private fun onPlaylistResult(context: Context, ok: Boolean) {

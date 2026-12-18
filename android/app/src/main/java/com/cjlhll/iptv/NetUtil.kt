@@ -1,10 +1,17 @@
 package com.cjlhll.iptv
 
+import okhttp3.Call
 import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.util.concurrent.TimeUnit
 
 enum class IpStackPreference(
     val id: String,
@@ -30,16 +37,81 @@ enum class IpStackPreference(
 }
 
 object NetUtil {
+    private const val CONNECT_TIMEOUT_SECONDS = 3L
+    private const val READ_TIMEOUT_SECONDS = 12L
+    internal const val IPV6_PENALTY_MS = 5L * 60_000L
+
     @Volatile
     private var stackPreference: IpStackPreference = IpStackPreference.IPV6_FIRST
 
     @Volatile
     private var dnsMode: DnsMode = DnsMode.SYSTEM
 
+    @Volatile
+    private var ipv6UnhealthyUntilMs: Long = 0L
+
     fun currentIpStackPreference(): IpStackPreference = stackPreference
 
     fun setIpStackPreference(preference: IpStackPreference) {
         stackPreference = preference
+        ipv6UnhealthyUntilMs = 0L
+    }
+
+    internal fun noteConnectFailed(address: InetAddress?, nowMs: Long = System.currentTimeMillis()) {
+        if (address is Inet6Address && !address.isLoopbackAddress) {
+            ipv6UnhealthyUntilMs = nowMs + IPV6_PENALTY_MS
+        }
+    }
+
+    internal fun noteConnectSucceeded(address: InetAddress?) {
+        if (address is Inet6Address && !address.isLoopbackAddress) {
+            ipv6UnhealthyUntilMs = 0L
+        }
+    }
+
+    internal fun resetIpv6HealthForTest() {
+        ipv6UnhealthyUntilMs = 0L
+    }
+
+    internal fun isIpv6Penalized(nowMs: Long = System.currentTimeMillis()): Boolean =
+        nowMs < ipv6UnhealthyUntilMs
+
+    /**
+     * Connect-time ordering used by [dualStackDns]:
+     * - If IPv6 recently failed TCP connect (e.g. ISP/box has a global IPv6 address with a blackholed
+     *   route), demote IPv6 behind IPv4 for [IPV6_PENALTY_MS] so streams connect immediately over IPv4.
+     * - Even before any failure is recorded under [IpStackPreference.IPV6_FIRST], try at most ONE
+     *   IPv6 address before IPv4 (`[v6[0], v4..., v6[1..]]`) so multiple dead AAAA records never burn
+     *   past the 8 s first-frame watchdog before trying IPv4.
+     */
+    internal fun orderForConnect(
+        addresses: List<InetAddress>,
+        preference: IpStackPreference = stackPreference,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<InetAddress> {
+        if (addresses.size <= 1) return addresses
+        if (preference == IpStackPreference.IPV4_FIRST || isIpv6Penalized(nowMs)) {
+            return orderAddresses(addresses, IpStackPreference.IPV4_FIRST)
+        }
+        val v6 = ArrayList<InetAddress>(addresses.size)
+        val v4 = ArrayList<InetAddress>(addresses.size)
+        val other = ArrayList<InetAddress>()
+        for (addr in addresses) {
+            when (addr) {
+                is Inet6Address -> v6.add(addr)
+                is Inet4Address -> v4.add(addr)
+                else -> other.add(addr)
+            }
+        }
+        if (v6.isEmpty() || v4.isEmpty()) {
+            return orderAddresses(addresses, preference)
+        }
+        val out = ArrayList<InetAddress>(addresses.size)
+        out.add(v6[0])
+        out.addAll(v4)
+        for (i in 1 until v6.size) out.add(v6[i])
+        out.addAll(other)
+        return out
     }
 
     fun currentDnsMode(): DnsMode = dnsMode
@@ -85,11 +157,17 @@ object NetUtil {
     /** Dual-stack DNS respecting DoH mode (with system fallback) and IPv6-first / IPv4-first ordering. */
     val dualStackDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            return DohResolver.resolve(
+            val effectivePref = if (stackPreference == IpStackPreference.IPV6_FIRST && isIpv6Penalized()) {
+                IpStackPreference.IPV4_FIRST
+            } else {
+                stackPreference
+            }
+            val resolved = DohResolver.resolve(
                 hostname = hostname,
                 mode = dnsMode,
-                pref = stackPreference,
+                pref = effectivePref,
             )
+            return orderForConnect(resolved, stackPreference)
         }
     }
 
@@ -100,10 +178,34 @@ object NetUtil {
         }
     }
 
+    private val ipv6HealthListener = object : EventListener() {
+        override fun connectFailed(
+            call: Call,
+            inetSocketAddress: InetSocketAddress,
+            proxy: Proxy,
+            protocol: Protocol?,
+            ioe: IOException,
+        ) {
+            noteConnectFailed(inetSocketAddress.address)
+        }
+
+        override fun connectEnd(
+            call: Call,
+            inetSocketAddress: InetSocketAddress,
+            proxy: Proxy,
+            protocol: Protocol?,
+        ) {
+            noteConnectSucceeded(inetSocketAddress.address)
+        }
+    }
+
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder().dns(dualStackDns)
+            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .eventListenerFactory { ipv6HealthListener }
             .addInterceptor { chain ->
                 val request = chain.request()
                 val withUa = if (request.header("User-Agent") == null) request.newBuilder()

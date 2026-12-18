@@ -882,8 +882,12 @@ class PlayerActivity : ComponentActivity() {
             }
             return rightAction
         }
-        if (resolved == null && !longPress && (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SETTINGS)) {
-            return RemoteAction.OPEN_SETTINGS
+        if (resolved == null && !longPress) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS -> return RemoteAction.OPEN_SETTINGS
+                KeyEvent.KEYCODE_MEDIA_REWIND -> return RemoteAction.SEEK_BACK
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> return RemoteAction.SEEK_FORWARD
+            }
         }
         return resolved
     }
@@ -1143,8 +1147,13 @@ fun VideoPlayerScreen(
 
     var catchupRequest by remember { mutableStateOf<CatchupPlayRequest?>(null) }
     var catchupPositionMs by remember { mutableLongStateOf(0L) }
+    var pendingCatchupSeekPosMs by remember { mutableStateOf<Long?>(null) }
+    var catchupServerSeekJob by remember { mutableStateOf<Job?>(null) }
     var isSeekOverlayVisible by remember { mutableStateOf(false) }
     var catchupSeekPingAt by remember { mutableLongStateOf(0L) }
+    DisposableEffect(Unit) {
+        onDispose { catchupServerSeekJob?.cancel() }
+    }
     var inlineUpdateState by remember { mutableStateOf<InlineUpdateState>(InlineUpdateState.Idle) }
     var settingsNotice by remember { mutableStateOf<String?>(null) }
     var settingsNoticeSeq by remember { mutableIntStateOf(0) }
@@ -1225,12 +1234,17 @@ fun VideoPlayerScreen(
         val p = player
         if (catchupRequest == null || p == null) {
             catchupPositionMs = 0L
+            pendingCatchupSeekPosMs = null
             return@LaunchedEffect
         }
         while (true) {
             val req = catchupRequest ?: break
             val total = (req.endMillis - req.startMillis).coerceAtLeast(1L)
-            catchupPositionMs = p.currentPosition.coerceIn(0L, total)
+            val pending = pendingCatchupSeekPosMs
+            if (pending == null) {
+                val baseOffset = (req.streamStartMillis - req.startMillis).coerceAtLeast(0L)
+                catchupPositionMs = (baseOffset + p.currentPosition.coerceAtLeast(0L)).coerceIn(0L, total)
+            }
             delay(500L)
         }
     }
@@ -1317,6 +1331,12 @@ fun VideoPlayerScreen(
                         LiveSourcePolicy.remember(context, group, line)
                         Prefs.setLastChannel(context, request.channel.url, request.channel.title)
                     }
+                }
+            },
+            onSustainedPlayback = { prepared ->
+                if (playbackIntent.isCurrent(prepared)) {
+                    playbackIntent.liveAttempts.onSustainedPlayback()
+                    playbackIntent.rebuildLadder.clear()
                 }
             },
             onFailure = { playbackErrorEvents.trySend(it) },
@@ -1799,12 +1819,39 @@ fun VideoPlayerScreen(
             val failedLine = LiveSourcePolicy.line(failed.request.channel)
             val groupIndex = if (playbackIntent.retainsUnlistedLive) null else groupIndexForLine(failedLine)
             val group = groupIndex?.let { channelGroups[it] }
-            val action = playbackIntent.liveAttempts.onFailure(group, failedLine, failure.errorCodeName)
-            if (action != LiveSourcePolicy.Recovery.LiveEdge) StreamSourceRacer.recordFailure(failed.endpoint)
+            val action = playbackIntent.liveAttempts.onFailure(group, failedLine, failure.errorCodeName, failure.httpStatusCode)
+            if (action != LiveSourcePolicy.Recovery.LiveEdge && action != LiveSourcePolicy.Recovery.Reload) {
+                StreamSourceRacer.recordFailure(failed.endpoint)
+            }
             when (action) {
                 LiveSourcePolicy.Recovery.LiveEdge -> {
                     // Reload the stream at its default live position without fetching the whole channel list.
-                    prepareRequest(p, failed.request, zapTracking = false)
+                    val backoffMs = playbackIntent.liveAttempts.liveEdgeBackoffMs()
+                    Log.i("IQTV-PLAY", "Behind live window -> live edge attempt=${playbackIntent.liveAttempts.liveEdgeAttempts} delayMs=$backoffMs")
+                    if (backoffMs <= 0L) {
+                        prepareRequest(p, failed.request, zapTracking = false)
+                    } else {
+                        recovery = launch(Dispatchers.Main) {
+                            delay(backoffMs)
+                            if (player === p && playbackIntent.isCurrent(failed) && p.currentMediaItem?.mediaId == failed.mediaId) {
+                                prepareRequest(p, failed.request, zapTracking = false)
+                            }
+                        }
+                    }
+                    continue
+                }
+                LiveSourcePolicy.Recovery.Reload -> {
+                    Log.i("IQTV-PLAY", "Live transient recovery code=${failure.errorCodeName} http=${failure.httpStatusCode}")
+                    if (failure.errorCodeName == "LIVE_PLAYBACK_STALLED") {
+                        rebuildPlayer(playerUsesSoftVideo)
+                    } else {
+                        recovery = launch(Dispatchers.Main) {
+                            delay(600L)
+                            if (player === p && playbackIntent.isCurrent(failed) && p.currentMediaItem?.mediaId == failed.mediaId) {
+                                prepareRequest(p, failed.request, zapTracking = false)
+                            }
+                        }
+                    }
                     continue
                 }
                 is LiveSourcePolicy.Recovery.Switch -> {
@@ -2010,6 +2057,8 @@ fun VideoPlayerScreen(
             ZapTrace.onZapRequested(ZapTrace.groupKey(groupIndex), selectedAt)
         }
         playbackIntent.beginSelection()
+        catchupServerSeekJob?.cancel()
+        pendingCatchupSeekPosMs = null
         catchupRequest = null
         currentGroupIndex = groupIndex
         currentVariantIndex = variantIndex
@@ -2210,7 +2259,7 @@ fun VideoPlayerScreen(
     val effectiveAspectMode = channelAspectOverride ?: videoAspectMode
     LaunchedEffect(effectiveAspectMode) { playerView.resizeMode = effectiveAspectMode.resizeModeValue }
 
-    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, appLanguage, inAppPipActive, audioOnlyMode, favoriteUrls, currentChannel) {
+    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, appLanguage, inAppPipActive, audioOnlyMode, favoriteUrls, currentChannel, catchupRequest) {
         buildList {
             add(
                 InfoCardQuickAction(
@@ -2219,6 +2268,25 @@ fun VideoPlayerScreen(
                     description = AppStrings.tr(appLanguage, "按拼音首字母 / 台名搜索频道", "Search channels"),
                 )
             )
+            if (catchupRequest != null || CatchupHelper.supportsCatchup(currentChannel)) {
+                val activeTimeshift = catchupRequest != null
+                add(
+                    InfoCardQuickAction(
+                        id = InfoCardQuickActionId.TIMESHIFT,
+                        label = if (activeTimeshift) {
+                            AppStrings.tr(appLanguage, "回直播", "Live")
+                        } else {
+                            AppStrings.tr(appLanguage, "时移", "Shift")
+                        },
+                        description = if (activeTimeshift) {
+                            AppStrings.tr(appLanguage, "返回当前直播", "Return to live")
+                        } else {
+                            AppStrings.tr(appLanguage, "直播时移（左右键拖进度）", "Live timeshift (Left/Right to scrub)")
+                        },
+                        active = activeTimeshift,
+                    )
+                )
+            }
             val isFav = currentChannel?.url?.let { it in favoriteUrls } == true
             add(
                 InfoCardQuickAction(
@@ -2299,9 +2367,65 @@ fun VideoPlayerScreen(
         }
     }
 
+    fun returnFromCatchupToLive(req: CatchupPlayRequest): Boolean {
+        catchupServerSeekJob?.cancel()
+        pendingCatchupSeekPosMs = null
+        val transition = playbackIntent.returnToLive(req, channelGroups) ?: return false
+        if (transition.groupIndex != null) {
+            playChannel(transition.request.channel)
+        } else {
+            catchupRequest = null
+            startPlayback(transition.request)
+        }
+        return true
+    }
+
+    fun startTimeshiftFromLive(channel: Channel, initialOffsetMs: Long = CatchupHelper.DEFAULT_TIMESHIFT_INITIAL_OFFSET_MS): Boolean {
+        val nowMs = System.currentTimeMillis()
+        val req = CatchupHelper.buildTimeshiftRequest(
+            channel = channel,
+            targetMs = nowMs - initialOffsetMs.coerceAtLeast(10_000L),
+            nowMs = nowMs,
+            lang = appLanguage,
+        ) ?: return false
+        catchupServerSeekJob?.cancel()
+        pendingCatchupSeekPosMs = null
+        catchupRetryCount = 0
+        val bound = PlaybackIntent.catchup(allChannels, req, playbackIntent.request) ?: return false
+        playbackIntent.beginSelection()
+        catchupRequest = req
+        catchupPositionMs = (req.streamStartMillis - req.startMillis).coerceAtLeast(0L)
+        catchupSeekPingAt = nowMs
+        startPlayback(bound, true)
+        return true
+    }
+
     fun triggerQuickAction(actionId: InfoCardQuickActionId) {
         when (actionId) {
             InfoCardQuickActionId.SEARCH -> uiController.openSearchDialog()
+            InfoCardQuickActionId.TIMESHIFT -> {
+                val activeCatchup = catchupRequest
+                if (activeCatchup != null) {
+                    returnFromCatchupToLive(activeCatchup)
+                    uiController.hideInfoCard()
+                } else {
+                    val ch = currentChannel ?: return
+                    if (startTimeshiftFromLive(ch)) {
+                        uiController.hideInfoCard()
+                        Toast.makeText(
+                            context,
+                            AppStrings.tr(appLanguage, "已进入时移：按左右键快进/快退，按返回键回直播", "Timeshift active: Left/Right to seek, Back for Live"),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            AppStrings.tr(appLanguage, "当前频道不支持时移", "Timeshift not supported for this channel"),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            }
             InfoCardQuickActionId.FAVORITE -> {
                 val ch = currentChannel ?: return
                 Prefs.toggleFavoriteUrl(context, ch.url)
@@ -2408,13 +2532,91 @@ fun VideoPlayerScreen(
         return true
     }
 
+    fun handleCatchupSeek(deltaMs: Long): Boolean {
+        val p = player ?: return false
+        val req = catchupRequest
+        if (req == null) {
+            val ch = currentChannel ?: return false
+            if (deltaMs >= 0L || !CatchupHelper.supportsCatchup(ch)) return false
+            return startTimeshiftFromLive(
+                ch,
+                maxOf(-deltaMs, CatchupHelper.DEFAULT_TIMESHIFT_INITIAL_OFFSET_MS),
+            )
+        }
+        val total = (req.endMillis - req.startMillis).coerceAtLeast(1L)
+        val baseOffset = pendingCatchupSeekPosMs
+            ?: ((req.streamStartMillis - req.startMillis).coerceAtLeast(0L) + p.currentPosition.coerceAtLeast(0L))
+        val targetOffset = (baseOffset + deltaMs).coerceIn(0L, total)
+        if (req.isTimeshift && deltaMs > 0L && targetOffset >= total - 5_000L) {
+            return returnFromCatchupToLive(req)
+        }
+        val streamBaseOffset = (req.streamStartMillis - req.startMillis).coerceAtLeast(0L)
+        val localPos = targetOffset - streamBaseOffset
+        val canDirectSeek = p.isCurrentMediaItemSeekable && localPos >= 0L &&
+            (p.duration <= 0L || localPos <= p.duration)
+        if (canDirectSeek) {
+            catchupServerSeekJob?.cancel()
+            pendingCatchupSeekPosMs = null
+            p.seekTo(localPos)
+            catchupSeekPingAt = System.currentTimeMillis()
+            catchupPositionMs = targetOffset
+            return true
+        }
+        // Server-side time seek for non-seekable IPTV catchup/timeshift streams (e.g. RTSP/HTTP-TS ?playseek=).
+        val owner = req.owner ?: allChannels.firstOrNull { it.url == req.liveUrl }
+            ?: return false
+        if (!CatchupHelper.supportsCatchup(owner)) return false
+        pendingCatchupSeekPosMs = targetOffset
+        catchupPositionMs = targetOffset
+        catchupSeekPingAt = System.currentTimeMillis()
+        catchupServerSeekJob?.cancel()
+        catchupServerSeekJob = scope.launch(Dispatchers.Main) {
+            delay(550L)
+            val latestReq = catchupRequest ?: return@launch
+            if (latestReq.liveUrl != req.liveUrl) return@launch
+            val newStartMillis = (latestReq.startMillis + targetOffset).coerceIn(
+                latestReq.startMillis,
+                (latestReq.endMillis - 5_000L).coerceAtLeast(latestReq.startMillis),
+            )
+            val nowMs = System.currentTimeMillis()
+            val newEndMillis = if (latestReq.isTimeshift) maxOf(latestReq.endMillis, nowMs) else latestReq.endMillis
+            val newUrl = CatchupHelper.buildCatchupUrl(
+                liveUrl = owner.url,
+                modeRaw = owner.catchupMode,
+                sourceTemplate = owner.catchupSource,
+                start = java.time.Instant.ofEpochMilli(newStartMillis),
+                stop = java.time.Instant.ofEpochMilli(newEndMillis),
+                now = java.time.Instant.ofEpochMilli(nowMs),
+            ) ?: run {
+                pendingCatchupSeekPosMs = null
+                return@launch
+            }
+            val updatedReq = latestReq.copy(
+                catchupUrl = newUrl,
+                endMillis = newEndMillis,
+                streamStartMillis = newStartMillis,
+            )
+            val bound = PlaybackIntent.catchup(allChannels, updatedReq, playbackIntent.request)
+                ?: run {
+                    pendingCatchupSeekPosMs = null
+                    return@launch
+                }
+            catchupRetryCount = 0
+            catchupRequest = updatedReq
+            pendingCatchupSeekPosMs = null
+            startPlayback(bound, true)
+        }
+        return true
+    }
+
     // 注册 Activity 回调（使用 rememberUpdatedState 保证始终读到最新状态，避免频繁 Dispose）
     val latestPlayGroupAuto = rememberUpdatedState(::playGroupAuto)
     val latestPlayLast = rememberUpdatedState(::playLastChannel)
     val latestChannelGroups = rememberUpdatedState(channelGroups)
     val latestCurrentGroupIdx = rememberUpdatedState(currentGroupIndex)
-    val latestPlayer = rememberUpdatedState(player)
     val latestCatchupReq = rememberUpdatedState(catchupRequest)
+    val latestCatchupSeek = rememberUpdatedState(::handleCatchupSeek)
+    val latestReturnToLive = rememberUpdatedState(::returnFromCatchupToLive)
     val latestCardRecent = rememberUpdatedState(cardRecentItems)
     val latestQuickActions = rememberUpdatedState(cardQuickActions)
     val latestTriggerQuickAction = rememberUpdatedState<(InfoCardQuickActionId) -> Unit> { triggerQuickAction(it) }
@@ -2453,27 +2655,10 @@ fun VideoPlayerScreen(
             true
         }
         playback.setOnPlayLastChannel { latestPlayLast.value() }
-        playback.setOnCatchupSeek { deltaMs ->
-            val p = latestPlayer.value ?: return@setOnCatchupSeek false
-            val req = latestCatchupReq.value ?: return@setOnCatchupSeek false
-            if (!p.isCurrentMediaItemSeekable) return@setOnCatchupSeek false
-            val total = (req.endMillis - req.startMillis).coerceAtLeast(1L)
-            val target = (p.currentPosition + deltaMs).coerceIn(0L, total)
-            p.seekTo(target)
-            catchupSeekPingAt = System.currentTimeMillis()
-            catchupPositionMs = target
-            true
-        }
+        playback.setOnCatchupSeek { deltaMs -> latestCatchupSeek.value(deltaMs) }
         playback.setOnReturnToLive {
             val req = latestCatchupReq.value ?: return@setOnReturnToLive false
-            val transition = playbackIntent.returnToLive(req, latestChannelGroups.value) ?: return@setOnReturnToLive false
-            if (transition.groupIndex != null) {
-                playChannel(transition.request.channel)
-            } else {
-                catchupRequest = null
-                startPlayback(transition.request)
-            }
-            true
+            latestReturnToLive.value(req)
         }
         infoCard.setOpenInfoCardFromOkController {
             val totalSlots = latestCardRecent.value.size + latestQuickActions.value.size
@@ -2615,33 +2800,15 @@ fun VideoPlayerScreen(
                 val expectedVersion = SourceStore.beginChange(context)
                 val fileName = PlaylistCache.fileNameForSource(source.url)
                 val cachedContent = withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) }
-                val fromNetwork: Boolean
-                val resolvedContent: String
-                if (cachedContent.isNullOrBlank()) {
-                    fromNetwork = true
-                    val client = NetUtil.okHttpClient.newBuilder()
-                        .callTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
-                        .build()
-                    val ua = source.userAgent.ifBlank { globalUserAgent }.ifBlank { HttpStreamAddress.DEFAULT_USER_AGENT }
-                    val reqBuilder = okhttp3.Request.Builder().url(source.url).header("User-Agent", ua)
-                    for ((k, v) in PlaylistSources.parseCustomHeaders(globalCustomHeaders)) {
-                        if (!k.equals("User-Agent", ignoreCase = true)) {
-                            reqBuilder.header(k, v)
-                        }
-                    }
-                    val req = reqBuilder.build()
-                    resolvedContent = withContext(Dispatchers.IO) {
-                        client.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) throw java.io.IOException("HTTP ${resp.code}")
-                            resp.body?.string() ?: throw java.io.IOException("empty response")
-                        }
-                    }
-                } else {
-                    fromNetwork = false
-                    resolvedContent = cachedContent
+                val fromNetwork = cachedContent.isNullOrBlank()
+                val resolvedContent = if (fromNetwork) {
+                    if (PlaylistSources.isLocalSourceUrl(source.url)) throw java.io.IOException("Local playlist not found")
+                    PlaylistDownload.fetch(source.url, source.userAgent, globalUserAgent, globalCustomHeaders)
+                } else cachedContent.orEmpty()
+                val (parsedGroups, detectedEpg) = withContext(Dispatchers.Default) {
+                    val playlist = M3uParser.parsePlaylist(resolvedContent, source.url)
+                    ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
                 }
-
-                val parsedGroups = parsePlaylist(resolvedContent, source.url)
                 if (parsedGroups.isEmpty()) {
                     Toast.makeText(
                         context,
@@ -2651,9 +2818,6 @@ fun VideoPlayerScreen(
                     return@launch
                 }
 
-                val detectedEpg = withContext(Dispatchers.Default) {
-                    HttpStreamAddress.extractM3uExtras(resolvedContent).headerEpgUrl.orEmpty()
-                }
                 val effectiveEpg = source.epgUrl.ifBlank { detectedEpg }
 
                 val committed = withContext(Dispatchers.IO) {
@@ -2694,14 +2858,14 @@ fun VideoPlayerScreen(
                     epgLoadFailed = false
                     epgVersion++
                     val cachedEpg = withContext(Dispatchers.IO) {
-                        EpgRepository.load(context, resolvedEpg, forceRefresh = false)
+                        EpgRepository.loadCached(context, resolvedEpg)
                     }
-                    if (BackgroundSourceUpdater.isEffectiveEpgMatch(context, resolvedEpg) && cachedEpg != null) {
-                        epgData = cachedEpg
-                        epgVersion++
-                    }
-                    if (epgUpdateOnPlaylistChange || cachedEpg == null) {
-                        requestManualEpg()
+                    if (BackgroundSourceUpdater.isEffectiveEpgMatch(context, resolvedEpg)) {
+                        if (cachedEpg != null) {
+                            epgData = cachedEpg
+                            epgVersion++
+                        }
+                        if (epgUpdateOnPlaylistChange || cachedEpg == null) requestManualEpg()
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -3846,7 +4010,15 @@ fun VideoPlayerScreen(
                 if (cleanTitle == ch.title) ch else ch.copy(title = cleanTitle)
             }
             val displayTitle = if (req != null) {
-                "${req.programTitle} (${AppStrings.tr(appLanguage, "回看中", "Catchup")})"
+                if (req.isTimeshift) {
+                    val behindSec = ((req.endMillis - (req.startMillis + catchupPositionMs)).coerceAtLeast(0L)) / 1000L
+                    val behindMin = behindSec / 60L
+                    val behindRemSec = behindSec % 60L
+                    val offsetText = "-%02d:%02d".format(behindMin, behindRemSec)
+                    "${req.programTitle} ($offsetText)"
+                } else {
+                    "${req.programTitle} (${AppStrings.tr(appLanguage, "回看中", "Catchup")})"
+                }
             } else {
                 if (currentLive.retainedOutsideList) null else displayChannel?.let { nowProgramByUrl[it.url]?.title }
             }

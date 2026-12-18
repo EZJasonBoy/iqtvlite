@@ -117,7 +117,12 @@ object Prefs {
     )
 
     private fun readLong(prefs: SharedPreferences, key: String, default: Long = 0L): Long =
-        (prefs.all[key] as? Number)?.toLong() ?: default
+        try {
+            prefs.getLong(key, default)
+        } catch (_: ClassCastException) {
+            // Older backups may contain Int values. Avoid copying the entire map on normal reads.
+            (prefs.all[key] as? Number)?.toLong() ?: default
+        }
 
     fun getLastEpgUpdateTime(context: Context): Long {
         return readLong(getPrefs(context), KEY_LAST_EPG_UPDATE_TIME, 0L)

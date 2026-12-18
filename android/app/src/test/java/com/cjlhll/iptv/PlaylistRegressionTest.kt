@@ -70,7 +70,9 @@ class PlaylistRegressionTest {
         assertTrue(CatchupHelper.available(ch, now - 86_400_000L, now, now))
         assertFalse(CatchupHelper.available(ch, now - 86_400_001L, now, now))
         assertFalse(CatchupHelper.available(ch, now - 2, now + 1, now))
-        assertFalse(CatchupHelper.available(ch.copy(catchupMode = "shift"), now - 2, now, now))
+        assertFalse(CatchupHelper.available(ch.copy(catchupMode = "unsupported"), now - 2, now, now))
+        assertFalse(CatchupHelper.available(ch.copy(catchupMode = "disabled"), now - 2, now, now))
+        assertTrue(CatchupHelper.available(ch.copy(catchupMode = "shift"), now - 2, now, now))
         assertFalse(CatchupHelper.available(ch.copy(catchupSource = ""), now - 2, now, now))
     }
 }

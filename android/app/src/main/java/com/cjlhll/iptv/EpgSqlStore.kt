@@ -4,7 +4,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 轻量级 SQLite EPG 索引库（彻底取代 22 秒冷启反序列化 + 50MB 堆常驻的 Java ObjectInputStream `.ser`）。
@@ -50,12 +49,8 @@ object EpgSqlStore {
     private const val TAG = "EpgSqlStore"
 
     @Volatile private var helper: EpgSqlHelper? = null
-    @Volatile private var cachedSource: String? = null
-    @Volatile private var aliasMap: Map<String, String> = emptyMap()
-    @Volatile private var knownChannelIds: Set<String> = emptySet()
+    @Volatile private var index = EpgChannelIndex(emptySet(), emptyMap())
     private val writeLock = Any()
-    private val resolvedIdCache = ConcurrentHashMap<String, String>()
-    private const val NOT_FOUND = "\u0000"
 
     private fun db(context: Context): SQLiteDatabase {
         val h = helper ?: synchronized(this) {
@@ -87,6 +82,8 @@ object EpgSqlStore {
         synchronized(writeLock) {
             if (!BackgroundSourceUpdater.isEffectiveEpgMatch(context, requestedSource)) return false
             val d = db(context)
+            val nextIndex: EpgChannelIndex
+            var count = 0
             d.beginTransaction()
             try {
                 val prevSource = d.rawQuery("SELECT v FROM meta WHERE k = 'source'", null).use { c ->
@@ -117,7 +114,6 @@ object EpgSqlStore {
                 val insProg = d.compileStatement(
                     "INSERT INTO programs(channel_id, start_ms, end_ms, title, offset_sec) VALUES(?, ?, ?, ?, ?)"
                 )
-                var count = 0
                 for ((chId, list) in data.programsByChannelId) {
                     val freshList = list.filter { it.endMillis >= cutoffMs }
                     if (freshList.isEmpty()) continue
@@ -158,16 +154,16 @@ object EpgSqlStore {
                     while (c.moveToNext()) ids.add(c.getString(0))
                 }
 
+                check(count > 0) { "No guide entries within retention window" }
+                if (!BackgroundSourceUpdater.isEffectiveEpgMatch(context, requestedSource)) return false
+                nextIndex = EpgChannelIndex(ids, HashMap(data.normalizedDisplayNameToChannelId), source)
                 d.setTransactionSuccessful()
-                cachedSource = source
-                aliasMap = HashMap(data.normalizedDisplayNameToChannelId)
-                knownChannelIds = ids
-                resolvedIdCache.clear()
-                Log.i(TAG, "saved programs=$count aliases=${aliasMap.size} retentionDays=$retentionDays in ${System.currentTimeMillis() - t0}ms")
-                return true
             } finally {
                 d.endTransaction()
             }
+            index = nextIndex
+            Log.i(TAG, "saved programs=$count retentionDays=$retentionDays in ${System.currentTimeMillis() - t0}ms")
+            return true
         }
     }
 
@@ -185,18 +181,22 @@ object EpgSqlStore {
                     d.endTransaction()
                 }
             }
-            cachedSource = null
-            aliasMap = emptyMap()
-            knownChannelIds = emptySet()
-            resolvedIdCache.clear()
+            index = EpgChannelIndex(emptySet(), emptyMap())
         }
     }
 
     /** 仅加载极轻量的别名表 + 频道 ID 集合到内存（<1MB，<20ms），不加载任何节目对象。 */
     fun ensureIndexLoaded(context: Context, source: String): Boolean {
         if (source.isBlank()) return false
-        if (cachedSource == source && knownChannelIds.isNotEmpty()) return true
-        if (!hasSource(context, source)) return false
+        if (index.source == source) return true
+        return synchronized(writeLock) {
+            if (index.source == source) return true
+            if (!hasSource(context, source)) return false
+            loadIndex(context, source)
+        }
+    }
+
+    private fun loadIndex(context: Context, source: String): Boolean {
         return runCatching {
             val d = db(context)
             val aliases = HashMap<String, String>(1024)
@@ -211,50 +211,9 @@ object EpgSqlStore {
                     ids.add(c.getString(0))
                 }
             }
-            aliasMap = aliases
-            knownChannelIds = ids
-            cachedSource = source
-            resolvedIdCache.clear()
+            if (ids.isNotEmpty()) index = EpgChannelIndex(ids, aliases, source)
             ids.isNotEmpty()
         }.getOrDefault(false)
-    }
-
-    private val trailingQualityRegex = Regex("""(?i)[\s\-_]*(4K|8K|UHD|FHD|HD|SD|1080P|720P|50FPS|60FPS|HDR|超高清|超清|高清|蓝光|标清)+$""")
-
-    fun resolveChannelId(channel: Channel): String? {
-        val ids = knownChannelIds
-        if (ids.isEmpty()) return null
-        val key = "${channel.url}|${channel.title}|${channel.tvgId.orEmpty()}"
-        resolvedIdCache[key]?.let { return if (it == NOT_FOUND) null else it }
-        val aliases = aliasMap
-        val resolved = resolveUncached(channel, ids, aliases)
-        resolvedIdCache[key] = resolved ?: NOT_FOUND
-        return resolved
-    }
-
-    private fun lookupAliases(raw: String, ids: Set<String>, aliases: Map<String, String>): String? {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed in ids) return trimmed
-        for (k in EpgNormalize.keys(trimmed)) {
-            val id = aliases[k]
-            if (id != null && id in ids) return id
-        }
-        val stripped = trailingQualityRegex.replace(trimmed, "").trim()
-        if (stripped.isNotEmpty() && stripped != trimmed) {
-            if (stripped in ids) return stripped
-            for (k in EpgNormalize.keys(stripped)) {
-                val id = aliases[k]
-                if (id != null && id in ids) return id
-            }
-        }
-        return null
-    }
-
-    private fun resolveUncached(channel: Channel, ids: Set<String>, aliases: Map<String, String>): String? {
-        channel.tvgId?.let { lookupAliases(it, ids, aliases)?.let { id -> return id } }
-        channel.tvgName?.let { lookupAliases(it, ids, aliases)?.let { id -> return id } }
-        return lookupAliases(channel.title, ids, aliases)
     }
 
     // Drive both indexed seeks from the requested channels. At most one result per station.
@@ -274,14 +233,16 @@ object EpgSqlStore {
     }
 
     fun queryNowPrograms(context: Context, groups: List<ChannelGroup>, nowMillis: Long): Map<String, NowProgramUi> {
-        if (groups.isEmpty() || knownChannelIds.isEmpty()) return emptyMap()
+        val snapshot = index
+        if (groups.isEmpty() || snapshot.ids.isEmpty()) return emptyMap()
         val offset = Prefs.getEpgOffsetMinutes(context).toLong() * 60_000L
         val now = (nowMillis - offset).toString()
         val end = (nowMillis - offset + 6L * 3600_000L).toString()
         return runCatching {
             val d = db(context)
             val byId = HashMap<String, NowProgramUi>()
-            val ids = groups.mapNotNull { resolveChannelId(it.defaultChannel) }.distinct()
+            val groupIds = groups.map { snapshot.resolve(it.defaultChannel) }
+            val ids = groupIds.filterNotNull().distinct()
             for (batch in ids.chunked(400)) {
                 val args = (batch + listOf(now, now, now, end)).toTypedArray()
                 d.rawQuery(nowQuery(batch.size), args).use { c ->
@@ -299,9 +260,10 @@ object EpgSqlStore {
                     }
                 }
             }
+            if (snapshot !== index) return emptyMap()
             buildMap {
-                for (group in groups) {
-                    val ui = byId[resolveChannelId(group.defaultChannel)] ?: continue
+                for ((i, group) in groups.withIndex()) {
+                    val ui = byId[groupIds[i]] ?: continue
                     for (variant in group.variants) put(variant.channel.url, ui)
                 }
             }
@@ -310,7 +272,8 @@ object EpgSqlStore {
 
     /** 按需查询单个聚焦频道的完整节目单（<2ms）。 */
     fun queryChannelPrograms(context: Context, channel: Channel): List<EpgProgram> {
-        val chId = resolveChannelId(channel) ?: return emptyList()
+        val snapshot = index
+        val chId = snapshot.resolve(channel) ?: return emptyList()
         val offsetMs = Prefs.getEpgOffsetMinutes(context).toLong() * 60_000L
         return runCatching {
             val d = db(context)
@@ -331,7 +294,7 @@ object EpgSqlStore {
                     )
                 }
             }
-            out
+            if (snapshot === index) out else emptyList()
         }.getOrDefault(emptyList())
     }
 }

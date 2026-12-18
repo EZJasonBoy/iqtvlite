@@ -73,6 +73,7 @@ import kotlin.math.sin
 enum class InfoCardQuickActionId {
     SEARCH,
     SOURCE,
+    TIMESHIFT,
     FAVORITE,
     ASPECT,
     AUDIO,
@@ -886,6 +887,25 @@ private fun QuickActionGlyph(
                 drawLine(tint, Offset(w * 0.66f, y1 - h * 0.16f), Offset(w * 0.84f, y1), strokeWidth = stroke.width, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.16f, y2), Offset(w * 0.84f, y2), strokeWidth = stroke.width, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.34f, y2 + h * 0.16f), Offset(w * 0.16f, y2), strokeWidth = stroke.width, cap = StrokeCap.Round)
+            }
+            InfoCardQuickActionId.TIMESHIFT -> {
+                // 逆时针时钟回溯箭头（时移/回看）
+                val cx = w * 0.52f
+                val cy = h * 0.52f
+                val r = w * 0.34f
+                drawArc(
+                    color = tint,
+                    startAngle = -60f,
+                    sweepAngle = 285f,
+                    useCenter = false,
+                    topLeft = Offset(cx - r, cy - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = stroke,
+                )
+                drawLine(tint, Offset(w * 0.16f, h * 0.30f), Offset(w * 0.24f, h * 0.44f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(w * 0.36f, h * 0.36f), Offset(w * 0.24f, h * 0.44f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(cx, cy), Offset(cx, cy - r * 0.52f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawLine(tint, Offset(cx, cy), Offset(cx + r * 0.42f, cy + r * 0.22f), strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
             InfoCardQuickActionId.FAVORITE -> {
                 // 五角星收藏图标

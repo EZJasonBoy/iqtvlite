@@ -7,7 +7,11 @@ import tv.iqtvlite.app.RustBridge
 
 /** Production parser: Rust owns M3U syntax and stable source/channel IDs. */
 object M3uParser {
-    fun parse(content: String, source: String = ""): List<Channel> {
+    internal data class Playlist(val channels: List<Channel>, val headerEpgUrl: String?)
+
+    fun parse(content: String, source: String = ""): List<Channel> = parsePlaylist(content, source).channels
+
+    internal fun parsePlaylist(content: String, source: String): Playlist {
         val sourceId = RustBridge.stableId(0L, source)
         val result = JSONObject(RustBridge.parseM3u(content, sourceId))
         require(result.optBoolean("ok")) { result.optString("error", "播放列表解析失败") }
@@ -22,7 +26,7 @@ object M3uParser {
             counts[id] = (counts[id] ?: 0) + 1
         }
         val copies = HashMap<Long, Int>()
-        return buildList {
+        val channels = buildList {
             for (i in 0 until rows.length()) {
                 val row = rows.getJSONObject(i)
                 fun text(key: String): String? = if (row.isNull(key)) null else row.optString(key).takeIf { it.isNotBlank() }
@@ -92,6 +96,7 @@ object M3uParser {
                 }
             }
         }
+        return Playlist(channels, m3uExtras.headerEpgUrl)
     }
     internal fun parseResponseTimeMs(raw: String?): Int? = raw?.trim()?.lowercase()?.removeSuffix("ms")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
 }

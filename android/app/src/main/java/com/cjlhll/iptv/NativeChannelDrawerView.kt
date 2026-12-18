@@ -1186,10 +1186,22 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
     private fun applyLoadedPrograms(ch: Channel, programs: List<EpgProgram>) {
         loadedEpgChannelUrl = ch.url
-        loadedEpgAllPrograms = programs
         programsChannelTitleView.text = ch.title
 
-        if (programs.isEmpty()) {
+        val epgSettled = !snapshot.epgSourceConfigured || snapshot.epgLoadFailed || snapshot.epgVersion > 0
+        val effectivePrograms = if (programs.isEmpty() && epgSettled && CatchupHelper.supportsCatchup(ch)) {
+            CatchupHelper.generateHourlyFallbackPrograms(
+                channel = ch,
+                nowMs = System.currentTimeMillis(),
+                zoneId = ZoneId.systemDefault(),
+                lang = snapshot.lang,
+            )
+        } else {
+            programs
+        }
+        loadedEpgAllPrograms = effectivePrograms
+
+        if (effectivePrograms.isEmpty()) {
             val emptyHint = when {
                 !snapshot.epgSourceConfigured -> t("未配置 EPG 源", "No EPG configured")
                 snapshot.epgLoadFailed -> t("节目单加载失败", "Failed to load EPG")
@@ -1202,7 +1214,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
         val localZone = ZoneId.systemDefault()
         val today = LocalDate.now(localZone)
-        val dates = programs
+        val dates = effectivePrograms
             .map { Instant.ofEpochMilli(it.startMillis).atZone(localZone).toLocalDate() }
             .distinct()
             .sorted()
@@ -1224,7 +1236,13 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
         visibleDatePrograms = dayPrograms
 
-        programsSubtitleView.text = formatLocalDateLabel(date, localZone)
+        val isHourlyFallback = loadedEpgAllPrograms.firstOrNull()?.channelId == CatchupHelper.FALLBACK_HOURLY_CHANNEL_ID
+        val dateLabel = formatLocalDateLabel(date, localZone)
+        programsSubtitleView.text = if (isHourlyFallback) {
+            "$dateLabel · ${t("按小时回看", "Hourly Archive")}"
+        } else {
+            dateLabel
+        }
 
         if (dayPrograms.isEmpty()) {
             programsEmptyView.text = t("当日暂无节目", "No programs today")

@@ -8,9 +8,8 @@ description = "iqtvlite EPG 层：频道匹配算法、节目单同步调度、�
 
 [dependencies]
 iqtvlite-core = { workspace = true }
-iqtvlite-store = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-tracing = { workspace = true }
 unicode-normalization = "0.1"
+
+[dev-dependencies]
+serde_json = { workspace = true }

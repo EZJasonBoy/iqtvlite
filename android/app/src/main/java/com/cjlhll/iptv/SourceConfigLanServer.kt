@@ -92,8 +92,22 @@ class SourceConfigLanServer(
 
         override fun serve(session: IHTTPSession): Response {
             val path = (session.uri ?: "/").lowercase(Locale.US)
+            if (!isAllowedOrigin(session)) {
+                return plainHeaders(newFixedLengthResponse(Response.Status.FORBIDDEN, "application/json; charset=utf-8",
+                    JSONObject().put("ok", false).put("error", "Cross-origin request rejected").toString()))
+            }
             if (session.method == Method.OPTIONS) {
-                return cors(newFixedLengthResponse(Response.Status.OK, "text/plain", ""))
+                return sameOriginCors(session, newFixedLengthResponse(Response.Status.OK, "text/plain", ""))
+            }
+            if (session.method == Method.POST) {
+                val contentLength = session.headers["content-length"]?.trim()?.toLongOrNull() ?: 0L
+                if (contentLength > MAX_BODY_BYTES) {
+                    return plainHeaders(newFixedLengthResponse(
+                        Response.Status.PAYLOAD_TOO_LARGE,
+                        "application/json; charset=utf-8",
+                        JSONObject().put("ok", false).put("error", "请求体过大").toString(),
+                    ))
+                }
             }
 
             return when {
@@ -386,19 +400,29 @@ class SourceConfigLanServer(
             val sanitized = if (updated.any { it.enabled }) updated else {
                 updated.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
             }
-            if (playNow) Prefs.saveCatalog(appContext, sanitized)
-            else Prefs.saveSources(appContext, sanitized, activeId.ifBlank { null })
-            onStateChanged()
-
-            if (playNow) {
-                val active = PlaylistSources.activeSource(sanitized, activeId)
-                if (active != null) {
-                    if (onSwitchAndPlay != null) {
-                        onSwitchAndPlay.invoke(active)
-                    } else {
-                        onPush(active.url, active.epgUrl)
-                    }
+            val prevActive = Prefs.getActiveSource(appContext)
+            val resolvedActive = PlaylistSources.activeSource(sanitized, activeId)
+            val activeChanged = resolvedActive != null && (
+                prevActive == null || prevActive.id != resolvedActive.id || prevActive.url != resolvedActive.url
+            )
+            val shouldActivate = playNow || activeChanged
+            if (shouldActivate && resolvedActive != null) {
+                // Keep catalog updated while letting the validated switch path commit active source + cache + version atomically.
+                Prefs.saveCatalog(appContext, sanitized)
+                onStateChanged()
+                if (onSwitchAndPlay != null) {
+                    onSwitchAndPlay.invoke(resolvedActive)
+                } else {
+                    onPush(resolvedActive.url, resolvedActive.epgUrl)
                 }
+            } else {
+                Prefs.saveCatalog(appContext, sanitized)
+                if (resolvedActive != null && prevActive != null &&
+                    resolvedActive.id == prevActive.id && resolvedActive.epgUrl != prevActive.epgUrl
+                ) {
+                    Prefs.setEpgSource(appContext, resolvedActive.epgUrl)
+                }
+                onStateChanged()
             }
             return jsonOk(JSONObject().put("ok", true).put("state", buildStateJson()).toString())
         }
@@ -410,13 +434,21 @@ class SourceConfigLanServer(
             if (current.size <= 1) return jsonError("至少需要保留 1 个播放源")
             val remaining = PlaylistSources.remove(current, id)
             if (remaining.isEmpty()) return jsonError("至少需要保留 1 个播放源")
-            val nextActive = Prefs.getActiveSourceId(appContext).takeIf { aid -> remaining.any { it.id == aid } }
-                ?: remaining.first().id
+            val prevActiveId = Prefs.getActiveSourceId(appContext)
+            val deletedActive = prevActiveId == id || remaining.none { it.id == prevActiveId }
             val sanitized = if (remaining.any { it.enabled }) remaining else {
                 remaining.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
             }
-            Prefs.saveSources(appContext, sanitized, nextActive)
+            Prefs.saveCatalog(appContext, sanitized)
             onStateChanged()
+            if (deletedActive) {
+                val fallback = sanitized.firstOrNull { it.enabled } ?: sanitized.first()
+                if (onSwitchAndPlay != null) {
+                    onSwitchAndPlay.invoke(fallback)
+                } else {
+                    onPush(fallback.url, fallback.epgUrl)
+                }
+            }
             return jsonOk(JSONObject().put("ok", true).put("state", buildStateJson()).toString())
         }
 
@@ -435,10 +467,11 @@ class SourceConfigLanServer(
             val id = PlaylistSources.newId("local:${System.currentTimeMillis()}:$cleanBaseName")
             val localUrl = "${PlaylistSources.LOCAL_SOURCE_PREFIX}${id}.m3u"
 
-            val parsed = runCatching { M3uParser.parse(content, localUrl) }.getOrNull().orEmpty()
+            val playlist = runCatching { M3uParser.parsePlaylist(content, localUrl) }.getOrNull()
+            val parsed = playlist?.channels.orEmpty()
             if (parsed.isEmpty()) return jsonError("未在上传文件中解析到有效频道（请检查 M3U / TXT 格式）")
 
-            val detectedEpg = HttpStreamAddress.extractM3uExtras(content).headerEpgUrl.orEmpty()
+            val detectedEpg = playlist?.headerEpgUrl.orEmpty()
             val effectiveEpg = requestedEpg.ifBlank { detectedEpg }.ifBlank { Prefs.getEpgSource(appContext) }
 
             val item = PlaylistSource(
@@ -470,23 +503,22 @@ class SourceConfigLanServer(
             )
         }
 
+        private val searchSession = ChannelSearchEngine.Session()
+
         private fun handleChannelsSearch(session: IHTTPSession): Response {
             val query = session.parameters["q"]?.firstOrNull().orEmpty().trim()
-            val active = Prefs.getActiveSource(appContext)
-            val liveSource = active?.url ?: Prefs.getLiveSource(appContext)
-            val fileName = Prefs.getPlaylistFileName(appContext)
-                ?: liveSource.takeIf { it.isNotBlank() }?.let { PlaylistCache.fileNameForSource(it) }
-            val content = fileName?.let { PlaylistCache.read(appContext, it) }.orEmpty()
-            if (content.isBlank()) {
-                return jsonOk(JSONObject().put("ok", true).put("channels", JSONArray()).toString())
+            val version = SourceStore.currentVersion(appContext)
+            val liveSource = Prefs.getLiveSource(appContext)
+            val results = searchSession.search(liveSource, version, query) {
+                val fileName = liveSource.takeIf { it.isNotBlank() }?.let(PlaylistCache::fileNameForSource)
+                    ?: Prefs.getPlaylistFileName(appContext) ?: return@search emptyList()
+                runCatching {
+                    val content = PlaylistCache.read(appContext, fileName) ?: return@search emptyList()
+                    ChannelGrouper.group(M3uParser.parse(content, liveSource))
+                }.getOrDefault(emptyList())
             }
-            val groups = runCatching {
-                ChannelGrouper.group(M3uParser.parse(content, liveSource))
-            }.getOrDefault(emptyList())
-            val results = if (query.isEmpty()) {
-                groups.take(50).mapIndexed(ChannelSearchEngine::row)
-            } else {
-                ChannelSearchEngine.Index(groups).search(query)
+            if (version != SourceStore.currentVersion(appContext) || liveSource != Prefs.getLiveSource(appContext)) {
+                return jsonOk(JSONObject().put("ok", true).put("channels", JSONArray()).toString())
             }
             val arr = JSONArray().apply {
                 results.forEach { item ->
@@ -494,7 +526,7 @@ class SourceConfigLanServer(
                         JSONObject().apply {
                             put("number", item.channelNumber)
                             put("title", item.channel.title)
-                            put("group", item.channel.group ?: groups[item.groupIndex].group.orEmpty())
+                            put("group", item.category.orEmpty())
                             put("url", item.channel.url)
                         }
                     )
@@ -615,10 +647,10 @@ class SourceConfigLanServer(
         }
 
         private fun jsonOk(body: String): Response =
-            cors(newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", body))
+            plainHeaders(newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", body))
 
         private fun jsonError(msg: String): Response =
-            cors(
+            plainHeaders(
                 newFixedLengthResponse(
                     Response.Status.BAD_REQUEST,
                     "application/json; charset=utf-8",
@@ -626,12 +658,48 @@ class SourceConfigLanServer(
                 )
             )
 
-        private fun cors(response: Response): Response {
-            response.addHeader("Access-Control-Allow-Origin", "*")
-            response.addHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-            response.addHeader("Access-Control-Allow-Headers", "Content-Type")
+        private fun cors(response: Response): Response = plainHeaders(response)
+
+        private fun plainHeaders(response: Response): Response {
             response.addHeader("Cache-Control", "no-store")
+            response.addHeader("X-Content-Type-Options", "nosniff")
             return response
+        }
+
+        private fun sameOriginCors(session: IHTTPSession, response: Response): Response {
+            val origin = session.headers["origin"]?.trim()
+            if (!origin.isNullOrEmpty() && isAllowedOrigin(session)) {
+                response.addHeader("Access-Control-Allow-Origin", origin)
+                response.addHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+                response.addHeader("Access-Control-Allow-Headers", "Content-Type")
+                response.addHeader("Vary", "Origin")
+            }
+            return plainHeaders(response)
+        }
+
+        private fun isAllowedOrigin(session: IHTTPSession): Boolean {
+            val origin = session.headers["origin"]?.trim().orEmpty()
+            if (origin.isEmpty()) return true
+            val host = session.headers["host"]?.trim().orEmpty()
+            if (host.isEmpty()) return false
+            return isSameOrigin(origin, host)
+        }
+    }
+
+    internal companion object {
+        private const val MAX_BODY_BYTES = 8L * 1024 * 1024
+
+        internal fun isSameOrigin(origin: String, hostHeader: String): Boolean {
+            val parsed = runCatching { java.net.URI(origin) }.getOrNull() ?: return false
+            val originHost = parsed.host?.lowercase(Locale.US) ?: return false
+            val originPort = if (parsed.port > 0) parsed.port else if (parsed.scheme.equals("https", true)) 443 else 80
+            val hostOnly = hostHeader.substringBeforeLast(':').trimStart('[').trimEnd(']').lowercase(Locale.US)
+            val hostPort = if (':' in hostHeader && !hostHeader.endsWith(']')) {
+                hostHeader.substringAfterLast(':').toIntOrNull() ?: 80
+            } else {
+                80
+            }
+            return originHost == hostOnly && originPort == hostPort
         }
     }
 }

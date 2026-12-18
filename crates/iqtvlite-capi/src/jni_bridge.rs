@@ -42,7 +42,7 @@ pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_version<'local>(
     _class: JClass<'local>,
 ) -> jstring {
     let outcome: jni::EnvOutcome<'local, jstring, JniError> = env.with_env(|env| {
-        let v = unsafe { std::ffi::CStr::from_ptr(unsafe { iqt_version() }) }
+        let v = unsafe { std::ffi::CStr::from_ptr(iqt_version()) }
             .to_string_lossy()
             .to_string();
         Ok(env.new_string(v)?.into_raw())
