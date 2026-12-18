@@ -250,5 +250,13 @@ class RemoteBindingsTest {
             RemoteAction.SEEK_BACK,
             RemoteBindings.resolveWith(custom, 131, true, UiContext.CATCHUP),
         )
+        assertTrue(RemoteBindings.hasLongPressBinding(RemoteBindings.DEFAULT, RemoteBindings.KEY_BACK, UiContext.CATCHUP))
+    }
+
+    @Test
+    fun parseMergesMissingDefaultActionsForUpgradedInstalls() {
+        val oldSubset = RemoteBindings.DEFAULT.filterNot { it.action == RemoteAction.OPEN_SEARCH }
+        val reparsed = RemoteBindings.parse(RemoteBindings.serialize(oldSubset))
+        assertTrue(reparsed.any { it.action == RemoteAction.OPEN_SEARCH })
     }
 }

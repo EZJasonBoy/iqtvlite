@@ -477,4 +477,29 @@ class RtpMulticastAndDualStackTest {
         assertTrue(lossyEn.contains("68%"))
         assertTrue(lossyEn.contains("Ethernet"))
     }
+
+    @Test
+    fun multicastHostRejectsUnicastFfHostnamesAndRingPreservesTsAlignment() {
+        assertFalse(RtpPacketParser.isMulticastHost("ffmpeg.lan"))
+        assertFalse(RtpPacketParser.isMulticastHost("ff-server.local"))
+        assertTrue(RtpPacketParser.isMulticastHost("ff02::1"))
+        assertTrue(RtpPacketParser.isMulticastHost("239.3.1.22"))
+        assertEquals(0, RtpMulticastDataSource.MULTICAST_RING_BYTES % RtpPacketParser.TS_PACKET_SIZE)
+        assertEquals(0, RtpMulticastDataSource.UNICAST_RING_BYTES % RtpPacketParser.TS_PACKET_SIZE)
+
+        val ring = RtpCircularByteBuffer(capacity = 3 * 188)
+        fun tsPacket(marker: Int) = ByteArray(188) { idx -> if (idx == 0) 0x47 else marker.toByte() }
+        ring.write(tsPacket(1), 0, 188)
+        ring.write(tsPacket(2), 0, 188)
+        ring.write(tsPacket(3), 0, 188)
+        ring.write(tsPacket(4), 0, 188) // Overflows oldest packet by exactly 188 bytes
+        val out = ByteArray(3 * 188)
+        assertEquals(3 * 188, ring.read(out, 0, out.size, timeoutMs = 100))
+        assertEquals(0x47, out[0].toInt() and 0xFF)
+        assertEquals(2, out[1].toInt())
+        assertEquals(0x47, out[188].toInt() and 0xFF)
+        assertEquals(3, out[189].toInt())
+        assertEquals(0x47, out[376].toInt() and 0xFF)
+        assertEquals(4, out[377].toInt())
+    }
 }

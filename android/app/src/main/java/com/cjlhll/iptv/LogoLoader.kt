@@ -245,12 +245,24 @@ object LogoLoader {
         val created = CompletableDeferred<ImageBitmap?>()
         val existing = inFlight.putIfAbsent(diskKey, created)
         if (existing != null) {
-            return existing.await() ?: getCached(memoryKey)
+            return try {
+                existing.await() ?: getCached(memoryKey)
+            } catch (e: CancellationException) {
+                if (!kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.isActive.let { it == true }) {
+                    throw e
+                }
+                // Leading caller was cancelled (e.g. fast scroll), retry fresh without poisoning negative cache.
+                load(context, url, targetWidthPx, targetHeightPx)
+            }
         }
         return try {
             val result = loadInternal(context, url, targetWidthPx, targetHeightPx, diskKey)
             created.complete(result)
             result
+        } catch (e: CancellationException) {
+            inFlight.remove(diskKey, created)
+            created.cancel(e)
+            throw e
         } catch (t: Throwable) {
             created.complete(null)
             throw t
@@ -481,7 +493,7 @@ object LogoLoader {
                     return imageBitmap
                 }
                 // stale: remove only if the file is still the one we decoded (identity match)
-                deleteIfIdentity(readableFile, identity)
+                withContext(Dispatchers.IO) { deleteIfIdentity(readableFile, identity) }
             }
         }
 
@@ -505,7 +517,7 @@ object LogoLoader {
                 if (bitmap != null) {
                     val imageBitmap = bitmap.asImageBitmap()
                     if (putCachedIfFresh(memoryKey, imageBitmap, gen, uGen, url)) return@withPermit imageBitmap
-                    deleteIfIdentity(existingFile, identity2)
+                    withContext(Dispatchers.IO) { deleteIfIdentity(existingFile, identity2) }
                 }
             }
 
@@ -572,7 +584,7 @@ object LogoLoader {
                 // the file alone: another load may own the same key, and clearDisk/prune remove it.
                 val imageBitmap = bitmap.asImageBitmap()
                 if (!putCachedIfFresh(memoryKey, imageBitmap, gen, uGen, url)) {
-                    if (!written) runCatching { diskFile.delete() }
+                    if (!written) withContext(Dispatchers.IO) { runCatching { diskFile.delete() } }
                     return@withPermit null
                 }
                 imageBitmap

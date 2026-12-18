@@ -161,11 +161,13 @@ where
             continue;
         }
 
-        if let Some(rest) = trimmed.strip_prefix("#EXTM3U") {
-            parse_header_attrs(rest, &mut header);
-            continue;
+        if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTM3U") {
+            if rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+                parse_header_attrs(rest, &mut header);
+                continue;
+            }
         }
-        if let Some(rest) = trimmed.strip_prefix("#EXTINF:") {
+        if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTINF:") {
             let (duration, attrs, name) = parse_extinf(rest);
             let mut entry = M3uEntry {
                 duration,
@@ -188,7 +190,7 @@ where
             pending_from_extinf = true;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("#EXTGRP:") {
+        if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTGRP:") {
             let grp = Some(rest.trim().to_string());
             // 兼容两种常见写法：#EXTGRP 在 #EXTINF 之前作为块默认，或在 #EXTINF 与 URL 之间覆盖当前条目（已有 URL 则说明属于下一条）
             if let Some((ref entry, ref mut cur_extgrp)) = pending.as_mut() {
@@ -199,7 +201,7 @@ where
             extgrp_group = grp;
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("#EXTVLCOPT:") {
+        if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTVLCOPT:") {
             if let Some((k, v)) = rest.split_once('=') {
                 let key = k.trim().to_ascii_lowercase();
                 let value = v.trim().to_string();
@@ -209,7 +211,7 @@ where
                             entry.user_agent = Some(value.clone());
                         }
                     }
-                    "http-referrer" | "referrer" => {
+                    "http-referrer" | "http-referer" | "referrer" | "referer" => {
                         if let Some((entry, _)) = pending.as_mut() {
                             entry.referrer = Some(value.clone());
                         }
@@ -223,7 +225,7 @@ where
             }
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("#EXTHTTP:") {
+        if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTHTTP:") {
             if let Some((k, v)) = rest.split_once('=') {
                 let key = k.trim().to_ascii_lowercase();
                 let value = v.trim().to_string();
@@ -239,7 +241,7 @@ where
             }
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("#KODIPROP:") {
+        if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#KODIPROP:") {
             if let Some((k, v)) = rest.split_once('=') {
                 if let Some((entry, _)) = pending.as_mut() {
                     entry
@@ -254,12 +256,40 @@ where
             continue;
         }
 
-        // ---- 这是一个 URL 行 ----
+        // ---- 这是一个 URL 行（或 DIYP/TVBox .txt 分组/频道行） ----
         if pending_from_extinf {
             // 来自 #EXTINF 的条目：连续的 URL 是**同一频道的备用线路**
             if let Some((entry, _)) = pending.as_mut() {
                 entry.urls.push(trimmed.to_string());
             }
+            continue;
+        }
+
+        // DIYP / TVBox `.txt` 分组行：`央视,#genre#`
+        if let Some(genre_name) = parse_txt_genre(trimmed) {
+            extgrp_group = if genre_name.is_empty() {
+                None
+            } else {
+                Some(genre_name.to_string())
+            };
+            continue;
+        }
+
+        // DIYP / TVBox `.txt` 频道行：`CCTV-1,http://a.m3u8#http://b.m3u8`
+        if let Some((name, urls)) = parse_txt_channel(trimmed) {
+            if let Some((mut prev, prev_extgrp)) = pending.take() {
+                finalize_entry(&mut prev, &header, prev_extgrp.as_deref());
+                stats.entries += 1;
+                on_entry(prev)?;
+            }
+            let mut entry = M3uEntry {
+                name: Some(name),
+                urls,
+                ..Default::default()
+            };
+            finalize_entry(&mut entry, &header, extgrp_group.as_deref());
+            stats.entries += 1;
+            on_entry(entry)?;
             continue;
         }
 
@@ -556,7 +586,7 @@ fn parse_attrs(input: &str) -> Vec<(String, String)> {
                     }
                     input[start..j].to_string()
                 };
-                out.push((key.to_string(), value));
+                out.push((key.to_ascii_lowercase(), value));
                 i = j;
                 key_start = j;
                 continue;
@@ -577,6 +607,74 @@ pub fn parse_error(context: impl Into<String>, kind: ParseErrorKind) -> IptvErro
         kind,
         context: context.into(),
     }
+}
+
+fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        s.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
+fn starts_with_stream_scheme(s: &str) -> bool {
+    const SCHEMES: &[&str] = &[
+        "http://", "https://", "rtsp://", "rtsps://", "rtp://", "udp://",
+    ];
+    SCHEMES
+        .iter()
+        .any(|p| strip_ascii_prefix_ci(s, p).is_some())
+}
+
+fn parse_txt_genre(trimmed: &str) -> Option<&str> {
+    let (left, right) = trimmed.rsplit_once(',')?;
+    if right.trim().eq_ignore_ascii_case("#genre#") {
+        Some(left.trim())
+    } else {
+        None
+    }
+}
+
+fn parse_txt_channel(trimmed: &str) -> Option<(String, Vec<String>)> {
+    let (name_raw, rhs_raw) = trimmed.split_once(',')?;
+    let name = name_raw.trim();
+    let rhs = rhs_raw.trim();
+    if name.is_empty() || !starts_with_stream_scheme(rhs) {
+        return None;
+    }
+    let mut urls = Vec::new();
+    let mut start = 0usize;
+    for (idx, _) in rhs.match_indices('#') {
+        let after = rhs[idx + 1..].trim_start();
+        if starts_with_stream_scheme(after) {
+            let chunk = clean_txt_url(rhs[start..idx].trim());
+            if !chunk.is_empty() {
+                urls.push(chunk);
+            }
+            start = idx + 1;
+        }
+    }
+    let tail = clean_txt_url(rhs[start..].trim());
+    if !tail.is_empty() {
+        urls.push(tail);
+    }
+    if urls.is_empty() {
+        None
+    } else {
+        Some((name.to_string(), urls))
+    }
+}
+
+fn clean_txt_url(raw: &str) -> String {
+    // DIYP/TVBox `.txt` 常见 `http://host/live.m3u8$超清` 后缀标注；仅在不含 `?` 时剥离 `$` 标注。
+    let s = raw.trim();
+    if let Some(dollar) = s.rfind('$') {
+        if !s[..dollar].contains('?') {
+            return s[..dollar].trim().to_string();
+        }
+    }
+    s.to_string()
 }
 
 #[cfg(test)]
@@ -813,6 +911,48 @@ mod tests {
                 "[高清]卫视".to_string(),
                 "4K".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn parses_diyp_txt_genre_and_multi_url_lines() {
+        let input = "\u{feff}央视,#genre#\n\
+                     CCTV-1高清,http://a.example/1.m3u8$超清#rtsp://b.example/1.smil\n\
+                     卫视,#GENRE#\n\
+                     BRTV北京卫视,https://c.example/bj.m3u8?auth=$token#frag\n";
+        let p = parse(input).unwrap();
+        assert_eq!(p.entries.len(), 2);
+        assert_eq!(p.entries[0].name.as_deref(), Some("CCTV-1高清"));
+        assert_eq!(p.entries[0].groups, vec!["央视".to_string()]);
+        assert_eq!(
+            p.entries[0].urls,
+            vec![
+                "http://a.example/1.m3u8".to_string(),
+                "rtsp://b.example/1.smil".to_string()
+            ]
+        );
+        assert_eq!(p.entries[1].groups, vec!["卫视".to_string()]);
+        assert_eq!(
+            p.entries[1].urls,
+            vec!["https://c.example/bj.m3u8?auth=$token#frag".to_string()]
+        );
+    }
+
+    #[test]
+    fn parses_case_insensitive_directives_attrs_and_rtsp_smil() {
+        let input = "#extm3u name=\"bj-unicom-iptv\"\n\
+                     #EXTM3U-URL:http://ignored.example/x\n\
+                     #extinf:-1 TVG-ID=\"cctv1\" Group-Title=\"央视\" tvg-chno=\"1\", CCTV-1高清\n\
+                     #extvlcopt:http-referer=https://ref.example/\n\
+                     rtsp://61.135.88.136/PLTV/88888892/224/3221225880/10000100000000060000000000025506_0.smil\n";
+        let p = parse(input).unwrap();
+        assert_eq!(p.entries.len(), 1);
+        assert_eq!(p.entries[0].tvg_id.as_deref(), Some("cctv1"));
+        assert_eq!(p.entries[0].groups, vec!["央视".to_string()]);
+        assert_eq!(p.entries[0].name.as_deref(), Some("CCTV-1高清"));
+        assert_eq!(
+            p.entries[0].referrer.as_deref(),
+            Some("https://ref.example/")
         );
     }
 }

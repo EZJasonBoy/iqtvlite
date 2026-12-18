@@ -33,7 +33,7 @@ import kotlin.concurrent.withLock
  */
 object RtpPacketParser {
     private const val TS_SYNC = 0x47
-    private const val TS_PACKET_SIZE = 188
+    internal const val TS_PACKET_SIZE = 188
     private const val RTP_HEADER_BYTES = 12
 
     data class Endpoint(
@@ -87,7 +87,7 @@ object RtpPacketParser {
         }
         // IPv6 multicast addresses start with ff00::/8
         val lower = host.lowercase()
-        return lower.startsWith("ff")
+        return lower.startsWith("ff") && ':' in lower
     }
 
     /**
@@ -562,7 +562,11 @@ class RtpCircularByteBuffer(
                 writePos = 0
                 size = 0
             } else if (size + len > capacity) {
-                val drop = (size + len) - capacity
+                var drop = (size + len) - capacity
+                if (capacity % RtpPacketParser.TS_PACKET_SIZE == 0 && len % RtpPacketParser.TS_PACKET_SIZE == 0) {
+                    val aligned = ((drop + RtpPacketParser.TS_PACKET_SIZE - 1) / RtpPacketParser.TS_PACKET_SIZE) * RtpPacketParser.TS_PACKET_SIZE
+                    drop = minOf(aligned, size)
+                }
                 readPos = (readPos + drop) % capacity
                 size -= drop
                 droppedOverflowBytes += drop.toLong()
@@ -1063,8 +1067,8 @@ class RtpMulticastDataSource(
         const val MAX_DATAGRAM_BYTES = 65_536
         const val MULTICAST_RCVBUF_BYTES = 4 * 1024 * 1024
         const val UNICAST_RCVBUF_BYTES = 512 * 1024
-        const val MULTICAST_RING_BYTES = 4 * 1024 * 1024
-        const val UNICAST_RING_BYTES = 1024 * 1024
+        const val MULTICAST_RING_BYTES = (4 * 1024 * 1024 / RtpPacketParser.TS_PACKET_SIZE) * RtpPacketParser.TS_PACKET_SIZE
+        const val UNICAST_RING_BYTES = (1024 * 1024 / RtpPacketParser.TS_PACKET_SIZE) * RtpPacketParser.TS_PACKET_SIZE
         const val DEFAULT_SOCKET_TIMEOUT_MS = 5_000
         const val DEFAULT_POLL_TIMEOUT_MS = 500
         const val MAX_SKIPPED_INVALID_PACKETS = 256

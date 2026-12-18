@@ -53,6 +53,7 @@ object BackgroundSourceUpdater {
                     val groups = ChannelGrouper.group(playlist.channels)
                     if (!SourceStore.commitBackground(context, expectedVersion, liveSource, content)) return@withContext null
                     val detected = playlist.headerEpgUrl.orEmpty()
+                    SourcePlaylistCache.put(context, liveSource, groups, detected)
                     if (detected.isNotBlank() && Prefs.getEpgSource(context).isBlank()) {
                         Prefs.persistDetectedEpgForActiveSource(context, detected, expectedVersion + 1)
                     }
@@ -111,6 +112,8 @@ object BackgroundSourceUpdater {
             if (data == null || !isEffectiveEpgMatch(context, epgSource)) return null
             if (result.isNetworkSuccess || result is EpgLoadResult.Alternate) _epgUpdated.emit(data)
             result
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "epg refresh failed: ${e.message}")
             null

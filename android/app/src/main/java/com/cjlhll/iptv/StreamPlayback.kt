@@ -186,8 +186,7 @@ object StreamPlayback {
         watchdogJobs.remove(player)?.cancel()
         watchdogs.remove(player)?.cancel()
         sessions.remove(player)?.let {
-            it.cancelSummary()
-            it.cancelPlaybackChecks()
+            it.dispose()
             PlaybackSession.clear(it.mediaIdForSession())
             player.clearVideoFrameMetadataListener(it.cadence)
             player.removeAnalyticsListener(it)
@@ -282,6 +281,9 @@ object StreamPlayback {
      */
     internal class LiveLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            if (findRtspElementaryFallback(loadErrorInfo.exception) != null) {
+                return androidx.media3.common.C.TIME_UNSET
+            }
             val status = extractHttpStatusCode(loadErrorInfo.exception)
             if (status != null && isTerminalHttpStatus(status)) {
                 return androidx.media3.common.C.TIME_UNSET
@@ -510,6 +512,7 @@ object StreamPlayback {
                 startPosition,
             )
             maybeArmVideoWatchdog()
+            metrics.restartStartupCheck(prepared)
             player.prepare()
             player.playWhenReady = autoplay
         }
@@ -529,6 +532,7 @@ object StreamPlayback {
                 startPosition,
             )
             maybeArmVideoWatchdog()
+            metrics.restartStartupCheck(prepared)
             player.prepare()
             player.playWhenReady = autoplay
         }
@@ -579,9 +583,9 @@ object StreamPlayback {
         )
         if (prebuffer > 0L && autoplay) {
             player.playWhenReady = false
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            metrics.schedulePrebufferPlay(prebuffer) {
                 if (intent.isCurrent(prepared)) player.play()
-            }, prebuffer)
+            }
         } else {
             player.playWhenReady = autoplay
         }
@@ -676,6 +680,12 @@ object StreamPlayback {
 
         fun cancelSummary() { audioSummaryJob?.cancel(); audioSummaryJob = null }
 
+        fun dispose() {
+            cancelSummary()
+            cancelPlaybackChecks()
+            audioSummaryScope.coroutineContext[Job]?.cancel()
+        }
+
         /** The session this listener is bound to (no Player access). */
         fun mediaIdForSession(): String? = binding?.mediaId
         // t165: one debug summary per session, 60 s after prepare.
@@ -690,6 +700,7 @@ object StreamPlayback {
         private var rtspFallbackAction: ((String) -> Unit)? = null
         private var rtspFallbackUsed = false
         private var startupCheck: Job? = null
+        private var prebufferJob: Job? = null
         private var rebufferCheck: Job? = null
         private var playableCheck: Job? = null
         private var sustainedCheck: Job? = null
@@ -707,6 +718,7 @@ object StreamPlayback {
 
         fun cancelPlaybackChecks() {
             startupCheck?.cancel()
+            prebufferJob?.cancel()
             rebufferCheck?.cancel()
             playableCheck?.cancel()
             sustainedCheck?.cancel()
@@ -715,6 +727,35 @@ object StreamPlayback {
             sustainedCallback = null
             sustainedPlayingAccumMs = 0L
             sustainedPlayingSinceMs = 0L
+        }
+
+        fun schedulePrebufferPlay(delayMs: Long, action: () -> Unit) {
+            prebufferJob?.cancel()
+            prebufferJob = watchdogScope.launch(Dispatchers.Main) {
+                delay(delayMs)
+                action()
+            }
+        }
+
+        fun restartStartupCheck(prepared: PreparedPlayback) {
+            startupCheck?.cancel()
+            if (prepared.request.isCatchup) return
+            startupCheck = watchdogScope.launch(Dispatchers.Main) {
+                delay(LiveSourcePolicy.LOSS_CHECK_MS)
+                if (!owns(prepared)) return@launch
+                if (alternateAvailable() && waitingForPlayback() &&
+                    LiveSourcePolicy.hasSevereLoss(RtpDiagnostics.snapshot(), prepared.request.streamUrl)
+                ) {
+                    cancelWatchdog(player)
+                    timeoutCallback(false)
+                    return@launch
+                }
+                delay(LiveSourcePolicy.START_TIMEOUT_MS - LiveSourcePolicy.LOSS_CHECK_MS)
+                if (owns(prepared) && alternateAvailable() && waitingForPlayback()) {
+                    cancelWatchdog(player)
+                    timeoutCallback(false)
+                }
+            }
         }
 
         fun watchPlayback(
@@ -728,23 +769,7 @@ object StreamPlayback {
             playableCallback = onPlayable
             sustainedCallback = onSustainedPlayback
             timeoutCallback = onTimeout
-            if (prepared.request.isCatchup) return
-            startupCheck = watchdogScope.launch(Dispatchers.Main) {
-                delay(LiveSourcePolicy.LOSS_CHECK_MS)
-                if (!owns(prepared)) return@launch
-                if (hasAlternate() && waitingForPlayback() &&
-                    LiveSourcePolicy.hasSevereLoss(RtpDiagnostics.snapshot(), prepared.request.streamUrl)
-                ) {
-                    cancelWatchdog(player)
-                    onTimeout(false)
-                    return@launch
-                }
-                delay(LiveSourcePolicy.START_TIMEOUT_MS - LiveSourcePolicy.LOSS_CHECK_MS)
-                if (owns(prepared) && hasAlternate() && waitingForPlayback()) {
-                    cancelWatchdog(player)
-                    onTimeout(false)
-                }
-            }
+            restartStartupCheck(prepared)
         }
 
         private fun owns(prepared: PreparedPlayback): Boolean =

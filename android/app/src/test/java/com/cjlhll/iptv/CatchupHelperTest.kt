@@ -112,4 +112,22 @@ class CatchupHelperTest {
 
         assertNull(CatchupHelper.buildTimeshiftRequest(Channel("LiveOnly", "http://live/2"), nowMs - 60_000L, nowMs))
     }
+
+    @Test
+    fun formatsIso8601LiteralsInKodiCatchupSpec() {
+        val start = Instant.parse("2026-12-16T08:05:09Z")
+        val stop = Instant.parse("2026-12-16T09:00:00Z")
+        val url = CatchupHelper.buildCatchupUrl(
+            liveUrl = "https://example.test/live.m3u8",
+            modeRaw = "default",
+            sourceTemplate = "https://example.test/catchup?start={utc:Y-m-dTH:M:SZ}&end={utcend:%Y-%m-%dT%H:%M:%SZ}",
+            start = start,
+            stop = stop,
+            now = stop.plusSeconds(60),
+        )
+        assertEquals(
+            "https://example.test/catchup?start=2026-12-16T08:05:09Z&end=2026-12-16T09:00:00Z",
+            url,
+        )
+    }
 }

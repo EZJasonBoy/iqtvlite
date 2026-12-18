@@ -936,6 +936,8 @@ object Prefs {
     )
 
     private val PRESERVED_ON_RESET_KEYS = setOf(
+        KEY_APP_LANGUAGE,
+        "legacy_sources_copied",
         KEY_LIVE_SOURCE,
         KEY_EPG_SOURCE,
         KEY_PLAYLIST_SOURCES,
@@ -1018,6 +1020,8 @@ object Prefs {
                 }
             }
         }
+        editor.remove(KEY_PLAYLIST_FILE_NAME)
+        editor.putLong(KEY_SOURCE_VERSION, getSourceVersion(context) + 1L)
         val ok = editor.commit()
         if (ok) {
             channelDecoderCache = null

@@ -47,7 +47,7 @@ object M3uParser {
                 }
                 for (url in urls) {
                     val idx = rawStreamIdx++
-                    if (!url.startsWith("http://", true) && !url.startsWith("https://", true) && !url.startsWith("rtsp://", true) && !url.startsWith("rtp://", true) && !url.startsWith("udp://", true)) continue
+                    if (!url.startsWith("http://", true) && !url.startsWith("https://", true) && !url.startsWith("rtsp://", true) && !url.startsWith("rtsps://", true) && !url.startsWith("rtp://", true) && !url.startsWith("udp://", true)) continue
                     val extHints = m3uExtras.perEntryHeaders.getOrNull(idx)
                         ?: m3uExtras.perRawUrlHeaders[url]
                         ?: m3uExtras.perRawUrlHeaders[url.substringBefore('|').trim()]
@@ -89,7 +89,9 @@ object M3uParser {
                         referrer = address.referrer,
                         customHeaders = address.headers,
                         entryIndex = i,
-                        catchupDays = row.optJSONObject("catchup")?.optInt("days")?.takeIf { it > 0 },
+                        catchupDays = row.optJSONObject("catchup")?.let { c ->
+                            if (c.has("days") && !c.isNull("days")) c.optInt("days", -1).takeIf { it >= 0 } else null
+                        },
                         radio = row.optBoolean("radio", false),
                         groups = parsedGroups,
                     ))

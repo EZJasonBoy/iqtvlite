@@ -698,19 +698,24 @@ class PlayerActivity : ComponentActivity() {
 
         // 2. 长按延后短按的 ACTION_UP 收口
         if (event.action == KeyEvent.ACTION_UP) {
-            if (keyCode == KeyEvent.KEYCODE_BACK) {
-                return true
-            }
             if (pendingLongPressKeyCode == keyCode) {
                 val firedLong = longPressFiredForKey == keyCode
                 cancelLongPress()
-                if (!firedLong && !uiController.isBlockingOverlayOpen) {
-                    val action = resolveSingleKeyAction(keyCode, longPress = false)
-                    if (action != null) {
-                        executePlayerAction(action, repeatCount = 0)
-                        return true
+                if (!firedLong) {
+                    if (keyCode == KeyEvent.KEYCODE_BACK) {
+                        return handleBackKey()
+                    }
+                    if (!uiController.isBlockingOverlayOpen) {
+                        val action = resolveSingleKeyAction(keyCode, longPress = false)
+                        if (action != null) {
+                            executePlayerAction(action, repeatCount = 0)
+                            return true
+                        }
                     }
                 }
+                return true
+            }
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
                 return true
             }
             return super.dispatchKeyEvent(event)
@@ -750,22 +755,33 @@ class PlayerActivity : ComponentActivity() {
             }
         }
 
-        // 4. BACK 统一单一分层状态机（零副作用、永不透传 finish）
+        // 4. BACK 统一单一分层状态机（零副作用、永不透传 finish；全屏/回看若绑定了长按返回则延后至 UP/长按）
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            cancelLongPress()
-            return handleBackKey()
+            val allowLongBack = !uiController.isBlockingOverlayOpen &&
+                !uiController.isDrawerOpen &&
+                !uiController.isInfoCardFocused &&
+                RemoteBindings.hasLongPressBinding(remoteBindings, KeyEvent.KEYCODE_BACK, playerContext())
+            if (!allowLongBack) {
+                cancelLongPress()
+                return handleBackKey()
+            }
         }
 
         // 5. 左侧选台抽屉打开态：刷新无操作计时并直达原生 RecyclerView 抽屉（<0.5ms 同步消费，零重组、零焦锁）
         if (uiController.isDrawerOpen) {
             cancelLongPress()
-            if (event.repeatCount == 0 && (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SETTINGS)) {
+            if (event.repeatCount == 0 && keyCode == KeyEvent.KEYCODE_SETTINGS) {
                 closeDrawerSynced()
                 uiController.openSettings()
                 return true
             }
             uiController.noteDrawerInteraction()
             if (nativeDrawer.handleKeyEvent(keyCode)) return true
+            if (event.repeatCount == 0 && keyCode == KeyEvent.KEYCODE_MENU) {
+                closeDrawerSynced()
+                uiController.openSettings()
+                return true
+            }
             return keyCode in NAV_AND_OK_KEYS
         }
 
@@ -946,6 +962,7 @@ fun VideoPlayerScreen(
     // 播放器状态 + 软解粘滞标志（修复 P0-8：切离软解频道自动恢复 MediaCodec 硬解）
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var playerUsesSoftVideo by remember { mutableStateOf(false) }
+    var playerBufferMinMs by remember { mutableIntStateOf(Prefs.getPlaybackBufferMin(context)) }
     var pipPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var pipChannel by remember { mutableStateOf<Channel?>(null) }
     val inAppPipActive = pipChannel != null
@@ -974,9 +991,32 @@ fun VideoPlayerScreen(
     var currentVariantIndex by remember { mutableIntStateOf(0) }
     var variantRaceJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    LaunchedEffect(channelGroups) { sidebarController.setChannelGroups(channelGroups) }
-    LaunchedEffect(currentGroupIndex, currentVariantIndex) {
-        sidebarController.setSelection(currentGroupIndex, currentVariantIndex)
+    // 抽屉无感多源浏览状态（TiviMate 体验：切源立即可选台，不打断当前播放、不强制跳第 1 台）
+    var browsingSource by remember { mutableStateOf<PlaylistSource?>(null) }
+    var browsingGroups by remember { mutableStateOf<List<ChannelGroup>?>(null) }
+    var browsingHeaderEpg by remember { mutableStateOf("") }
+    var browsingSourceLoading by remember { mutableStateOf(false) }
+    var browsingSourceJob by remember { mutableStateOf<Job?>(null) }
+    val drawerChannelGroups = browsingGroups ?: channelGroups
+
+    LaunchedEffect(drawerOpen) {
+        if (!drawerOpen) {
+            browsingSourceJob?.cancel()
+            browsingSourceJob = null
+            if (browsingSource != null || browsingGroups != null || browsingSourceLoading) {
+                browsingSource = null
+                browsingGroups = null
+                browsingHeaderEpg = ""
+                browsingSourceLoading = false
+            }
+        }
+    }
+
+    LaunchedEffect(drawerChannelGroups) { sidebarController.setChannelGroups(drawerChannelGroups) }
+    LaunchedEffect(currentGroupIndex, currentVariantIndex, browsingGroups) {
+        if (browsingGroups == null) {
+            sidebarController.setSelection(currentGroupIndex, currentVariantIndex)
+        }
     }
 
     var epgData by remember { mutableStateOf<EpgData?>(null) }
@@ -1239,7 +1279,8 @@ fun VideoPlayerScreen(
         }
         while (true) {
             val req = catchupRequest ?: break
-            val total = (req.endMillis - req.startMillis).coerceAtLeast(1L)
+            val effectiveEnd = if (req.isTimeshift) maxOf(req.endMillis, System.currentTimeMillis()) else req.endMillis
+            val total = (effectiveEnd - req.startMillis).coerceAtLeast(1L)
             val pending = pendingCatchupSeekPosMs
             if (pending == null) {
                 val baseOffset = (req.streamStartMillis - req.startMillis).coerceAtLeast(0L)
@@ -1324,7 +1365,7 @@ fun VideoPlayerScreen(
             p, context, request, playbackIntent,
             zapTracking = zapTracking,
             resume = resume,
-            hasAlternate = { liveGroup()?.variants?.any { LiveSourcePolicy.line(it.channel) != line } == true },
+            hasAlternate = { playbackIntent.liveAttempts.hasUntriedAlternate(liveGroup(), line) },
             onPlayable = { prepared ->
                 if (playbackIntent.isCurrent(prepared)) {
                     liveGroup()?.takeIf { it.variants.size > 1 }?.let { group ->
@@ -1346,16 +1387,18 @@ fun VideoPlayerScreen(
     var pcmFallback by remember { mutableStateOf(false) }
     fun initializePlayer(softVideoOverride: Boolean = false, prepareNow: Boolean = true) {
         if (player != null) return
+        val configuredBufferMin = Prefs.getPlaybackBufferMin(context)
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 PerfTuning.minBufferMs(context),
                 PerfTuning.maxBufferMs(context),
-                LoadControlTuning.playbackBufferMinMs(Prefs.getPlaybackBufferMin(context)),
+                LoadControlTuning.playbackBufferMinMs(configuredBufferMin),
                 PerfTuning.afterRebufferMs(context),
             )
             .setBackBuffer(0, false)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
+        playerBufferMinMs = configuredBufferMin
 
         syncAudioProcessorConfig()
         val initKey = resolveChannelDecoderKey(if (catchupRequest == null) selectedLiveNow() else currentChannel)
@@ -1456,8 +1499,9 @@ fun VideoPlayerScreen(
         pcmFallback = false
         val rebuild4k = rebuildOn4kZap &&
             (isLikely4kChannel(targetChannel) || player?.videoFormat?.let { it.width >= 2560 || it.height >= 1440 } == true)
-        if (player != null && (playerUsesSoftVideo != wantSoft || rebuild4k || retryPassthrough)) {
-            PlaybackDiagCenter.recordEvent("ZAP", "rebuild anti4k=$rebuild4k soft=$wantSoft")
+        val bufferChanged = playerBufferMinMs != playbackBufferMin
+        if (player != null && (playerUsesSoftVideo != wantSoft || rebuild4k || retryPassthrough || bufferChanged)) {
+            PlaybackDiagCenter.recordEvent("ZAP", "rebuild anti4k=$rebuild4k soft=$wantSoft buf=$bufferChanged")
             releasePlayer()
             initializePlayer(softVideoOverride = wantSoft, prepareNow = false)
         }
@@ -1529,6 +1573,9 @@ fun VideoPlayerScreen(
                     remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    catchupServerSeekJob?.cancel()
+                    catchupServerSeekJob = null
+                    pendingCatchupSeekPosMs = null
                     frameRateController.restoreDefault(activity)
                     releasePlayer()
                     exitInAppPip()
@@ -1655,6 +1702,11 @@ fun VideoPlayerScreen(
                 }
             }
             p.addListener(listener)
+            // Backfill current state in case fast LAN/multicast playback fired callbacks before DisposableEffect ran.
+            p.videoFormat?.let { videoFormat = it }
+            if (p.currentTracks.groups.isNotEmpty()) {
+                listener.onTracksChanged(p.currentTracks)
+            }
             setScreenOn(p.isPlaying)
             onDispose {
                 setScreenOn(false)
@@ -1669,7 +1721,12 @@ fun VideoPlayerScreen(
 
     // ── 播放列表加载 & 提交 ──────────────────────────────────────────────────
     suspend fun parsePlaylist(content: String, source: String): List<ChannelGroup> =
-        withContext(Dispatchers.Default) { ChannelGrouper.group(M3uParser.parse(content, source)) }
+        withContext(Dispatchers.Default) {
+            val playlist = M3uParser.parsePlaylist(content, source)
+            val grouped = ChannelGrouper.group(playlist.channels)
+            SourcePlaylistCache.put(context, source, grouped, playlist.headerEpgUrl.orEmpty())
+            grouped
+        }
 
     fun commitPlaylist(update: PlaylistApplication, mode: PlaylistUpdateMode) {
         val policy = playbackIntent.commitPlaylist(
@@ -1739,6 +1796,19 @@ fun VideoPlayerScreen(
     LaunchedEffect(playlistFileName, url, title) {
         if (channelGroups.isNotEmpty()) return@LaunchedEffect
         val liveSource = Prefs.getLiveSource(context)
+        val cached = liveSource.takeIf { it.isNotBlank() }?.let { SourcePlaylistCache.getIfFresh(context, it) }
+        if (cached != null && cached.groups.isNotEmpty()) {
+            playbackIntent.updatePlaylist(
+                playbackIntent.ticket(),
+                { liveSelection() },
+                { cached },
+                { it.groups },
+                recovery = false,
+                stillValid = { Prefs.getLiveSource(context) == liveSource },
+                apply = { commitPlaylist(it, PlaylistUpdateMode.Initial) },
+            )
+            return@LaunchedEffect
+        }
         val fileName = Prefs.getPlaylistFileName(context)?.takeIf { it.isNotBlank() }
             ?: playlistFileName?.takeIf { it.isNotBlank() }
             ?: liveSource.takeIf { it.isNotBlank() }?.let { PlaylistCache.fileNameForSource(it) }
@@ -1966,9 +2036,9 @@ fun VideoPlayerScreen(
     }
 
     // Fullscreen playback needs no guide query. The banner only needs the playing station.
-    val guideGroups = remember(channelGroups, drawerOpen, playingGroup, needsClockTick) {
+    val guideGroups = remember(drawerChannelGroups, channelGroups, drawerOpen, playingGroup, needsClockTick) {
         when {
-            drawerOpen -> channelGroups
+            drawerOpen -> drawerChannelGroups
             needsClockTick -> listOfNotNull(playingGroup)
             else -> emptyList()
         }
@@ -1976,7 +2046,7 @@ fun VideoPlayerScreen(
     LaunchedEffect(epgData, epgVersion, nowMillis, guideGroups, epgOffsetMinutes) {
         if (guideGroups.isEmpty()) return@LaunchedEffect
         val data = epgData
-        if (data == null || channelGroups.isEmpty()) {
+        if (data == null || guideGroups.isEmpty()) {
             nowProgramByUrl = emptyMap()
             return@LaunchedEffect
         }
@@ -2082,6 +2152,9 @@ fun VideoPlayerScreen(
 
     fun playGroupAuto(groupIndex: Int) {
         val selectedAt = SystemClock.elapsedRealtime()
+        catchupServerSeekJob?.cancel()
+        catchupServerSeekJob = null
+        pendingCatchupSeekPosMs = null
         variantRaceJob?.cancel()
         variantRaceJob = null
         val group = channelGroups.getOrNull(groupIndex) ?: return
@@ -2543,7 +2616,8 @@ fun VideoPlayerScreen(
                 maxOf(-deltaMs, CatchupHelper.DEFAULT_TIMESHIFT_INITIAL_OFFSET_MS),
             )
         }
-        val total = (req.endMillis - req.startMillis).coerceAtLeast(1L)
+        val effectiveEnd = if (req.isTimeshift) maxOf(req.endMillis, System.currentTimeMillis()) else req.endMillis
+        val total = (effectiveEnd - req.startMillis).coerceAtLeast(1L)
         val baseOffset = pendingCatchupSeekPosMs
             ?: ((req.streamStartMillis - req.startMillis).coerceAtLeast(0L) + p.currentPosition.coerceAtLeast(0L))
         val targetOffset = (baseOffset + deltaMs).coerceIn(0L, total)
@@ -2569,17 +2643,19 @@ fun VideoPlayerScreen(
         pendingCatchupSeekPosMs = targetOffset
         catchupPositionMs = targetOffset
         catchupSeekPingAt = System.currentTimeMillis()
+        val seekTicket = playbackIntent.ticket()
         catchupServerSeekJob?.cancel()
         catchupServerSeekJob = scope.launch(Dispatchers.Main) {
             delay(550L)
+            if (!playbackIntent.matches(seekTicket)) return@launch
             val latestReq = catchupRequest ?: return@launch
             if (latestReq.liveUrl != req.liveUrl) return@launch
-            val newStartMillis = (latestReq.startMillis + targetOffset).coerceIn(
-                latestReq.startMillis,
-                (latestReq.endMillis - 5_000L).coerceAtLeast(latestReq.startMillis),
-            )
             val nowMs = System.currentTimeMillis()
             val newEndMillis = if (latestReq.isTimeshift) maxOf(latestReq.endMillis, nowMs) else latestReq.endMillis
+            val newStartMillis = (latestReq.startMillis + targetOffset).coerceIn(
+                latestReq.startMillis,
+                (newEndMillis - 5_000L).coerceAtLeast(latestReq.startMillis),
+            )
             val newUrl = CatchupHelper.buildCatchupUrl(
                 liveUrl = owner.url,
                 modeRaw = owner.catchupMode,
@@ -2724,30 +2800,31 @@ fun VideoPlayerScreen(
         }
     }
 
-    // ── 抽屉数据派生 ─────────────────────────────────────────────────────────
-    val activeGroupConfig = remember(activeSourceId, groupConfigsVersion) {
-        val sid = activeSourceId ?: "default"
+    // ── 抽屉数据派生（支持浏览非当前播放源时的 0ms 无感展示） ──────────────────
+    val drawerSourceId = browsingSource?.id ?: activeSourceId
+    val activeGroupConfig = remember(drawerSourceId, groupConfigsVersion) {
+        val sid = drawerSourceId ?: "default"
         Prefs.getSourceGroupConfig(context, sid)
     }
-    val groups = remember(channelGroups, favoriteUrls, showFavoritesGroup, showAllChannelsGroup, activeGroupConfig) {
+    val groups = remember(drawerChannelGroups, favoriteUrls, showFavoritesGroup, showAllChannelsGroup, activeGroupConfig) {
         ChannelGrouper.sortedDrawerGroups(
-            channelGroups = channelGroups,
+            channelGroups = drawerChannelGroups,
             favoriteUrls = favoriteUrls,
             showFavorites = showFavoritesGroup,
             showAll = showAllChannelsGroup,
             groupConfig = activeGroupConfig,
         )
     }
-    val allNumberedChannels = remember(channelGroups) { ChannelGrouper.numberedDisplayChannels(channelGroups) }
-    val filteredChannels = remember(channelGroups, selectedGroup, favoriteUrls, allNumberedChannels) {
+    val allNumberedChannels = remember(drawerChannelGroups) { ChannelGrouper.numberedDisplayChannels(drawerChannelGroups) }
+    val filteredChannels = remember(drawerChannelGroups, selectedGroup, favoriteUrls, allNumberedChannels) {
         ChannelGrouper.numberedDisplayChannelsForGroup(
-            groups = channelGroups,
+            groups = drawerChannelGroups,
             groupName = selectedGroup,
             favoriteUrls = favoriteUrls,
             precomputedAll = allNumberedChannels,
         ).map { it.channel }
     }
-    val channelNumbersMap = remember(channelGroups) { ChannelGrouper.globalNumberByUrl(channelGroups) }
+    val channelNumbersMap = remember(drawerChannelGroups) { ChannelGrouper.globalNumberByUrl(drawerChannelGroups) }
 
     // ── 线路弹窗数据 + 异步测速（仅在弹窗打开时执行） ─────────────────────────
     val qualityDialogGroupIndex = qualityOverlay?.groupIndex ?: playingGroupIndex
@@ -2784,30 +2861,171 @@ fun VideoPlayerScreen(
         } else ""
     }
 
-    // ── 多源热切换（支持选台抽屉播放源列 & 设置多源管理） ──────────────────
+    // 首帧后低优先级后台预热其它已启用源（仅落盘 + 内存缓存，不打断播放），让左侧多源切换达到 0ms 瞬开
+    LaunchedEffect(visibleSources, firstFrameRendered) {
+        if (!firstFrameRendered || visibleSources.size < 2) return@LaunchedEffect
+        delay(2_500L)
+        for (src in visibleSources) {
+            if (src.id == activeSourceId || src.url.isBlank()) continue
+            runCatching {
+                SourcePlaylistCache.fetchAndCache(context, src, globalUserAgent, globalCustomHeaders)
+            }
+        }
+    }
+
+    fun syncEpgAfterSourceActivation(prevRawEpg: String, effectiveEpg: String) {
+        val prevEffectiveEpg = BackgroundSourceUpdater.selectEffectiveEpgUrl(prevRawEpg, null)
+        val resolvedEpg = BackgroundSourceUpdater.selectEffectiveEpgUrl(effectiveEpg, null)
+        epgSourceConfigured = true
+        if (resolvedEpg != prevEffectiveEpg || epgData == null) {
+            epgData = null
+            nowProgramByUrl = emptyMap()
+            epgLoadFailed = false
+            epgVersion++
+            scope.launch {
+                val cachedEpg = withContext(Dispatchers.IO) {
+                    EpgRepository.loadCached(context, resolvedEpg)
+                }
+                if (BackgroundSourceUpdater.isEffectiveEpgMatch(context, resolvedEpg)) {
+                    if (cachedEpg != null) {
+                        epgData = cachedEpg
+                        epgVersion++
+                    }
+                    if (epgUpdateOnPlaylistChange || cachedEpg == null) requestManualEpg()
+                }
+            }
+        }
+    }
+
+    /** 抽屉左侧无感切换/预览播放源：命中内存/本地缓存时 0ms 直接进入选台，绝不打断当前播放。 */
+    fun browseSourceInDrawer(source: PlaylistSource, allowNetwork: Boolean) {
+        if (source.url.isBlank()) return
+        browsingSourceJob?.cancel()
+        browsingSourceJob = null
+        if (source.id == activeSourceId) {
+            browsingSource = null
+            browsingGroups = null
+            browsingHeaderEpg = ""
+            browsingSourceLoading = false
+            sidebarController.selectGroup(SidebarState.ALL_GROUP, resetFocus = true)
+            return
+        }
+        val memHit = SourcePlaylistCache.getIfFresh(context, source.url)
+        if (memHit != null) {
+            browsingSource = source
+            browsingGroups = memHit.groups
+            browsingHeaderEpg = memHit.headerEpgUrl
+            browsingSourceLoading = false
+            sidebarController.selectGroup(SidebarState.ALL_GROUP, resetFocus = true)
+            return
+        }
+        browsingSource = source
+        browsingSourceLoading = true
+        browsingSourceJob = scope.launch {
+            try {
+                val loaded = if (allowNetwork) {
+                    SourcePlaylistCache.fetchAndCache(context, source, globalUserAgent, globalCustomHeaders)
+                } else {
+                    SourcePlaylistCache.loadCachedOrParse(context, source.url)
+                }
+                if (browsingSource?.id != source.id) return@launch
+                browsingSourceLoading = false
+                if (loaded != null && loaded.groups.isNotEmpty()) {
+                    browsingGroups = loaded.groups
+                    browsingHeaderEpg = loaded.headerEpgUrl
+                    sidebarController.selectGroup(SidebarState.ALL_GROUP, resetFocus = true)
+                } else if (allowNetwork) {
+                    Toast.makeText(
+                        context,
+                        AppStrings.tr(appLanguage, "「${source.name}」未找到有效频道", "No channels found in \"${source.name}\""),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (browsingSource?.id != source.id) return@launch
+                browsingSourceLoading = false
+                if (allowNetwork) {
+                    Log.w("PlayerActivity", "browseSourceInDrawer failed: ${e.message}")
+                    Toast.makeText(
+                        context,
+                        AppStrings.tr(appLanguage, "加载「${source.name}」失败：${e.message ?: "网络异常"}", "Failed to load \"${source.name}\": ${e.message ?: "Network error"}"),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }
+            }
+        }
+    }
+
+    /** 在抽屉里选中了浏览源中的具体频道：0ms 切换至该源并直接起播所选频道（不重解析、不强跳第 1 台）。 */
+    fun selectChannelFromDrawer(channel: Channel) {
+        val targetSource = browsingSource
+        val targetGroups = browsingGroups
+        if (targetSource == null || targetGroups == null || targetSource.id == activeSourceId) {
+            playChannel(channel)
+            return
+        }
+        val targetIdx = targetGroups.indexOfFirst { group ->
+            group.variants.any { it.channel.url == channel.url && (channel.id == 0L || it.channel.id == channel.id) }
+        }
+        if (targetIdx < 0) return
+        val prevRawEpg = Prefs.getEpgSource(context)
+        val effectiveEpg = targetSource.epgUrl.ifBlank { browsingHeaderEpg }
+        browsingSourceJob?.cancel()
+        browsingSourceJob = null
+        browsingSource = null
+        browsingGroups = null
+        browsingHeaderEpg = ""
+        browsingSourceLoading = false
+        exitInAppPip()
+        channelGroups = targetGroups
+        activeSourceId = targetSource.id
+        playGroupAuto(targetIdx)
+        sidebarController.closeDrawer()
+        uiController.closeDrawer()
+        scope.launch(Dispatchers.IO) {
+            val expectedVersion = SourceStore.beginChange(context)
+            SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
+            withContext(Dispatchers.Main) {
+                sources = Prefs.getSources(context)
+            }
+        }
+        syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
+    }
+
+    // ── 多源热切换（用于设置多源管理 & 手机端推源） ────────────────────────────
     fun switchToSource(source: PlaylistSource, closeSettingsAfter: Boolean = false, removeId: String? = null) {
         if (source.url.isBlank()) return
         sourceSwitchJob?.cancel()
+        catchupServerSeekJob?.cancel()
+        catchupServerSeekJob = null
+        pendingCatchupSeekPosMs = null
         val prevEpg = Prefs.getEpgSource(context)
-        Toast.makeText(
-            context,
-            AppStrings.tr(appLanguage, "正在切换播放源：${source.name}…", "Switching source: ${source.name}…"),
-            Toast.LENGTH_SHORT,
-        ).show()
+        val memHit = SourcePlaylistCache.getIfFresh(context, source.url)
+        if (memHit == null) {
+            Toast.makeText(
+                context,
+                AppStrings.tr(appLanguage, "正在切换播放源：${source.name}…", "Switching source: ${source.name}…"),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
 
         sourceSwitchJob = scope.launch {
             try {
                 val expectedVersion = SourceStore.beginChange(context)
-                val fileName = PlaylistCache.fileNameForSource(source.url)
-                val cachedContent = withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) }
-                val fromNetwork = cachedContent.isNullOrBlank()
-                val resolvedContent = if (fromNetwork) {
+                val cachedEntry = memHit ?: SourcePlaylistCache.loadCachedOrParse(context, source.url)
+                val fromNetwork = cachedEntry == null
+                val (parsedGroups, detectedEpg, networkContent) = if (cachedEntry != null) {
+                    Triple(cachedEntry.groups, cachedEntry.headerEpgUrl, null as String?)
+                } else {
                     if (PlaylistSources.isLocalSourceUrl(source.url)) throw java.io.IOException("Local playlist not found")
-                    PlaylistDownload.fetch(source.url, source.userAgent, globalUserAgent, globalCustomHeaders)
-                } else cachedContent.orEmpty()
-                val (parsedGroups, detectedEpg) = withContext(Dispatchers.Default) {
-                    val playlist = M3uParser.parsePlaylist(resolvedContent, source.url)
-                    ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
+                    val fetched = PlaylistDownload.fetch(source.url, source.userAgent, globalUserAgent, globalCustomHeaders)
+                    val (g, epg) = withContext(Dispatchers.Default) {
+                        val playlist = M3uParser.parsePlaylist(fetched, source.url)
+                        ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
+                    }
+                    Triple(g, epg, fetched)
                 }
                 if (parsedGroups.isEmpty()) {
                     Toast.makeText(
@@ -2822,11 +3040,16 @@ fun VideoPlayerScreen(
 
                 val committed = withContext(Dispatchers.IO) {
                     SourceStore.activate(context, source.copy(epgUrl = effectiveEpg),
-                        resolvedContent.takeIf { fromNetwork }, expectedVersion, removeId)
+                        networkContent.takeIf { fromNetwork }, expectedVersion, removeId)
                 }
                 if (!committed) throw java.io.IOException("Unable to commit switched playlist")
+                SourcePlaylistCache.put(context, source.url, parsedGroups, detectedEpg)
                 sources = Prefs.getSources(context)
                 activeSourceId = source.id
+                browsingSource = null
+                browsingGroups = null
+                browsingHeaderEpg = ""
+                browsingSourceLoading = false
                 exitInAppPip()
                 channelGroups = parsedGroups
                 currentGroupIndex = 0
@@ -2850,24 +3073,7 @@ fun VideoPlayerScreen(
                     Toast.LENGTH_SHORT,
                 ).show()
 
-                val resolvedEpg = BackgroundSourceUpdater.selectEffectiveEpgUrl(effectiveEpg, null)
-                epgSourceConfigured = true
-                if (resolvedEpg != prevEpg || epgData == null) {
-                    epgData = null
-                    nowProgramByUrl = emptyMap()
-                    epgLoadFailed = false
-                    epgVersion++
-                    val cachedEpg = withContext(Dispatchers.IO) {
-                        EpgRepository.loadCached(context, resolvedEpg)
-                    }
-                    if (BackgroundSourceUpdater.isEffectiveEpgMatch(context, resolvedEpg)) {
-                        if (cachedEpg != null) {
-                            epgData = cachedEpg
-                            epgVersion++
-                        }
-                        if (epgUpdateOnPlaylistChange || cachedEpg == null) requestManualEpg()
-                    }
-                }
+                syncEpgAfterSourceActivation(prevEpg, effectiveEpg)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -2882,28 +3088,45 @@ fun VideoPlayerScreen(
     }
 
     // ── 原生 RecyclerView 选台抽屉绑定（仅数据变化或开合时同步，翻台 0 重组） ────
-    val selectedDrawerChannel = if (currentLive.retainedOutsideList) null
+    val selectedDrawerChannel = if (currentLive.retainedOutsideList || browsingSource != null && browsingSource?.id != activeSourceId) null
         else channelGroups.getOrNull(currentGroupIndex)?.defaultChannel
     val selectedDrawerChannelUrl = selectedDrawerChannel?.url
     val selectedDrawerChannelKey = selectedDrawerChannel?.let { ChannelGrouper.channelIdentityKey(it) }
 
-    val latestPlayChannel = rememberUpdatedState(::playChannel)
+    val latestSelectChannelFromDrawer = rememberUpdatedState(::selectChannelFromDrawer)
     val latestAllChannels = rememberUpdatedState(allChannels)
+    val latestDrawerGroups = rememberUpdatedState(drawerChannelGroups)
     val latestStartPlayback = rememberUpdatedState(::startPlayback)
-    val latestSwitchSource = rememberUpdatedState<(PlaylistSource) -> Unit>({ src -> switchToSource(src, closeSettingsAfter = false) })
+    val latestBrowseSource = rememberUpdatedState<(PlaylistSource, Boolean) -> Unit>({ src, allowNet -> browseSourceInDrawer(src, allowNet) })
     DisposableEffect(nativeDrawer) {
         nativeDrawer.listener = object : NativeChannelDrawerView.Listener {
+            override fun onPreviewSource(source: PlaylistSource) {
+                latestBrowseSource.value(source, false)
+            }
             override fun onSelectSource(source: PlaylistSource) {
-                latestSwitchSource.value(source)
+                latestBrowseSource.value(source, true)
             }
             override fun onSelectGroup(group: String, resetFocus: Boolean) {
                 sidebarController.selectGroup(group, resetFocus = resetFocus)
             }
             override fun onSelectChannel(channel: Channel) {
-                latestPlayChannel.value(channel)
+                latestSelectChannelFromDrawer.value(channel)
             }
             override fun onToggleFavorite(channel: Channel) {
-                val added = Prefs.toggleFavoriteUrl(context, channel.url)
+                val grp = latestDrawerGroups.value.firstOrNull { g ->
+                    g.variants.any { it.channel.url == channel.url }
+                }
+                val currentFavs = Prefs.getFavoriteUrls(context)
+                val alreadyFav = grp?.variants?.any { it.channel.url in currentFavs } ?: (channel.url in currentFavs)
+                val added = if (alreadyFav) {
+                    val toRemove = grp?.variants?.map { it.channel.url } ?: listOf(channel.url)
+                    for (u in toRemove) {
+                        if (u in Prefs.getFavoriteUrls(context)) Prefs.toggleFavoriteUrl(context, u)
+                    }
+                    false
+                } else {
+                    Prefs.toggleFavoriteUrl(context, grp?.defaultChannel?.url ?: channel.url)
+                }
                 favoriteUrls = Prefs.getFavoriteUrls(context)
                 val msg = if (added) AppStrings.tr(appLanguage, "已加入收藏夹", "Added to Favorites")
                 else AppStrings.tr(appLanguage, "已移出收藏夹", "Removed from Favorites")
@@ -2911,7 +3134,31 @@ fun VideoPlayerScreen(
             }
             override fun onPlayProgram(request: CatchupPlayRequest) {
                 catchupRetryCount = 0
-                val bound = PlaybackIntent.catchup(latestAllChannels.value, request, playbackIntent.request)
+                val targetSource = browsingSource
+                val targetGroups = browsingGroups
+                val channelsForCatchup = if (targetSource != null && targetGroups != null && targetSource.id != activeSourceId) {
+                    val prevRawEpg = Prefs.getEpgSource(context)
+                    val effectiveEpg = targetSource.epgUrl.ifBlank { browsingHeaderEpg }
+                    browsingSourceJob?.cancel()
+                    browsingSourceJob = null
+                    browsingSource = null
+                    browsingGroups = null
+                    browsingHeaderEpg = ""
+                    browsingSourceLoading = false
+                    exitInAppPip()
+                    channelGroups = targetGroups
+                    activeSourceId = targetSource.id
+                    scope.launch(Dispatchers.IO) {
+                        val expectedVersion = SourceStore.beginChange(context)
+                        SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
+                        withContext(Dispatchers.Main) { sources = Prefs.getSources(context) }
+                    }
+                    syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
+                    ChannelGrouper.allChannels(targetGroups)
+                } else {
+                    latestAllChannels.value
+                }
+                val bound = PlaybackIntent.catchup(channelsForCatchup, request, playbackIntent.request)
                 if (bound != null) {
                     playbackIntent.beginSelection()
                     catchupRequest = request
@@ -2937,15 +3184,19 @@ fun VideoPlayerScreen(
     LaunchedEffect(
         visibleSources,
         activeSourceId,
+        drawerSourceId,
+        browsingSourceLoading,
         groups,
         selectedGroup,
         filteredChannels,
         channelNumbersMap,
         selectedDrawerChannelUrl,
+        selectedDrawerChannelKey,
         nowProgramByUrl,
         epgData,
         epgVersion,
         epgProgramProvider,
+        epgSourceConfigured,
         epgLoadFailed,
         uiScale,
         uiTransparencyPct,
@@ -2957,6 +3208,8 @@ fun VideoPlayerScreen(
             NativeChannelDrawerView.Snapshot(
                 sources = visibleSources,
                 activeSourceId = activeSourceId,
+                browsingSourceId = drawerSourceId,
+                sourceLoading = browsingSourceLoading,
                 groups = groups,
                 selectedGroup = selectedGroup,
                 channels = filteredChannels,
@@ -3997,8 +4250,9 @@ fun VideoPlayerScreen(
         // 底部信息卡
         val req = catchupRequest
         PlayerBannerLayer(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            val effectiveReqEnd = req?.let { if (it.isTimeshift) maxOf(it.endMillis, System.currentTimeMillis()) else it.endMillis }
             val catchupConfig = req?.let {
-                CatchupConfiguration(it.startMillis, it.endMillis, catchupPositionMs)
+                CatchupConfiguration(it.startMillis, effectiveReqEnd ?: it.endMillis, catchupPositionMs)
             }
             val displayChannel = if (req != null) {
                 allChannels.firstOrNull { it.url == req.liveUrl }
@@ -4011,7 +4265,7 @@ fun VideoPlayerScreen(
             }
             val displayTitle = if (req != null) {
                 if (req.isTimeshift) {
-                    val behindSec = ((req.endMillis - (req.startMillis + catchupPositionMs)).coerceAtLeast(0L)) / 1000L
+                    val behindSec = (((effectiveReqEnd ?: req.endMillis) - (req.startMillis + catchupPositionMs)).coerceAtLeast(0L)) / 1000L
                     val behindMin = behindSec / 60L
                     val behindRemSec = behindSec % 60L
                     val offsetText = "-%02d:%02d".format(behindMin, behindRemSec)

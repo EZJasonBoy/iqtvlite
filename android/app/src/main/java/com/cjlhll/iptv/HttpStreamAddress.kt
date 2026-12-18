@@ -51,19 +51,17 @@ object HttpStreamAddress {
         val parts = url.split('|', limit = 2)
         val cleanUrl = parts[0].trim()
 
-        // 1. 解析 URL `|` 后的全部 Key=Value（兼容 `&` 与 `;` 分隔，自动 URL 解码）
+        // 1. 解析 URL `|` 后的全部 Key=Value（按 `&` 分隔以保留 UA/Cookie 中的 `;`，RFC 3986 百分比解码不破坏 `+`）
         val pipeHeaders = LinkedHashMap<String, String>()
         val rawSuffix = parts.getOrNull(1)?.trim().orEmpty()
         if (rawSuffix.isNotEmpty()) {
-            for (segment in rawSuffix.split('&', ';')) {
+            for (segment in rawSuffix.split('&')) {
                 val eq = segment.indexOf('=')
                 if (eq <= 0) continue
                 val keyRaw = segment.substring(0, eq).trim()
                 val valRaw = segment.substring(eq + 1).trim()
                 if (keyRaw.isEmpty() || valRaw.isEmpty()) continue
-                val decoded = stripOuterQuotes(
-                    runCatching { java.net.URLDecoder.decode(valRaw, "UTF-8") }.getOrDefault(valRaw)
-                )
+                val decoded = stripOuterQuotes(decodePercent(valRaw))
                 if (decoded.isEmpty()) continue
                 val canonical = PlaylistSources.canonicalHeaderName(keyRaw)
                 pipeHeaders[canonical] = if (canonical == "User-Agent") {
@@ -113,11 +111,36 @@ object HttpStreamAddress {
     private val extinfAttrRegex = Regex("""([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"""")
     private val headerEpgRegex = Regex("""(?i)(?:x-tvg-url|url-tvg)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,;]+))""")
 
+    /** RFC 3986 percent-only UTF-8 decoder: decodes `%XX` sequences without turning `+` into space. */
+    internal fun decodePercent(raw: String): String {
+        if ('%' !in raw) return raw
+        return runCatching {
+            val bytes = java.io.ByteArrayOutputStream(raw.length)
+            var i = 0
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '%' && i + 2 < raw.length) {
+                    val hi = Character.digit(raw[i + 1], 16)
+                    val lo = Character.digit(raw[i + 2], 16)
+                    if (hi >= 0 && lo >= 0) {
+                        bytes.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                val encoded = c.toString().toByteArray(Charsets.UTF_8)
+                bytes.write(encoded)
+                i++
+            }
+            bytes.toString("UTF-8")
+        }.getOrDefault(raw)
+    }
+
     /** 解析 APTV / 第三方 M3U `#EXTINF` 中的 `http-header="Key=Value&Key2=Value2"` 或 `Key: Value` 写法。 */
     internal fun parseExtinfHeaderBlob(raw: String, out: MutableMap<String, String>) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return
-        for (segment in trimmed.split('&', ';', '\n')) {
+        for (segment in trimmed.split('&', '\n')) {
             val part = segment.trim()
             if (part.isEmpty()) continue
             val eqIdx = part.indexOf('=')
@@ -131,9 +154,7 @@ object HttpStreamAddress {
             val rawKey = part.substring(0, sepIdx).trim()
             val rawVal = part.substring(sepIdx + 1).trim()
             if (rawKey.isEmpty() || rawVal.isEmpty()) continue
-            val decoded = stripOuterQuotes(
-                if ('%' in rawVal) runCatching { java.net.URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal) else rawVal
-            )
+            val decoded = stripOuterQuotes(decodePercent(rawVal))
             if (decoded.isEmpty()) continue
             val canonical = PlaylistSources.canonicalHeaderName(rawKey)
             if (canonical.isNotEmpty()) {
@@ -231,8 +252,7 @@ object HttpStreamAddress {
                             val eq = seg.indexOf('=')
                             if (eq > 0) {
                                 val ck = PlaylistSources.canonicalHeaderName(seg.substring(0, eq))
-                                val cv = runCatching { java.net.URLDecoder.decode(seg.substring(eq + 1), "UTF-8") }
-                                    .getOrDefault(seg.substring(eq + 1)).trim()
+                                val cv = decodePercent(seg.substring(eq + 1)).trim()
                                 if (ck.isNotEmpty() && cv.isNotEmpty()) {
                                     pending[ck] = if (ck == "User-Agent") normalizeUserAgent(cv) ?: cv else cv
                                 }

@@ -25,7 +25,7 @@ impl<R: BufRead> BufRead for Budget<R> {
         Ok(&bytes[..bytes.len().min(self.remaining)])
     }
     fn consume(&mut self, amount: usize) {
-        self.remaining -= amount;
+        self.remaining = self.remaining.saturating_sub(amount);
         self.inner.consume(amount);
     }
 }

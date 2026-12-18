@@ -78,7 +78,6 @@ where
     FP: FnMut(XmltvProgramme) -> Result<()>,
 {
     let mut reader = Reader::from_reader(reader);
-    reader.config_mut().trim_text(true);
     reader.config_mut().check_end_names = false;
 
     let mut stats = XmltvStats::default();
@@ -141,6 +140,24 @@ where
                 } else if in_text_node.is_some() {
                     let t = e.xml_content(quick_xml::XmlVersion::Explicit1_0);
                     text_buf.push_str(&t);
+                }
+            }
+            Event::GeneralRef(ref e) => {
+                let name: &str = e.as_ref();
+                if in_credits {
+                    credits_buf.push('&');
+                    credits_buf.push_str(name);
+                    credits_buf.push(';');
+                } else if in_text_node.is_some() {
+                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        text_buf.push(ch);
+                    } else if let Some(resolved) = quick_xml::escape::resolve_xml_entity(name) {
+                        text_buf.push_str(resolved);
+                    } else {
+                        text_buf.push('&');
+                        text_buf.push_str(name);
+                        text_buf.push(';');
+                    }
                 }
             }
             Event::CData(ref e) => {
@@ -360,9 +377,10 @@ fn finish_node(
     if in_text_node.as_deref() != Some(name) {
         return;
     }
-    let text = std::mem::take(text_buf);
+    let raw = std::mem::take(text_buf);
     *in_text_node = None;
-    if text.trim().is_empty() {
+    let text = raw.trim().to_string();
+    if text.is_empty() {
         return;
     }
 
@@ -569,5 +587,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(programmes[0].clumpidx.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn resolves_xml_and_numeric_entities_preserving_spaces() {
+        let input = r#"<tv>
+          <channel id="ae">
+            <display-name>A&amp;E Network</display-name>
+          </channel>
+          <programme start="20240101120000 +0000" stop="20240101130000 +0000" channel="ae">
+            <title>  Tom &amp; Jerry: What&#39;s &lt;Up&gt; &quot;2026&quot;&#x21;  </title>
+          </programme>
+        </tv>"#;
+        let mut channels = Vec::new();
+        let mut programmes = Vec::new();
+        parse_reader(
+            input.as_bytes(),
+            |c| {
+                channels.push(c);
+                Ok(())
+            },
+            |p| {
+                programmes.push(p);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(channels[0].display_names, vec!["A&E Network".to_string()]);
+        assert_eq!(
+            programmes[0].title.as_deref(),
+            Some("Tom & Jerry: What's <Up> \"2026\"!")
+        );
     }
 }

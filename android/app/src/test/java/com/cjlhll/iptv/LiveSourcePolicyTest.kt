@@ -188,4 +188,16 @@ class LiveSourcePolicyTest {
         assertFalse(StreamPlayback.shouldRetryRedirected403(originReq.url.host, direct403))
         assertFalse(StreamPlayback.shouldRetryRedirected403(originReq.url.host, sameHostRedirect403))
     }
+
+    @Test fun hasUntriedAlternateTurnsFalseOnLastRemainingLine() {
+        val a = Channel("CCTV-1", "https://example.test/a")
+        val b = a.copy(url = "https://example.test/b")
+        val g = group(a, b)
+        val attempts = LiveSourcePolicy.Attempts()
+        assertTrue(attempts.hasUntriedAlternate(g, LiveSourcePolicy.line(a)))
+        assertEquals(LiveSourcePolicy.Recovery.Switch(0, 1), attempts.onFailure(g, LiveSourcePolicy.line(a), "TIMEOUT"))
+        assertFalse("Last remaining variant must not report untried alternates", attempts.hasUntriedAlternate(g, LiveSourcePolicy.line(b)))
+        attempts.onSustainedPlayback()
+        assertTrue("Sustained playback resets tried set", attempts.hasUntriedAlternate(g, LiveSourcePolicy.line(b)))
+    }
 }

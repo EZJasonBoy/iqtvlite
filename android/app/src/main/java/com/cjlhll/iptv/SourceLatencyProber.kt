@@ -64,6 +64,7 @@ object SourceLatencyProber {
             lower.startsWith("rtp://") || lower.startsWith("udp://") ->
                 runCatching { probeMulticastUdp(url) }.getOrDefault(false)
             lower.startsWith("rtsp://") -> runCatching { probeTcpConnect(url, 554) }.getOrDefault(false)
+            lower.startsWith("rtsps://") -> runCatching { probeTcpConnect(url, 322) }.getOrDefault(false)
             else -> runCatching { tryHead(endpoint) }.getOrDefault(false) ||
                 runCatching { tryGetSample(endpoint) }.getOrDefault(false)
         }

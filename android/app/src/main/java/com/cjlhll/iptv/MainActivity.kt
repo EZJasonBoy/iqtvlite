@@ -185,6 +185,7 @@ fun MainScreen() {
                 }
                 if (generation != requestGeneration) return@launch
                 if (!committed) throw IOException("Unable to save playlist cache")
+                SourcePlaylistCache.put(context, trimmedUrl, groups, detectedEpg)
                 syncInputsFromPrefs()
                 val (lastUrl, lastTitle) = if (Prefs.isResumeLastChannel(context)) {
                     Prefs.getLastChannel(context)

@@ -186,6 +186,7 @@ object NetUtil {
             protocol: Protocol?,
             ioe: IOException,
         ) {
+            if (call.isCanceled()) return
             noteConnectFailed(inetSocketAddress.address)
         }
 

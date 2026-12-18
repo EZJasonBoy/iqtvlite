@@ -75,6 +75,14 @@ internal object LiveSourcePolicy {
             else -> 1_000L
         }
 
+        /** Returns true only while at least one untried backup line remains for [group]. */
+        fun hasUntriedAlternate(group: ChannelGroup?, current: Line): Boolean {
+            if (group == null || group.variants.size < 2) return false
+            val from = group.variants.indexOfFirst { line(it.channel) == current }
+            if (from < 0) return false
+            return nextIndex(group, from, tried + current) != null
+        }
+
         /** Called once the active live playback runs stably for [SUSTAINED_PLAYBACK_MS]. */
         fun onSustainedPlayback() {
             tried.clear()

@@ -57,6 +57,12 @@ object PlaylistCache {
         }
     }
 
+    fun fileStamp(context: Context, fileName: String): String? {
+        val file = File(context.filesDir, fileName)
+        if (!file.isFile) return null
+        return "${file.lastModified()}:${file.length()}"
+    }
+
     fun read(context: Context, fileName: String): String? {
         val file = File(context.filesDir, fileName)
         if (!file.exists()) return null

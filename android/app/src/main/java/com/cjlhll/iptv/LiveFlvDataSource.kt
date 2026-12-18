@@ -26,29 +26,49 @@ import kotlin.concurrent.withLock
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory) : DataSource {
+    private val upstreamLock = Any()
     private val transferListeners = ArrayList<androidx.media3.datasource.TransferListener>(2)
     @Volatile private var activeUpstream: DataSource? = null
+    @Volatile private var dataSourceClosed = false
     private var reader: DataReader? = null
 
     constructor(upstream: DataSource) : this(DataSource.Factory { upstream })
 
     override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
-        transferListeners.add(transferListener)
-        activeUpstream?.addTransferListener(transferListener)
+        val current = synchronized(upstreamLock) {
+            transferListeners.add(transferListener)
+            activeUpstream
+        }
+        current?.addTransferListener(transferListener)
     }
 
-    private fun newUpstream(): DataSource = upstreamFactory.createDataSource().also { ds ->
-        for (listener in transferListeners) ds.addTransferListener(listener)
+    private fun newUpstream(): DataSource {
+        val snapshot = synchronized(upstreamLock) { ArrayList(transferListeners) }
+        return upstreamFactory.createDataSource().also { ds ->
+            for (listener in snapshot) ds.addTransferListener(listener)
+        }
+    }
+
+    private fun closeCurrentUpstream() {
+        val cur = synchronized(upstreamLock) {
+            val prev = activeUpstream
+            activeUpstream = null
+            prev
+        }
+        runCatching { cur?.close() }
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        dataSourceClosed = false
         val initial = newUpstream()
-        activeUpstream = initial
+        synchronized(upstreamLock) { activeUpstream = initial }
         val length = try {
             initial.open(dataSpec)
         } catch (t: Throwable) {
             runCatching { initial.close() }
-            if (activeUpstream === initial) activeUpstream = null
+            synchronized(upstreamLock) {
+                if (activeUpstream === initial) activeUpstream = null
+            }
             throw t
         }
         if (length == C.LENGTH_UNSET.toLong() && dataSpec.position == 0L && isFlvResponse(initial)) {
@@ -66,9 +86,8 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
                 initialInput = swapper,
                 nowMs = SystemClock::elapsedRealtime,
                 reopen = { delayMs ->
-                    val old = activeUpstream
-                    activeUpstream = null
-                    runCatching { old?.close() }
+                    closeCurrentUpstream()
+                    if (dataSourceClosed) throw InterruptedIOException()
                     if (delayMs > 0L) {
                         try {
                             Thread.sleep(delayMs)
@@ -77,15 +96,27 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
                             throw InterruptedIOException()
                         }
                     }
+                    if (dataSourceClosed) throw InterruptedIOException()
                     fun openTarget(spec: DataSpec): DataSource {
+                        if (dataSourceClosed) throw InterruptedIOException()
                         val next = newUpstream()
-                        activeUpstream = next
+                        synchronized(upstreamLock) {
+                            if (dataSourceClosed) throw InterruptedIOException()
+                            activeUpstream = next
+                        }
                         try {
                             next.open(spec)
+                            if (dataSourceClosed) {
+                                closeCurrentUpstream()
+                                runCatching { next.close() }
+                                throw InterruptedIOException()
+                            }
                             return next
                         } catch (t: Throwable) {
                             runCatching { next.close() }
-                            if (activeUpstream === next) activeUpstream = null
+                            synchronized(upstreamLock) {
+                                if (activeUpstream === next) activeUpstream = null
+                            }
                             throw t
                         }
                     }
@@ -117,9 +148,7 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
                     }
                 },
                 closeUpstream = {
-                    val cur = activeUpstream
-                    activeUpstream = null
-                    runCatching { cur?.close() }
+                    closeCurrentUpstream()
                 },
             )
         }
@@ -137,14 +166,13 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
         activeUpstream?.responseHeaders ?: mutableMapOf()
 
     override fun close() {
+        dataSourceClosed = true
         val active = reader
         reader = null
         if (active is LiveFlvStreamReader) {
             active.close()
         } else {
-            val cur = activeUpstream
-            activeUpstream = null
-            runCatching { cur?.close() }
+            closeCurrentUpstream()
         }
     }
 
@@ -275,6 +303,8 @@ internal class LiveFlvStreamReader(
                 producerDone = true
                 notEmpty.signalAll()
             }
+        } finally {
+            closeUpstream()
         }
     }
 

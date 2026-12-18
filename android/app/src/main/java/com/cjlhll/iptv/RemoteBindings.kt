@@ -172,7 +172,7 @@ object RemoteBindings {
         keycode: Int,
         context: UiContext,
     ): Boolean {
-        if (context != UiContext.PLAYER_ONLY) return false
+        if (context != UiContext.PLAYER_ONLY && context != UiContext.CATCHUP) return false
         return bindings.any { keycode in it.longPressKeycodes }
     }
 
@@ -323,7 +323,22 @@ object RemoteBindings {
         } catch (_: RuntimeException) {
             return DEFAULT
         }
-        return if (out.isEmpty()) DEFAULT else out
+        if (out.isEmpty()) return DEFAULT
+        val present = out.mapTo(HashSet()) { it.action }
+        val claimedShort = out.flatMapTo(HashSet()) { it.shortPressKeycodes }
+        val claimedLong = out.flatMapTo(HashSet()) { it.longPressKeycodes }
+        for (def in DEFAULT) {
+            if (def.action !in present) {
+                out.add(
+                    KeyBinding(
+                        action = def.action,
+                        shortPressKeycodes = def.shortPressKeycodes - claimedShort,
+                        longPressKeycodes = def.longPressKeycodes - claimedLong,
+                    )
+                )
+            }
+        }
+        return out
     }
 
     private fun parseCodes(v: String): Set<Int> =
@@ -428,14 +443,23 @@ object RemoteBindings {
         action: RemoteAction,
         keycode: Int,
         longPress: Boolean,
-    ): List<KeyBinding> = bindings.map { b ->
-        if (longPress) {
-            val cleaned = b.longPressKeycodes - keycode
-            if (b.action == action) b.copy(longPressKeycodes = cleaned + keycode) else b.copy(longPressKeycodes = cleaned)
-        } else {
-            val cleaned = b.shortPressKeycodes - keycode
-            if (b.action == action) b.copy(shortPressKeycodes = cleaned + keycode) else b.copy(shortPressKeycodes = cleaned)
+    ): List<KeyBinding> {
+        var found = false
+        val mapped = bindings.map { b ->
+            if (b.action == action) found = true
+            if (longPress) {
+                val cleaned = b.longPressKeycodes - keycode
+                if (b.action == action) b.copy(longPressKeycodes = cleaned + keycode) else b.copy(longPressKeycodes = cleaned)
+            } else {
+                val cleaned = b.shortPressKeycodes - keycode
+                if (b.action == action) b.copy(shortPressKeycodes = cleaned + keycode) else b.copy(shortPressKeycodes = cleaned)
+            }
         }
+        return if (found) mapped else mapped + KeyBinding(
+            action = action,
+            shortPressKeycodes = if (longPress) emptySet() else setOf(keycode),
+            longPressKeycodes = if (longPress) setOf(keycode) else emptySet(),
+        )
     }
 
     /** 清除某功能的短按或长按按键绑定。 */

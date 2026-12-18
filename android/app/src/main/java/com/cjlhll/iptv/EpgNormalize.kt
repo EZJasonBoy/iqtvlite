@@ -7,31 +7,11 @@ object EpgNormalize {
     )
 
     private val removableTokens = listOf(
+        "超高清",
         "高清",
         "超清",
         "标清",
         "蓝光",
-        "频道",
-        "综合",
-        "财经",
-        "综艺",
-        "国际",
-        "体育",
-        "电影",
-        "电视剧",
-        "纪录",
-        "记录",
-        "科教",
-        "戏曲",
-        "新闻",
-        "少儿",
-        "音乐",
-        "法制",
-        "社会",
-        "生活",
-        "教育",
-        "军事",
-        "农业",
         "hevc",
         "h265",
         "h.265",
@@ -41,7 +21,6 @@ object EpgNormalize {
         "uhd",
         "fhd",
         "hd",
-        "4k"
     )
 
     fun keys(value: String): Set<String> {
@@ -107,13 +86,20 @@ object EpgNormalize {
             s = s.replace(t, "")
         }
 
-        return buildString(s.length) {
+        var compact = buildString(s.length) {
             for (ch in s) {
                 if (ch.isWhitespace()) continue
                 if (ch == '-' || ch == '_' || ch == '.' || ch == '·') continue
                 append(ch)
             }
         }.trim()
+        if (compact.endsWith("频道") && compact.length > 2) {
+            compact = compact.dropLast(2)
+        }
+        if (compact.endsWith("4k") && compact != "cctv4k" && compact.length > 2) {
+            compact = compact.dropLast(2)
+        }
+        return compact
     }
 
     private fun stripBracketTags(value: String): String {

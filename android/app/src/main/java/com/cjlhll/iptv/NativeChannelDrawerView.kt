@@ -54,6 +54,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     data class Snapshot(
         val sources: List<PlaylistSource> = emptyList(),
         val activeSourceId: String? = null,
+        val browsingSourceId: String? = null,
+        val sourceLoading: Boolean = false,
         val groups: List<String> = emptyList(),
         val selectedGroup: String = SidebarState.ALL_GROUP,
         val channels: List<Channel> = emptyList(),
@@ -74,6 +76,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     )
 
     interface Listener {
+        fun onPreviewSource(source: PlaylistSource) {}
         fun onSelectSource(source: PlaylistSource)
         fun onSelectGroup(group: String, resetFocus: Boolean)
         fun onSelectChannel(channel: Channel)
@@ -117,6 +120,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private var prefetchJob: Job? = null
     private var pendingGroupSelectJob: Job? = null
     private var pendingGroupName: String? = null
+    private var pendingSourcePreviewJob: Job? = null
+    private var pendingPreviewSource: PlaylistSource? = null
     private var perfOpenAtMs = 0L
 
     private val density = resources.displayMetrics.density
@@ -501,17 +506,26 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
 
         val langChanged = prev.lang != newSnapshot.lang
-        val sourcesChanged = prev.sources != newSnapshot.sources || prev.activeSourceId != newSnapshot.activeSourceId
+        val sourcesChanged = prev.sources != newSnapshot.sources ||
+            prev.activeSourceId != newSnapshot.activeSourceId ||
+            prev.browsingSourceId != newSnapshot.browsingSourceId
+        val sourceLoadingChanged = prev.sourceLoading != newSnapshot.sourceLoading
         val groupsChanged = prev.groups != newSnapshot.groups || prev.selectedGroup != newSnapshot.selectedGroup
         val channelsChanged = prev.channels !== newSnapshot.channels && prev.channels != newSnapshot.channels
         val playingChanged = prev.selectedChannelKey != newSnapshot.selectedChannelKey ||
             prev.selectedChannelUrl != newSnapshot.selectedChannelUrl
         val nowProgramsChanged = prev.nowProgramByChannelUrl !== newSnapshot.nowProgramByChannelUrl
+        val favoritesChanged = prev.favoriteUrls != newSnapshot.favoriteUrls
 
         applyLocalizedStaticHeaders()
 
         if (sourcesChanged) {
-            focusedSourceIndex = newSnapshot.sources.indexOfFirst { it.id == newSnapshot.activeSourceId }.coerceAtLeast(0)
+            val shownSourceId = newSnapshot.browsingSourceId ?: newSnapshot.activeSourceId
+            if (activeColumn != DrawerColumn.Sources) {
+                focusedSourceIndex = newSnapshot.sources.indexOfFirst { it.id == shownSourceId }.coerceAtLeast(0)
+            } else {
+                focusedSourceIndex = focusedSourceIndex.coerceIn(0, (newSnapshot.sources.size - 1).coerceAtLeast(0))
+            }
             if (isOpen) {
                 if (activeColumn == DrawerColumn.Sources && newSnapshot.sources.size < 2) {
                     sourcesPanel.visibility = GONE
@@ -540,7 +554,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
 
         if (channelsChanged) {
-            val anchorUrl = currentFocusedChannel()?.url
+            val prevFocusedUrl = prev.channels.getOrNull(focusedChannelIndex)?.url
+            val anchorUrl = prevFocusedUrl
                 ?.takeIf { u -> newSnapshot.channels.any { it.url == u } }
                 ?: newSnapshot.initialFocusUrl?.takeIf { u -> newSnapshot.channels.any { it.url == u } }
                 ?: newSnapshot.selectedChannelUrl?.takeIf { u -> newSnapshot.channels.any { it.url == u } }
@@ -553,8 +568,11 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 updateChannelCounter()
                 if (!showGroups) scheduleEpgLoad(immediate = true)
             }
-        } else if (isOpen && (playingChanged || nowProgramsChanged)) {
+        } else if (isOpen && (playingChanged || nowProgramsChanged || favoritesChanged)) {
             channelsAdapter.notifyItemRangeChanged(0, newSnapshot.channels.size, PAYLOAD_NOW_OR_PLAYING)
+        }
+        if (isOpen && sourceLoadingChanged) {
+            updateChannelCounter()
         }
 
         if (isOpen && !showGroups && prev.epgVersion != newSnapshot.epgVersion) {
@@ -572,6 +590,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             pendingGroupSelectJob?.cancel()
             pendingGroupSelectJob = null
             pendingGroupName = null
+            pendingSourcePreviewJob?.cancel()
+            pendingSourcePreviewJob = null
+            pendingPreviewSource = null
             LogoLoader.logPerfCounters(drawerOpen = false)
             val tClose = SystemClock.elapsedRealtime()
             visibility = GONE
@@ -687,44 +708,71 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         return true
     }
 
+    private fun moveSourceFocus(nextIndex: Int) {
+        val sources = snapshot.sources
+        if (nextIndex !in sources.indices) return
+        val prev = focusedSourceIndex
+        focusedSourceIndex = nextIndex
+        notifyFocusMove(sourcesAdapter, prev, focusedSourceIndex)
+        scrollSourceBounded(focusedSourceIndex)
+        val chosen = sources[focusedSourceIndex]
+        pendingPreviewSource = chosen
+        pendingSourcePreviewJob?.cancel()
+        pendingSourcePreviewJob = scope.launch {
+            delay(130L)
+            val target = pendingPreviewSource
+            pendingPreviewSource = null
+            if (isOpen && target != null) {
+                listener?.onPreviewSource(target)
+            }
+        }
+    }
+
+    private fun flushPendingSourcePreview() {
+        pendingSourcePreviewJob?.cancel()
+        pendingSourcePreviewJob = null
+        pendingPreviewSource = null
+    }
+
     private fun handleSourcesKey(keyCode: Int): Boolean {
         val sources = snapshot.sources
         return when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> {
                 if (sources.isEmpty()) return true
-                val prev = focusedSourceIndex
-                focusedSourceIndex = if (prev <= 0) sources.lastIndex else prev - 1
-                notifyFocusMove(sourcesAdapter, prev, focusedSourceIndex)
-                scrollSourceBounded(focusedSourceIndex)
+                moveSourceFocus(if (focusedSourceIndex <= 0) sources.lastIndex else focusedSourceIndex - 1)
                 true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
                 if (sources.isEmpty()) return true
-                val prev = focusedSourceIndex
-                focusedSourceIndex = if (prev >= sources.lastIndex) 0 else prev + 1
-                notifyFocusMove(sourcesAdapter, prev, focusedSourceIndex)
-                scrollSourceBounded(focusedSourceIndex)
+                moveSourceFocus(if (focusedSourceIndex >= sources.lastIndex) 0 else focusedSourceIndex + 1)
                 true
             }
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                flushPendingSourcePreview()
                 val chosen = sources.getOrNull(focusedSourceIndex) ?: return true
-                if (chosen.id != snapshot.activeSourceId) {
+                val shownId = snapshot.browsingSourceId ?: snapshot.activeSourceId
+                if (chosen.id != shownId) {
                     listener?.onSelectSource(chosen)
                 }
                 sourcesPanel.visibility = GONE
-                setActiveColumnInternal(DrawerColumn.Groups)
-                refreshColumnHighlights()
-                true
-            }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                sourcesPanel.visibility = GONE
-                setActiveColumnInternal(DrawerColumn.Groups)
-                refreshColumnHighlights()
+                if (chosen.id == shownId && snapshot.groups.size <= 1) {
+                    showGroups = false
+                    groupsPanel.visibility = GONE
+                    programsPanel.visibility = VISIBLE
+                    setActiveColumnInternal(DrawerColumn.Channels)
+                    refreshColumnHighlights()
+                    scheduleEpgLoad(immediate = true)
+                } else {
+                    setActiveColumnInternal(DrawerColumn.Groups)
+                    refreshColumnHighlights()
+                }
                 true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
+                flushPendingSourcePreview()
                 listener?.onClose()
                 true
             }
@@ -793,7 +841,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 flushPendingGroupSelection()
                 if (snapshot.sources.size >= 2) {
                     sourcesPanel.visibility = VISIBLE
-                    focusedSourceIndex = snapshot.sources.indexOfFirst { it.id == snapshot.activeSourceId }.coerceAtLeast(0)
+                    val shownId = snapshot.browsingSourceId ?: snapshot.activeSourceId
+                    focusedSourceIndex = snapshot.sources.indexOfFirst { it.id == shownId }.coerceAtLeast(0)
                     setActiveColumnInternal(DrawerColumn.Sources)
                     sourcesAdapter.notifyDataSetChanged()
                     scrollSourceBounded(focusedSourceIndex)
@@ -1044,7 +1093,11 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
     private fun updateChannelCounter() {
         val total = snapshot.channels.size
-        channelsCountView.text = if (total == 0) "0/0" else "${focusedChannelIndex + 1}/$total"
+        channelsCountView.text = when {
+            snapshot.sourceLoading -> t("加载中…", "Loading…")
+            total == 0 -> "0/0"
+            else -> "${focusedChannelIndex + 1}/$total"
+        }
     }
 
     private fun estimatedListViewportH(): Int =
@@ -1320,12 +1373,19 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     }
 
     private fun applyFocusedMarquee(tv: TextView, active: Boolean) {
-        if (active && PerfPolicy.MARQUEE_ITERATIONS > 0) {
-            if (tv.ellipsize != TextUtils.TruncateAt.MARQUEE) {
+        val repeats = PerfPolicy.EPG_MARQUEE_ITERATIONS
+        if (active && repeats > 0) {
+            val wasMarquee = tv.ellipsize == TextUtils.TruncateAt.MARQUEE
+            if (!wasMarquee) {
                 tv.ellipsize = TextUtils.TruncateAt.MARQUEE
-                tv.marqueeRepeatLimit = PerfPolicy.MARQUEE_ITERATIONS
+                tv.marqueeRepeatLimit = repeats
+                tv.setHorizontallyScrolling(true)
             }
-            if (!tv.isSelected) tv.isSelected = true
+            // Reset selection on fresh focus so marquee reliably starts from character 0 on recycled ViewHolders.
+            if (!wasMarquee || !tv.isSelected) {
+                tv.isSelected = false
+                tv.isSelected = true
+            }
         } else {
             if (tv.isSelected) tv.isSelected = false
             if (tv.ellipsize != TextUtils.TruncateAt.END) {
@@ -1611,6 +1671,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             }
             val ch = snapshot.channels[position]
             if (payloads.contains(PAYLOAD_NOW_OR_PLAYING)) {
+                val fav = ch.url in snapshot.favoriteUrls
+                holder.titleTv.text = if (fav) "★ ${ch.title}" else ch.title
                 bindNowProgram(holder, ch)
             }
             bindFocusAndPlaying(holder, position, ch)

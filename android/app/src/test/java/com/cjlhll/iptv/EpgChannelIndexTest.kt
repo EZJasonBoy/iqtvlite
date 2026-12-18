@@ -25,4 +25,14 @@ class EpgChannelIndexTest {
         assertEquals("b", next.resolve(news))
         assertEquals("b", next.resolve(music))
     }
+
+    @Test fun normalizeKeepsRegionalGenreDistinctionAndCctv4k() {
+        assertEquals("北京新闻", EpgNormalize.key("北京新闻高清"))
+        assertEquals("北京财经", EpgNormalize.key("北京财经HD"))
+        assertEquals("北京体育", EpgNormalize.key("北京体育超清"))
+        assertEquals("广东少儿", EpgNormalize.key("广东少儿频道"))
+        assertEquals("cctv4k", EpgNormalize.key("CCTV-4K 超高清"))
+        assertEquals("电影", EpgNormalize.key("电影频道"))
+        assertEquals(setOf("cctv5体育", "cctv5"), EpgNormalize.keys("CCTV-5 体育高清"))
+    }
 }

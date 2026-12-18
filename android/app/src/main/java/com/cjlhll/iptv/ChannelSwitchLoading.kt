@@ -89,6 +89,9 @@ fun BindChannelSwitchLoading(
             }
         }
         p.addListener(listener)
+        if (controller.visible && (p.playbackState == Player.STATE_READY || p.playbackState == Player.STATE_ENDED)) {
+            controller.hide()
+        }
         onDispose { p.removeListener(listener) }
     }
 

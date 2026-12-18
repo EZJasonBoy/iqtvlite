@@ -49,7 +49,8 @@ internal class RtspTsClient(
     private var cseq = 0
     private var sessionId: String? = null
     private var sessionUri: String = ""
-    private var authHeader: String? = null
+    private var authChallenge: String? = null
+    private var authUserInfo: String? = null
     private var keepaliveIntervalMs = 25_000L
     private var lastKeepaliveAt = 0L
 
@@ -77,7 +78,8 @@ internal class RtspTsClient(
             redirectLoop@ while (true) {
                 connect(activeEndpoint)
                 cseq = 0
-                authHeader = null
+                authChallenge = null
+                authUserInfo = activeEndpoint.userInfo
                 sessionId = null
 
                 describeResp = sendAndRead(
@@ -85,21 +87,6 @@ internal class RtspTsClient(
                     activeEndpoint.requestUri,
                     mapOf("Accept" to "application/sdp"),
                 )
-                if (describeResp.statusCode == 401 && activeEndpoint.userInfo != null) {
-                    authHeader = RtspProtocol.buildAuthorization(
-                        describeResp.header("www-authenticate"),
-                        activeEndpoint.userInfo,
-                        "DESCRIBE",
-                        activeEndpoint.requestUri,
-                    )
-                    if (authHeader != null) {
-                        describeResp = sendAndRead(
-                            "DESCRIBE",
-                            activeEndpoint.requestUri,
-                            mapOf("Accept" to "application/sdp"),
-                        )
-                    }
-                }
                 if (describeResp.statusCode in REDIRECT_CODES) {
                     activeEndpoint = followRedirect(activeEndpoint.requestUri, describeResp.header("location"), ++redirects)
                     continue@redirectLoop
@@ -208,7 +195,9 @@ internal class RtspTsClient(
             }
             lastCode = resp.statusCode
             lastReason = resp.reason
-            if (resp.statusCode != 461 && resp.statusCode != 400) break
+            if (resp.statusCode != 461 && resp.statusCode != 400) {
+                throw IOException("RTSP SETUP failed: $lastCode $lastReason")
+            }
         }
 
         // Fall back to UDP transport if TCP interleaved is unsupported (461).
@@ -263,8 +252,6 @@ internal class RtspTsClient(
                 val rtcp = runCatching { DatagramSocket(port + 1) }.getOrNull()
                 if (rtcp != null) return base to rtcp
             }
-            val rtcp = runCatching { DatagramSocket(0) }.getOrNull()
-            if (rtcp != null) return base to rtcp
             runCatching { base.close() }
         }
         val rtp = DatagramSocket(0).apply { soTimeout = readTimeoutMs; receiveBufferSize = 1024 * 1024 }
@@ -353,6 +340,12 @@ internal class RtspTsClient(
         return true
     }
 
+    private fun authHeaderFor(method: String, uri: String): String? {
+        val challenge = authChallenge ?: return null
+        val userInfo = authUserInfo ?: return null
+        return RtspProtocol.buildAuthorization(challenge, userInfo, method, uri)
+    }
+
     private fun maybeSendKeepalive() {
         val sid = sessionId ?: return
         val now = nowMs()
@@ -362,10 +355,17 @@ internal class RtspTsClient(
         runCatching {
             val headers = LinkedHashMap<String, String>()
             headers["Session"] = sid
-            authHeader?.let { headers["Authorization"] = it }
+            authHeaderFor("GET_PARAMETER", sessionUri)?.let { headers["Authorization"] = it }
             val req = RtspProtocol.buildRequest("GET_PARAMETER", sessionUri, ++cseq, userAgent, headers)
             out.write(req.toByteArray(Charsets.UTF_8))
             out.flush()
+            if (!isTcpInterleaved) {
+                val inp = input
+                if (inp != null) {
+                    val avail = inp.available()
+                    if (avail > 0) inp.skip(avail.toLong())
+                }
+            }
         }
     }
 
@@ -415,11 +415,12 @@ internal class RtspTsClient(
         method: String,
         uri: String,
         extraHeaders: Map<String, String> = emptyMap(),
+        allowAuthRetry: Boolean = true,
     ): RtspProtocol.Response {
         val out = output ?: throw IOException("RTSP socket not connected")
         val inp = input ?: throw IOException("RTSP socket not connected")
         val headers = LinkedHashMap(extraHeaders)
-        authHeader?.let { headers.putIfAbsent("Authorization", it) }
+        authHeaderFor(method, uri)?.let { headers.putIfAbsent("Authorization", it) }
         val req = RtspProtocol.buildRequest(method, uri, ++cseq, userAgent, headers)
         out.write(req.toByteArray(Charsets.UTF_8))
         out.flush()
@@ -442,6 +443,15 @@ internal class RtspTsClient(
             }
             val resp = consumeRtspMessage(inp, first)
                 ?: throw IOException("Malformed RTSP response during $method")
+            if (resp.statusCode == 401 && allowAuthRetry && authUserInfo != null) {
+                val challenge = resp.header("www-authenticate")
+                if (!challenge.isNullOrBlank()) {
+                    authChallenge = challenge
+                    if (authHeaderFor(method, uri) != null) {
+                        return sendAndRead(method, uri, extraHeaders, allowAuthRetry = false)
+                    }
+                }
+            }
             return resp
         }
     }
@@ -528,7 +538,7 @@ internal class RtspTsClient(
                 runCatching {
                     val headers = LinkedHashMap<String, String>()
                     headers["Session"] = sid
-                    authHeader?.let { headers["Authorization"] = it }
+                    authHeaderFor("TEARDOWN", sessionUri)?.let { headers["Authorization"] = it }
                     val req = RtspProtocol.buildRequest("TEARDOWN", sessionUri, ++cseq, userAgent, headers)
                     out.write(req.toByteArray(Charsets.UTF_8))
                     out.flush()

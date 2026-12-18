@@ -301,7 +301,13 @@ object CatchupHelper {
     private fun formatKodiOrJavaSpec(instant: Instant, spec: String): String {
         val isJava = listOf("yyyy", "dd", "HH", "mm", "ss").any { it in spec }
         val javaPattern = if (isJava) spec else buildString(spec.length * 2) {
-            for (c in spec) {
+            var i = 0
+            while (i < spec.length) {
+                var c = spec[i]
+                if (c == '%' && i + 1 < spec.length) {
+                    i++
+                    c = spec[i]
+                }
                 when (c) {
                     'Y' -> append("yyyy")
                     'y' -> append("yy")
@@ -310,8 +316,10 @@ object CatchupHelper {
                     'H' -> append("HH")
                     'M' -> append("mm")
                     'S' -> append("ss")
+                    in 'A'..'Z', in 'a'..'z' -> append('\'').append(c).append('\'')
                     else -> append(c)
                 }
+                i++
             }
         }
         return runCatching {

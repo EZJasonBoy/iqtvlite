@@ -279,6 +279,58 @@ class RtspProtocolTest {
         }
     }
 
+    @Test
+    fun loopbackRtspClientRecomputesDigestPerMethodAndUri() {
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
+            val observedAuth = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+            val url = "rtsp://alice:secret@127.0.0.1:${server.localPort}/live/ch1"
+            val t = thread(isDaemon = true) {
+                server.accept().use { sock ->
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    val out = sock.getOutputStream()
+                    val challenge = "Digest realm=\"iptv\", nonce=\"abc123\""
+                    // 1. Unauthenticated DESCRIBE -> 401
+                    readRtspRequest(reader)
+                    out.write("RTSP/1.0 401 Unauthorized\r\nCSeq: 1\r\nWWW-Authenticate: $challenge\r\n\r\n".toByteArray())
+                    out.flush()
+                    // 2. Authenticated DESCRIBE -> 200 SDP
+                    val (dLine, dHdrs) = readRtspRequest(reader)
+                    observedAuth.add(dLine to dHdrs.firstOrNull { it.startsWith("Authorization:", true) }.orEmpty())
+                    val sdp = "v=0\r\nm=video 0 RTP/AVP 33\r\na=control:track1\r\n"
+                    out.write("RTSP/1.0 200 OK\r\nCSeq: 2\r\nContent-Length: ${sdp.length}\r\n\r\n$sdp".toByteArray())
+                    out.flush()
+                    // 3. SETUP -> 200
+                    val (sLine, sHdrs) = readRtspRequest(reader)
+                    observedAuth.add(sLine to sHdrs.firstOrNull { it.startsWith("Authorization:", true) }.orEmpty())
+                    out.write("RTSP/1.0 200 OK\r\nCSeq: 3\r\nSession: S99\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n".toByteArray())
+                    out.flush()
+                    // 4. PLAY -> 200
+                    val (pLine, pHdrs) = readRtspRequest(reader)
+                    observedAuth.add(pLine to pHdrs.firstOrNull { it.startsWith("Authorization:", true) }.orEmpty())
+                    out.write("RTSP/1.0 200 OK\r\nCSeq: 4\r\nSession: S99\r\n\r\n".toByteArray())
+                    out.flush()
+                    // 5. TEARDOWN
+                    val (tdLine, tdHdrs) = readRtspRequest(reader)
+                    observedAuth.add(tdLine to tdHdrs.firstOrNull { it.startsWith("Authorization:", true) }.orEmpty())
+                }
+            }
+            val client = RtspTsClient(connectTimeoutMs = 3_000, readTimeoutMs = 3_000)
+            client.open(url)
+            client.close()
+            t.join(2_000)
+            assertEquals(4, observedAuth.size)
+            val describeAuth = observedAuth[0].second
+            val setupAuth = observedAuth[1].second
+            val playAuth = observedAuth[2].second
+            val teardownAuth = observedAuth[3].second
+            assertTrue(describeAuth.contains("Digest "))
+            assertTrue(setupAuth.contains("track1"))
+            org.junit.Assert.assertNotEquals("SETUP must recompute Digest HA2 for SETUP+controlUri", describeAuth, setupAuth)
+            org.junit.Assert.assertNotEquals("PLAY must recompute Digest HA2 for PLAY", describeAuth, playAuth)
+            org.junit.Assert.assertNotEquals("TEARDOWN must recompute Digest HA2 for TEARDOWN", playAuth, teardownAuth)
+        }
+    }
+
     private fun readRtspRequest(reader: BufferedReader): Pair<String, List<String>> {
         val first = reader.readLine().orEmpty()
         val headers = ArrayList<String>()

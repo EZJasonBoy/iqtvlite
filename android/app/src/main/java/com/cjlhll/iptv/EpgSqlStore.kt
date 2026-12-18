@@ -14,6 +14,11 @@ import android.util.Log
  * - 写入采用单事务 + 预编译 SQLiteStatement，全量更新原子切换，永不产生半截数据。
  */
 class EpgSqlHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        runCatching { db.enableWriteAheadLogging() }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
         db.execSQL("CREATE TABLE IF NOT EXISTS aliases (norm_key TEXT PRIMARY KEY, channel_id TEXT NOT NULL)")
@@ -59,12 +64,22 @@ object EpgSqlStore {
         return h.writableDatabase
     }
 
-    /** 检查当前 SQLite 库是否已存有指定源的有效索引。 */
+    /** 检查当前 SQLite 库是否已存有指定源的有效索引（严格匹配实际写入源，避免备用源伪装为主源）。 */
     fun hasSource(context: Context, source: String): Boolean {
         if (source.isBlank()) return false
         return runCatching {
             val d = db(context)
             d.rawQuery("SELECT v FROM meta WHERE k = 'source'", null).use { c ->
+                c.moveToFirst() && c.getString(0) == source
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun hasRequestedSource(context: Context, source: String): Boolean {
+        if (source.isBlank()) return false
+        return runCatching {
+            val d = db(context)
+            d.rawQuery("SELECT v FROM meta WHERE k = 'requested_source'", null).use { c ->
                 c.moveToFirst() && c.getString(0) == source
             }
         }.getOrDefault(false)
@@ -144,6 +159,10 @@ object EpgSqlStore {
                 insMeta.bindString(2, source)
                 insMeta.executeInsert()
                 insMeta.clearBindings()
+                insMeta.bindString(1, "requested_source")
+                insMeta.bindString(2, requestedSource)
+                insMeta.executeInsert()
+                insMeta.clearBindings()
                 insMeta.bindString(1, "updated_at")
                 insMeta.bindString(2, nowMs.toString())
                 insMeta.executeInsert()
@@ -156,7 +175,7 @@ object EpgSqlStore {
 
                 check(count > 0) { "No guide entries within retention window" }
                 if (!BackgroundSourceUpdater.isEffectiveEpgMatch(context, requestedSource)) return false
-                nextIndex = EpgChannelIndex(ids, HashMap(data.normalizedDisplayNameToChannelId), source)
+                nextIndex = EpgChannelIndex(ids, HashMap(data.normalizedDisplayNameToChannelId), requestedSource)
                 d.setTransactionSuccessful()
             } finally {
                 d.endTransaction()
@@ -191,7 +210,7 @@ object EpgSqlStore {
         if (index.source == source) return true
         return synchronized(writeLock) {
             if (index.source == source) return true
-            if (!hasSource(context, source)) return false
+            if (!hasSource(context, source) && !hasRequestedSource(context, source)) return false
             loadIndex(context, source)
         }
     }
