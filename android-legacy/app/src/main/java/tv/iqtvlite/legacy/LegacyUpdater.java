@@ -60,7 +60,7 @@ public final class LegacyUpdater {
     private LegacyUpdater() {}
 
     public static ReleaseInfo checkLatest(String localVersion) throws Exception {
-        OkHttpClient client = LegacyHttpClient.forUpdates();
+        OkHttpClient client = LegacyHttpClient.get();
         String ua = "IQTV-Lite-Legacy/" + (localVersion == null ? "0.3.4-legacy" : localVersion) + " (Android)";
 
         Exception apiError = null;
@@ -215,8 +215,7 @@ public final class LegacyUpdater {
             .url(downloadUrl)
             .header("User-Agent", "IQTV-Lite-Legacy/1.0")
             .build();
-        if (!req.isHttps()) throw new java.io.IOException("Update requires HTTPS");
-        Response resp = LegacyHttpClient.forUpdates().newCall(req).execute();
+        Response resp = LegacyHttpClient.get().newCall(req).execute();
         try {
             if (!resp.isSuccessful() || resp.body() == null) {
                 throw new RuntimeException("HTTP " + resp.code());

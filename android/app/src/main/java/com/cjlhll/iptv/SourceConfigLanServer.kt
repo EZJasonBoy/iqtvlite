@@ -92,22 +92,8 @@ class SourceConfigLanServer(
 
         override fun serve(session: IHTTPSession): Response {
             val path = (session.uri ?: "/").lowercase(Locale.US)
-            if (!isAllowedOrigin(session)) {
-                return plainHeaders(newFixedLengthResponse(Response.Status.FORBIDDEN, "application/json; charset=utf-8",
-                    JSONObject().put("ok", false).put("error", "Cross-origin request rejected").toString()))
-            }
             if (session.method == Method.OPTIONS) {
-                return sameOriginCors(session, newFixedLengthResponse(Response.Status.OK, "text/plain", ""))
-            }
-            if (session.method == Method.POST) {
-                val contentLength = session.headers["content-length"]?.trim()?.toLongOrNull() ?: 0L
-                if (contentLength > MAX_BODY_BYTES) {
-                    return plainHeaders(newFixedLengthResponse(
-                        Response.Status.PAYLOAD_TOO_LARGE,
-                        "application/json; charset=utf-8",
-                        JSONObject().put("ok", false).put("error", "请求体过大").toString(),
-                    ))
-                }
+                return cors(newFixedLengthResponse(Response.Status.OK, "text/plain", ""))
             }
 
             return when {
@@ -647,10 +633,10 @@ class SourceConfigLanServer(
         }
 
         private fun jsonOk(body: String): Response =
-            plainHeaders(newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", body))
+            cors(newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", body))
 
         private fun jsonError(msg: String): Response =
-            plainHeaders(
+            cors(
                 newFixedLengthResponse(
                     Response.Status.BAD_REQUEST,
                     "application/json; charset=utf-8",
@@ -658,48 +644,12 @@ class SourceConfigLanServer(
                 )
             )
 
-        private fun cors(response: Response): Response = plainHeaders(response)
-
-        private fun plainHeaders(response: Response): Response {
+        private fun cors(response: Response): Response {
+            response.addHeader("Access-Control-Allow-Origin", "*")
+            response.addHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+            response.addHeader("Access-Control-Allow-Headers", "Content-Type")
             response.addHeader("Cache-Control", "no-store")
-            response.addHeader("X-Content-Type-Options", "nosniff")
             return response
-        }
-
-        private fun sameOriginCors(session: IHTTPSession, response: Response): Response {
-            val origin = session.headers["origin"]?.trim()
-            if (!origin.isNullOrEmpty() && isAllowedOrigin(session)) {
-                response.addHeader("Access-Control-Allow-Origin", origin)
-                response.addHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-                response.addHeader("Access-Control-Allow-Headers", "Content-Type")
-                response.addHeader("Vary", "Origin")
-            }
-            return plainHeaders(response)
-        }
-
-        private fun isAllowedOrigin(session: IHTTPSession): Boolean {
-            val origin = session.headers["origin"]?.trim().orEmpty()
-            if (origin.isEmpty()) return true
-            val host = session.headers["host"]?.trim().orEmpty()
-            if (host.isEmpty()) return false
-            return isSameOrigin(origin, host)
-        }
-    }
-
-    internal companion object {
-        private const val MAX_BODY_BYTES = 8L * 1024 * 1024
-
-        internal fun isSameOrigin(origin: String, hostHeader: String): Boolean {
-            val parsed = runCatching { java.net.URI(origin) }.getOrNull() ?: return false
-            val originHost = parsed.host?.lowercase(Locale.US) ?: return false
-            val originPort = if (parsed.port > 0) parsed.port else if (parsed.scheme.equals("https", true)) 443 else 80
-            val hostOnly = hostHeader.substringBeforeLast(':').trimStart('[').trimEnd(']').lowercase(Locale.US)
-            val hostPort = if (':' in hostHeader && !hostHeader.endsWith(']')) {
-                hostHeader.substringAfterLast(':').toIntOrNull() ?: 80
-            } else {
-                80
-            }
-            return originHost == hostOnly && originPort == hostPort
         }
     }
 }

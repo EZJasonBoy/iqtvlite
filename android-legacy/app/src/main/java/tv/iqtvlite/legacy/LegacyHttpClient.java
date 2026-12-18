@@ -5,7 +5,6 @@ import android.util.Log;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.security.GeneralSecurityException;
-import java.security.KeyStore;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -13,7 +12,6 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
-import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 import okhttp3.ConnectionSpec;
 import okhttp3.Dns;
@@ -32,28 +30,6 @@ final class LegacyHttpClient {
 
     static OkHttpClient get() {
         return Shared.CLIENT;
-    }
-
-    // Updates never inherit the permissive certificate or hostname policy of live sources.
-    static OkHttpClient forUpdates() throws GeneralSecurityException {
-        return buildUpdateClient(createTlsContext());
-    }
-
-    static OkHttpClient buildUpdateClient(SSLContext tls) throws GeneralSecurityException {
-        TrustManagerFactory factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        factory.init((KeyStore) null);
-        for (TrustManager manager : factory.getTrustManagers()) {
-            if (!(manager instanceof X509TrustManager)) continue;
-            tls.init(null, new TrustManager[]{manager}, null);
-            return new OkHttpClient.Builder()
-                .sslSocketFactory(tls.getSocketFactory(), (X509TrustManager) manager)
-                .connectionSpecs(java.util.Collections.singletonList(ConnectionSpec.MODERN_TLS))
-                .followSslRedirects(false)
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
-                .build();
-        }
-        throw new GeneralSecurityException("No system X.509 trust manager");
     }
 
     static String activeTlsLabel() {

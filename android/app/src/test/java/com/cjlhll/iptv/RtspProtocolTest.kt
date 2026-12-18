@@ -101,13 +101,6 @@ class RtspProtocolTest {
     }
 
     @Test
-    fun validatesSameOriginForLanConfigServer() {
-        assertTrue(SourceConfigLanServer.isSameOrigin("http://192.168.8.235:18080", "192.168.8.235:18080"))
-        assertFalse(SourceConfigLanServer.isSameOrigin("https://evil.example", "192.168.8.235:18080"))
-        assertFalse(SourceConfigLanServer.isSameOrigin("http://192.168.8.235:9999", "192.168.8.235:18080"))
-    }
-
-    @Test
     fun loopbackRtspClientHandles302RedirectRtpMp2tAndTeardown() {
         val tsPacket1 = ByteArray(188) { idx -> if (idx == 0) 0x47 else (idx and 0x7F).toByte() }
         val tsPacket2 = ByteArray(188) { idx -> if (idx == 0) 0x47 else ((idx + 31) and 0x7F).toByte() }

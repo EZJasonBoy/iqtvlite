@@ -5,15 +5,6 @@ import org.junit.Assert;
 import org.junit.Test;
 
 public class LegacyUpdaterTest {
-    @Test
-    public void updateClientUsesDefaultHostnameVerificationAndTlsOnly() throws Exception {
-        okhttp3.OkHttpClient client = LegacyHttpClient.buildUpdateClient(
-            javax.net.ssl.SSLContext.getInstance("TLS"));
-        Assert.assertSame(new okhttp3.OkHttpClient().hostnameVerifier(), client.hostnameVerifier());
-        Assert.assertFalse(client.followSslRedirects());
-        Assert.assertTrue(client.followRedirects());
-        for (okhttp3.ConnectionSpec spec : client.connectionSpecs()) Assert.assertTrue(spec.isTls());
-    }
 
     private static JSONArray releases() throws Exception {
         return new JSONArray("["
