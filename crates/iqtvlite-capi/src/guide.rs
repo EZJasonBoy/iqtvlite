@@ -109,7 +109,10 @@ pub fn parse_file_since(path: &str, min_end_ts: Option<i64>) -> Value {
         .map(|b| b.starts_with(&[0x1f, 0x8b]))
         .unwrap_or(false);
     if gzip {
-        parse_guide_since(BufReader::new(flate2::read::GzDecoder::new(reader)), min_end_ts)
+        parse_guide_since(
+            BufReader::new(flate2::read::GzDecoder::new(reader)),
+            min_end_ts,
+        )
     } else {
         parse_guide_since(reader, min_end_ts)
     }
@@ -164,7 +167,8 @@ mod tests {
 
     #[test]
     fn guide_since_filters_expired_and_survives_over_100k_programmes() {
-        let mut xml = String::from(r#"<tv><channel id="c1"><display-name>C1</display-name></channel>"#);
+        let mut xml =
+            String::from(r#"<tv><channel id="c1"><display-name>C1</display-name></channel>"#);
         // 100_050 expired programmes before cutoff + 2 recent programmes after cutoff
         for _ in 0..100_050 {
             xml.push_str(
