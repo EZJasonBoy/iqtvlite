@@ -118,6 +118,25 @@
 
 ---
 
+## 手机 WebUI 与遥控器
+
+应用运行期间局域网 WebUI 默认常驻后台，退出电视端二维码向导页后依然可通过手机浏览器随时管理播放源、单源热更新与遥控换台（详见 **[手机 WebUI 文档](https://zqs1qiwan.github.io/iqtvlite/#zh/webui)**）。
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/webui-mobile-sources.png" alt="手机 WebUI 播放源管理" width="280" /><br />
+      <sub><b>播放源管理 · 多源切换与单源热更新</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/webui-mobile-control.png" alt="手机 WebUI 遥控器面板" width="280" /><br />
+      <sub><b>手机遥控器 · 实时播放状态与方向键操控</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 遥控器快捷键
 
 | 按键 | 默认功能 | 说明 |

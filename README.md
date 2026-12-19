@@ -118,6 +118,25 @@ Built with **Jetpack Compose for TV**, **Media3 ExoPlayer**, and a **Rust native
 
 ---
 
+## Phone WebUI &amp; Remote
+
+The LAN WebUI stays running in the background while the app is open — leaving the TV QR guide never interrupts source management, single-source refresh, or phone remote control (see the **[Phone WebUI Guide](https://zqs1qiwan.github.io/iqtvlite/#en/webui)**).
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/webui-mobile-sources.png" alt="Phone WebUI Sources Manager" width="280" /><br />
+      <sub><b>Sources · Multi-source switching &amp; single-source refresh</b></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="assets/screenshots/webui-mobile-control.png" alt="Phone WebUI Remote Pad" width="280" /><br />
+      <sub><b>Phone Remote · Live status &amp; full D-pad controls</b></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Remote Control Shortcuts
 
 | Key | Default Action | Notes |
