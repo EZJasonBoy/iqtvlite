@@ -137,7 +137,7 @@ button, input { font: inherit; }
   min-width: 0;
 }
 .brand:hover { text-decoration: none; }
-.brand-logo { height: 26px; width: auto; display: block; }
+.brand-logo { height: 26px; width: auto; display: block; object-fit: contain; }
 .brand-name {
   font-size: 15px;
   font-weight: 750;
@@ -179,9 +179,10 @@ button, input { font: inherit; }
 [data-theme="light"] #themeToggle .ico-moon { display: none; }
 
 .pill-btn {
-  display: inline-flex; width: 96px; justify-content: center; white-space: nowrap;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 96px;
   gap: 6px;
   height: 34px;
   padding: 0 14px;

@@ -136,6 +136,34 @@
   /* ---------------------------------------------------------
      Theme
      --------------------------------------------------------- */
+  function currentTheme() {
+    return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+  }
+
+  function themeLogoSrc(m, theme) {
+    var t = theme || currentTheme();
+    if (t === "light") return m.brandLogoLight || m.brandLogo || "";
+    return m.brandLogoDark || m.brandLogo || "";
+  }
+
+  function syncThemeLogos(theme) {
+    var t = theme || currentTheme();
+    var m = meta();
+    var src = themeLogoSrc(m, t);
+    if (brandLogo && src) {
+      brandLogo.src = src;
+      brandLogo.alt = m.brandName || "";
+    }
+    if (articleBody) {
+      articleBody.querySelectorAll("img[data-logo-light], img[data-logo-dark], img.hero-logo").forEach(function (img) {
+        var lightSrc = img.getAttribute("data-logo-light") || m.brandLogoLight || src;
+        var darkSrc = img.getAttribute("data-logo-dark") || m.brandLogoDark || src;
+        var nextSrc = t === "light" ? lightSrc : darkSrc;
+        if (nextSrc && img.getAttribute("src") !== nextSrc) img.setAttribute("src", nextSrc);
+      });
+    }
+  }
+
   function applyTheme(theme) {
     document.documentElement.setAttribute("data-theme", theme);
     var m = meta();
@@ -147,6 +175,7 @@
       themeToggle.setAttribute("aria-label", theme === "light" ? (m.themeToDark || "切换到深色") : (m.themeToLight || "切换到浅色"));
       themeToggle.setAttribute("title", theme === "light" ? (m.themeToDark || "切换到深色") : (m.themeToLight || "切换到浅色"));
     }
+    syncThemeLogos(theme);
   }
 
   function initTheme() {
@@ -164,10 +193,7 @@
     document.documentElement.lang = state.lang === "en" ? "en" : "zh-CN";
 
     if (brandLink) brandLink.href = "#" + state.lang + "/" + (currentPages()[0] ? currentPages()[0].id : "home");
-    if (brandLogo && m.brandLogo) {
-      brandLogo.src = m.brandLogo;
-      brandLogo.alt = m.brandName || "";
-    }
+    syncThemeLogos();
     if (brandName) brandName.textContent = m.brandShowName === false ? "" : (m.brandName || "");
     var brandTitle = m.brandTitle || m.brandName || "";
     document.title = (page ? page.title + " · " : "") + brandTitle + " Wiki";
@@ -423,6 +449,7 @@
 
     articleBody.innerHTML = page.html || "";
     articleBody.classList.toggle("home-page", page.id === "home");
+    syncThemeLogos();
     wrapTables();
     wrapCode();
     addHeadingAnchors();
