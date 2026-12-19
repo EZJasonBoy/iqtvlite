@@ -114,12 +114,6 @@ Built with **Jetpack Compose for TV**, **Media3 ExoPlayer**, and a **Rust native
       <sub><b>About &amp; In-App Updater (v0.3.18)</b></sub>
     </td>
   </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="assets/screenshots/stream-diag.png" alt="Live Stream Diagnostics" width="680" /><br />
-      <sub><b>Live Stream Diagnostics View</b></sub>
-    </td>
-  </tr>
 </table>
 
 ---

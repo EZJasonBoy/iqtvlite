@@ -114,12 +114,6 @@
       <sub><b>关于与在线检查更新 (v0.3.18)</b></sub>
     </td>
   </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="assets/screenshots/stream-diag.png" alt="实时码流诊断" width="680" /><br />
-      <sub><b>实时码流诊断视图</b></sub>
-    </td>
-  </tr>
 </table>
 
 ---
