@@ -5,6 +5,7 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
@@ -16,9 +17,11 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.zip.GZIPInputStream;
 import javax.xml.parsers.SAXParserFactory;
@@ -31,7 +34,9 @@ import org.xml.sax.helpers.DefaultHandler;
 
 /**
  * 轻量流式 XMLTV EPG 解析与内存查询存储（SAX + 自动识别 GZIP，兼容 Android 4.2+ 与纯 JVM 单测）。
- * 仅保留 [now - 4h, now + 24h] 窗口节目，控制 512MB 老盒子内存占用。
+ * - 零 SimpleDateFormat 分配的纯整数时间解析（支持 +0800 / +08:00 / Z / UTC / 本地时区）；
+ * - 支持传入当前播放列表频道白名单，512MB 老盒子解析 25 万条大源时仅保留列表内匹配频道；
+ * - 仅保留 [now - 4h, now + 24h] 窗口节目，严格控制 Dalvik 堆占用。
  */
 public final class LegacyEpgStore {
     private static final Charset UTF8 = Charset.forName("UTF-8");
@@ -139,7 +144,42 @@ public final class LegacyEpgStore {
         return fmt.format(new Date(p.startMs)) + "-" + fmt.format(new Date(p.stopMs));
     }
 
+    /** 根据当前播放列表提取所有已规范化的匹配键集合（tvgId / tvgName / title），供流式 EPG 预过滤。 */
+    public static Set<String> buildChannelKeyFilter(List<LegacyChannelGroup.Entry> entries) {
+        if (entries == null || entries.isEmpty()) return Collections.emptySet();
+        Set<String> keys = new HashSet<String>(entries.size() * 2);
+        for (int i = 0; i < entries.size(); i++) {
+            LegacyChannelGroup.Entry entry = entries.get(i);
+            if (entry == null) continue;
+            addNormalizedKey(keys, entry.title);
+            if (entry.sources != null) {
+                for (int j = 0; j < entry.sources.size(); j++) {
+                    LegacyChannel ch = entry.sources.get(j);
+                    if (ch == null) continue;
+                    addNormalizedKey(keys, ch.tvgId);
+                    addNormalizedKey(keys, ch.tvgName);
+                    addNormalizedKey(keys, ch.title);
+                }
+            }
+        }
+        return keys;
+    }
+
+    private static void addNormalizedKey(Set<String> keys, String raw) {
+        String norm = normalize(raw);
+        if (!norm.isEmpty()) keys.add(norm);
+    }
+
     public static LegacyEpgStore fetchFromUrl(String url, long nowMs, File cacheFile) throws Exception {
+        return fetchFromUrl(url, nowMs, cacheFile, null);
+    }
+
+    public static LegacyEpgStore fetchFromUrl(
+        String url,
+        long nowMs,
+        File cacheFile,
+        Set<String> allowedChannelKeys
+    ) throws Exception {
         OkHttpClient client = LegacyHttpClient.get();
         Request req = new Request.Builder()
             .url(url)
@@ -150,7 +190,7 @@ public final class LegacyEpgStore {
             if (!resp.isSuccessful() || resp.body() == null) {
                 throw new RuntimeException("HTTP " + resp.code());
             }
-            LegacyEpgStore store = parseStream(resp.body().byteStream(), nowMs);
+            LegacyEpgStore store = parseStream(resp.body().byteStream(), nowMs, allowedChannelKeys);
             if (cacheFile != null && store.channelCount() > 0) {
                 saveCache(store, cacheFile);
             }
@@ -161,14 +201,24 @@ public final class LegacyEpgStore {
     }
 
     public static LegacyEpgStore parseStream(InputStream rawStream, final long nowMs) throws Exception {
+        return parseStream(rawStream, nowMs, null);
+    }
+
+    public static LegacyEpgStore parseStream(
+        InputStream rawStream,
+        final long nowMs,
+        final Set<String> allowedChannelKeys
+    ) throws Exception {
         PushbackInputStream pbis = new PushbackInputStream(rawStream, 2);
         byte[] sig = new byte[2];
-        int n = pbis.read(sig);
+        int n = readUpTo2(pbis, sig);
         if (n > 0) pbis.unread(sig, 0, n);
         InputStream effective = (n == 2 && (sig[0] & 0xFF) == 0x1F && (sig[1] & 0xFF) == 0x8B)
             ? new GZIPInputStream(pbis)
             : pbis;
 
+        final boolean useFilter = allowedChannelKeys != null && !allowedChannelKeys.isEmpty();
+        final Set<String> matchedChannelIds = useFilter ? new HashSet<String>(allowedChannelKeys.size()) : null;
         final long winStart = nowMs - WINDOW_PAST_MS;
         final long winEnd = nowMs + WINDOW_FUTURE_MS;
         final Map<String, List<Program>> programs = new HashMap<String, List<Program>>();
@@ -176,7 +226,8 @@ public final class LegacyEpgStore {
 
         SAXParserFactory factory = SAXParserFactory.newInstance();
         factory.setNamespaceAware(false);
-        factory.newSAXParser().parse(new InputSource(new InputStreamReader(effective, UTF8)), new DefaultHandler() {
+        // 传入原始字节流 InputSource，让 Android 4.2+ SAX 解析器自行识别 UTF-8 BOM 与 XML encoding 声明。
+        factory.newSAXParser().parse(new InputSource(effective), new DefaultHandler() {
             private String currentChannelId = "";
             private String progChannelId = "";
             private long progStart = -1L;
@@ -190,11 +241,22 @@ public final class LegacyEpgStore {
                 String tag = qName == null ? "" : qName.toLowerCase(Locale.US);
                 if ("channel".equals(tag)) {
                     currentChannelId = normalize(attrs.getValue("id"));
+                    if (useFilter && !currentChannelId.isEmpty() && allowedChannelKeys.contains(currentChannelId)) {
+                        matchedChannelIds.add(currentChannelId);
+                    }
                 } else if ("display-name".equals(tag) && !currentChannelId.isEmpty()) {
                     inDisplayName = true;
                     textBuf.setLength(0);
                 } else if ("programme".equals(tag)) {
                     progChannelId = normalize(attrs.getValue("channel"));
+                    if (useFilter && !progChannelId.isEmpty()
+                        && !matchedChannelIds.contains(progChannelId)
+                        && !allowedChannelKeys.contains(progChannelId)) {
+                        progChannelId = "";
+                        progStart = -1L;
+                        progStop = -1L;
+                        return;
+                    }
                     progStart = parseXmltvTime(attrs.getValue("start"));
                     progStop = parseXmltvTime(attrs.getValue("stop"));
                     if (progStop <= progStart && progStart > 0) {
@@ -219,13 +281,18 @@ public final class LegacyEpgStore {
                 if ("display-name".equals(tag) && inDisplayName) {
                     String alias = normalize(textBuf.toString());
                     if (!alias.isEmpty() && !currentChannelId.isEmpty()) {
-                        aliases.put(alias, currentChannelId);
+                        if (!useFilter || allowedChannelKeys.contains(alias) || matchedChannelIds.contains(currentChannelId)) {
+                            aliases.put(alias, currentChannelId);
+                            if (useFilter && allowedChannelKeys.contains(alias)) {
+                                matchedChannelIds.add(currentChannelId);
+                            }
+                        }
                     }
                     inDisplayName = false;
                 } else if ("channel".equals(tag)) {
                     currentChannelId = "";
                 } else if ("title".equals(tag) && inTitle) {
-                    String title = textBuf.toString().replace('\t', ' ').replace('\n', ' ').trim();
+                    String title = sanitizeTsvField(textBuf.toString());
                     if (!title.isEmpty() && !progChannelId.isEmpty() && progStart > 0 && progStop >= winStart && progStart <= winEnd) {
                         List<Program> bucket = programs.get(progChannelId);
                         if (bucket == null) {
@@ -255,39 +322,73 @@ public final class LegacyEpgStore {
         return new LegacyEpgStore(programs, aliases);
     }
 
+    private static int readUpTo2(InputStream is, byte[] buf) throws IOException {
+        int total = 0;
+        while (total < 2) {
+            int n = is.read(buf, total, 2 - total);
+            if (n < 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    private static String sanitizeTsvField(String raw) {
+        if (raw == null) return "";
+        return raw.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ').trim();
+    }
+
     public static void saveCache(LegacyEpgStore store, File cacheFile) {
         if (store == null || cacheFile == null) return;
         File tmp = new File(cacheFile.getParentFile(), cacheFile.getName() + ".tmp");
         BufferedWriter bw = null;
+        boolean renamed = false;
         try {
             bw = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(tmp), UTF8));
             for (Map.Entry<String, String> a : store.aliasToChannelId.entrySet()) {
+                String k = sanitizeTsvField(a.getKey());
+                String v = sanitizeTsvField(a.getValue());
+                if (k.isEmpty() || v.isEmpty()) continue;
                 bw.write("A\t");
-                bw.write(a.getKey());
+                bw.write(k);
                 bw.write('\t');
-                bw.write(a.getValue());
+                bw.write(v);
                 bw.newLine();
             }
             for (Map.Entry<String, List<Program>> entry : store.programsByKey.entrySet()) {
+                String chKey = sanitizeTsvField(entry.getKey());
+                if (chKey.isEmpty()) continue;
                 for (Program p : entry.getValue()) {
+                    String t = sanitizeTsvField(p.title);
+                    if (t.isEmpty()) continue;
                     bw.write("P\t");
-                    bw.write(entry.getKey());
+                    bw.write(chKey);
                     bw.write('\t');
                     bw.write(Long.toString(p.startMs));
                     bw.write('\t');
                     bw.write(Long.toString(p.stopMs));
                     bw.write('\t');
-                    bw.write(p.title);
+                    bw.write(t);
                     bw.newLine();
                 }
             }
             bw.close();
             bw = null;
-            if (cacheFile.exists()) cacheFile.delete();
-            tmp.renameTo(cacheFile);
+            if (tmp.renameTo(cacheFile)) {
+                renamed = true;
+            } else {
+                if (cacheFile.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    cacheFile.delete();
+                }
+                renamed = tmp.renameTo(cacheFile);
+            }
         } catch (Exception ignored) {
         } finally {
             if (bw != null) try { bw.close(); } catch (Exception ignored) {}
+            if (!renamed && tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
         }
     }
 
@@ -325,26 +426,79 @@ public final class LegacyEpgStore {
         }
     }
 
+    /**
+     * 零分配纯整数 XMLTV 时间解析：支持 `yyyyMMddHHmmss` + 可选 `+0800` / `+08:00` / `-0500` / `Z` / `UTC` / 本地默认时区。
+     */
     static long parseXmltvTime(String raw) {
         if (raw == null) return -1L;
         String s = raw.trim();
         if (s.length() < 14) return -1L;
-        String digits = s.substring(0, 14);
-        String tzPart = s.length() > 14 ? s.substring(14).trim().replace(" ", "") : "";
-        TimeZone tz = TimeZone.getDefault();
-        if (tzPart.length() == 5 && (tzPart.charAt(0) == '+' || tzPart.charAt(0) == '-')) {
-            tz = TimeZone.getTimeZone("GMT" + tzPart);
-        } else if ("Z".equalsIgnoreCase(tzPart) || "UTC".equalsIgnoreCase(tzPart)) {
-            tz = TimeZone.getTimeZone("UTC");
-        }
-        try {
-            SimpleDateFormat fmt = new SimpleDateFormat("yyyyMMddHHmmss", Locale.US);
-            fmt.setTimeZone(tz);
-            Date d = fmt.parse(digits);
-            return d != null ? d.getTime() : -1L;
-        } catch (Exception ignored) {
+        int year = parseDigits(s, 0, 4);
+        int month = parseDigits(s, 4, 2);
+        int day = parseDigits(s, 6, 2);
+        int hour = parseDigits(s, 8, 2);
+        int minute = parseDigits(s, 10, 2);
+        int second = parseDigits(s, 12, 2);
+        if (year < 1970 || month < 1 || month > 12 || day < 1 || day > 31
+            || hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
             return -1L;
         }
+        long epochDays = daysFromCivil(year, month, day);
+        long localEpochSec = epochDays * 86400L + hour * 3600L + minute * 60L + Math.min(second, 59);
+        long localEpochMs = localEpochSec * 1000L;
+
+        int tzStart = 14;
+        while (tzStart < s.length() && s.charAt(tzStart) == ' ') tzStart++;
+        if (tzStart >= s.length()) {
+            // 无时区后缀 → 视为设备本地时区
+            TimeZone tz = TimeZone.getDefault();
+            int offset = tz.getOffset(localEpochMs);
+            int refined = tz.getOffset(localEpochMs - offset);
+            return localEpochMs - refined;
+        }
+        char c0 = s.charAt(tzStart);
+        if (c0 == 'Z' || c0 == 'z'
+            || (tzStart + 3 <= s.length() && s.regionMatches(true, tzStart, "UTC", 0, 3))) {
+            return localEpochMs;
+        }
+        if (c0 == '+' || c0 == '-') {
+            int sign = c0 == '+' ? 1 : -1;
+            int pos = tzStart + 1;
+            int tzH = parseDigits(s, pos, 2);
+            if (tzH < 0 || tzH > 18) return -1L;
+            pos += 2;
+            if (pos < s.length() && s.charAt(pos) == ':') pos++;
+            int tzM = (pos + 2 <= s.length()) ? parseDigits(s, pos, 2) : 0;
+            if (tzM < 0 || tzM > 59) return -1L;
+            long offsetMs = sign * (tzH * 3600L + tzM * 60L) * 1000L;
+            return localEpochMs - offsetMs;
+        }
+        TimeZone tz = TimeZone.getDefault();
+        int offset = tz.getOffset(localEpochMs);
+        int refined = tz.getOffset(localEpochMs - offset);
+        return localEpochMs - refined;
+    }
+
+    private static int parseDigits(String s, int offset, int count) {
+        if (offset + count > s.length()) return -1;
+        int val = 0;
+        for (int i = 0; i < count; i++) {
+            int d = s.charAt(offset + i) - '0';
+            if (d < 0 || d > 9) return -1;
+            val = val * 10 + d;
+        }
+        return val;
+    }
+
+    /** Howard Hinnant civil-from/to-days algorithm: days since 1970-01-01. */
+    private static long daysFromCivil(int year, int month, int day) {
+        long y = year - (month <= 2 ? 1L : 0L);
+        long era = (y >= 0 ? y : y - 399L) / 400L;
+        long yoe = y - era * 400L;
+        long m = month + (month > 2 ? -3L : 9L);
+        long doy = (153L * m + 2L) / 5L + day - 1L;
+        long doe = yoe * 365L + yoe / 4L - yoe / 100L + doy;
+        return era * 146097L + doe - 719468L;
     }
 
     static String normalize(String s) {
@@ -353,6 +507,9 @@ public final class LegacyEpgStore {
             .toLowerCase(Locale.US)
             .replace("-", "")
             .replace("_", "")
-            .replace(" ", "");
+            .replace(" ", "")
+            .replace("\t", "")
+            .replace("\r", "")
+            .replace("\n", "");
     }
 }

@@ -1,7 +1,7 @@
 name: IQTV Lite Legacy (Android 4.2+) Build & Release
 
 permissions:
-  contents: write
+  contents: read
 
 on:
   push:
@@ -18,7 +18,7 @@ on:
       release_version:
         description: Legacy versionName, `-legacy` suffix is enforced (e.g. 0.3.9-legacy)
         type: string
-        default: '0.3.9-legacy'
+        default: '0.3.10-legacy'
       release_version_code:
         description: Legacy versionCode integer (empty = derived from versionName, 0.3.4 -> 304)
         type: string
@@ -32,6 +32,8 @@ jobs:
   build-legacy:
     name: Build IQTV Lite Legacy APK (minSdk 17)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 

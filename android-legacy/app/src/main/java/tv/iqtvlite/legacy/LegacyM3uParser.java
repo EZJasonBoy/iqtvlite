@@ -5,10 +5,13 @@ import java.io.IOException;
 import java.io.StringReader;
 import java.net.URLDecoder;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -39,11 +42,20 @@ public final class LegacyM3uParser {
         int nextEntryIndex = 0;
         int activeEntryIndex = -1;
         boolean inExtinfEntry = false;
+        Map<String, Integer> txtGroupNameToEntryIndex = new HashMap<String, Integer>();
+        Map<Integer, Set<String>> txtEntrySeenUrls = new HashMap<Integer, Set<String>>();
+        boolean isFirstLine = true;
 
         BufferedReader reader = new BufferedReader(new StringReader(content));
         String rawLine;
         try {
             while ((rawLine = reader.readLine()) != null) {
+                if (isFirstLine) {
+                    isFirstLine = false;
+                    if (rawLine.startsWith("\uFEFF")) {
+                        rawLine = rawLine.substring(1);
+                    }
+                }
                 String line = rawLine.trim();
                 if (line.isEmpty()) continue;
 
@@ -54,6 +66,8 @@ public final class LegacyM3uParser {
                 }
 
                 if (line.startsWith("#EXTINF")) {
+                    txtGroupNameToEntryIndex.clear();
+                    txtEntrySeenUrls.clear();
                     activeEntryIndex = nextEntryIndex++;
                     inExtinfEntry = true;
                     currentTitle = null;
@@ -151,39 +165,54 @@ public final class LegacyM3uParser {
                     continue;
                 }
 
-                // TXT 列表支持：分组名,#genre# 或 频道名,http://...（支持同一条目内用 # 分隔多线路）
-                if (!isStreamUrl(line) && line.indexOf(',') > 0) {
-                    int comma = line.indexOf(',');
-                    String left = line.substring(0, comma).trim();
-                    String right = line.substring(comma + 1).trim();
-                    if ("#genre#".equalsIgnoreCase(right)) {
+                // TXT 列表支持：分组名,#genre# 或 频道名,http://...（支持同行 # 分隔及同组同名多行聚合为多线路）
+                if (!isStreamUrl(line) && line.indexOf(',') >= 0) {
+                    int lastComma = line.lastIndexOf(',');
+                    String genreRight = line.substring(lastComma + 1).trim();
+                    if ("#genre#".equalsIgnoreCase(genreRight)) {
+                        String genreLeft = line.substring(0, lastComma).trim();
                         inExtinfEntry = false;
                         activeEntryIndex = -1;
-                        if (!left.isEmpty()) currentGroup = left;
+                        currentGroup = genreLeft.isEmpty() ? "默认频道" : genreLeft;
                         continue;
                     }
-                    String[] multiUrls = right.split("#");
-                    boolean anyValid = false;
-                    int txtEntryIdx = -1;
-                    for (String candidate : multiUrls) {
-                        String cand = candidate.trim();
-                        if (isStreamUrl(cand)) {
-                            if (txtEntryIdx < 0) txtEntryIdx = nextEntryIndex++;
-                            addStream(out, left.isEmpty() ? "未命名频道" : left, cand, currentGroup, currentUa, currentRef, currentLogo, currentTvgId, currentTvgName, currentHeaders, txtEntryIdx);
-                            anyValid = true;
+                    int split = findTxtChannelSplit(line);
+                    if (!inExtinfEntry && split > 0) {
+                        String title = line.substring(0, split).trim();
+                        String right = line.substring(split + 1).trim();
+                        List<String> multiUrls = splitTxtUrls(right);
+                        if (!multiUrls.isEmpty()) {
+                            String effectiveTitle = title.isEmpty() ? "未命名频道" : title;
+                            String txtKey = currentGroup + "\u001F" + effectiveTitle;
+                            Integer existingIdx = txtGroupNameToEntryIndex.get(txtKey);
+                            int txtEntryIdx;
+                            if (existingIdx != null) {
+                                txtEntryIdx = existingIdx.intValue();
+                            } else {
+                                txtEntryIdx = nextEntryIndex++;
+                                txtGroupNameToEntryIndex.put(txtKey, Integer.valueOf(txtEntryIdx));
+                            }
+                            Set<String> seenUrls = txtEntrySeenUrls.get(Integer.valueOf(txtEntryIdx));
+                            if (seenUrls == null) {
+                                seenUrls = new HashSet<String>();
+                                txtEntrySeenUrls.put(Integer.valueOf(txtEntryIdx), seenUrls);
+                            }
+                            for (String cand : multiUrls) {
+                                if (seenUrls.add(cand)) {
+                                    addStream(out, effectiveTitle, cand, currentGroup, currentUa, currentRef, currentLogo, currentTvgId, currentTvgName, currentHeaders, txtEntryIdx);
+                                }
+                            }
+                            inExtinfEntry = false;
+                            activeEntryIndex = -1;
+                            currentTitle = null;
+                            currentUa = "";
+                            currentRef = "";
+                            currentLogo = "";
+                            currentTvgId = "";
+                            currentTvgName = "";
+                            currentHeaders.clear();
+                            continue;
                         }
-                    }
-                    if (anyValid) {
-                        inExtinfEntry = false;
-                        activeEntryIndex = -1;
-                        currentTitle = null;
-                        currentUa = "";
-                        currentRef = "";
-                        currentLogo = "";
-                        currentTvgId = "";
-                        currentTvgName = "";
-                        currentHeaders.clear();
-                        continue;
                     }
                 }
 
@@ -325,10 +354,51 @@ public final class LegacyM3uParser {
         }
     }
 
+    private static int findTxtChannelSplit(String line) {
+        int idx = line.indexOf(',');
+        while (idx > 0) {
+            String rhs = line.substring(idx + 1).trim();
+            if (isStreamUrl(rhs) && !line.substring(0, idx).trim().isEmpty()) {
+                return idx;
+            }
+            idx = line.indexOf(',', idx + 1);
+        }
+        return -1;
+    }
+
+    private static List<String> splitTxtUrls(String rhs) {
+        List<String> urls = new ArrayList<String>();
+        int start = 0;
+        int len = rhs.length();
+        for (int i = 0; i < len; i++) {
+            if (rhs.charAt(i) == '#') {
+                String after = rhs.substring(i + 1).trim();
+                if (isStreamUrl(after)) {
+                    String chunk = cleanTxtUrl(rhs.substring(start, i).trim());
+                    if (isStreamUrl(chunk)) urls.add(chunk);
+                    start = i + 1;
+                }
+            }
+        }
+        String tail = cleanTxtUrl(rhs.substring(start).trim());
+        if (isStreamUrl(tail)) urls.add(tail);
+        return urls;
+    }
+
+    private static String cleanTxtUrl(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        int dollar = s.lastIndexOf('$');
+        if (dollar > 0 && s.substring(0, dollar).indexOf('?') < 0) {
+            return s.substring(0, dollar).trim();
+        }
+        return s;
+    }
+
     private static boolean isStreamUrl(String line) {
         String low = line.toLowerCase(Locale.US);
         return low.startsWith("http://") || low.startsWith("https://")
-            || low.startsWith("rtsp://") || low.startsWith("rtp://") || low.startsWith("udp://");
+            || low.startsWith("rtsp://") || low.startsWith("rtsps://")
+            || low.startsWith("rtp://") || low.startsWith("udp://");
     }
 
     private static String urlDecode(String s) {

@@ -44,6 +44,39 @@ public class LegacyM3uParserTest {
     }
 
     @Test
+    public void mergesTxtSameNameRowsWithinGroupAndPreservesDistinctGroups() {
+        String txt = "\uFEFF央视频道,#genre#\n"
+            + "CCTV5+,http://8.138.7.223/so/tool/live/20261201111447_00004.m3u8\n"
+            + "CCTV5+,http://219.147.245.238:25480/newlive/live/hls/6/live.m3u8$超清\n"
+            + "CCTV5+,http://219.147.245.238:25480/newlive/live/hls/6/live.m3u8$标清\n"
+            + "CCTV6,http://example.com/cctv6.m3u8\n"
+            + "CCTV5+,http://223.112.114.228:50080/newlive/live/hls/180/live.m3u8#http://173.208.234.146/live/cctv5p.m3u8\n"
+            + "CCTV5+ 4K,http://example.com/cctv5p_4k.m3u8\n"
+            + "体育频道,#genre#\n"
+            + "CCTV5+,http://sport.example/cctv5p_1.m3u8\n"
+            + "CCTV5+,http://sport.example/cctv5p_2.m3u8\n";
+        List<LegacyChannel> raw = LegacyM3uParser.parse(txt);
+        LegacyChannelGroup.Model model = LegacyChannelGroup.build(raw, Collections.<String>emptySet());
+
+        // 4 个独立频道：央视频道(CCTV5+ 4源, CCTV6 1源, CCTV5+ 4K 1源) + 体育频道(CCTV5+ 2源)
+        Assert.assertEquals(4, model.allEntries.size());
+        Assert.assertEquals("CCTV5+", model.allEntries.get(0).title);
+        Assert.assertEquals("央视频道", model.allEntries.get(0).group);
+        Assert.assertEquals(4, model.allEntries.get(0).sources.size());
+        Assert.assertEquals(
+            "http://219.147.245.238:25480/newlive/live/hls/6/live.m3u8",
+            model.allEntries.get(0).sources.get(1).url
+        );
+        Assert.assertEquals("CCTV6", model.allEntries.get(1).title);
+        Assert.assertEquals(1, model.allEntries.get(1).sources.size());
+        Assert.assertEquals("CCTV5+ 4K", model.allEntries.get(2).title);
+        Assert.assertEquals(1, model.allEntries.get(2).sources.size());
+        Assert.assertEquals("CCTV5+", model.allEntries.get(3).title);
+        Assert.assertEquals("体育频道", model.allEntries.get(3).group);
+        Assert.assertEquals(2, model.allEntries.get(3).sources.size());
+    }
+
+    @Test
     public void groupsMultiUrlWithinSingleExtinfAndKeepsDistinctEntriesSeparate() {
         String sample = "#EXTM3U\n"
             + "#EXTINF:-1 tvg-logo=\"https://img.example/c1.png\" group-title=\"央视\",CCTV-1\n"

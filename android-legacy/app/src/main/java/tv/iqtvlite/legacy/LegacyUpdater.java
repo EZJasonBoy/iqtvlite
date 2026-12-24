@@ -206,8 +206,16 @@ public final class LegacyUpdater {
     }
 
     public static File downloadApk(Context ctx, String downloadUrl, DownloadCallback callback) throws Exception {
-        File dir = new File(ctx.getApplicationContext().getCacheDir(), "updates");
+        File cacheDir = ctx.getApplicationContext().getCacheDir();
+        // API 17-23 系统 PackageInstaller 通过 file:// 访问 cache/updates/ 时，父目录必须具备 o+x 穿越权限。
+        //noinspection ResultOfMethodCallIgnored
+        cacheDir.setExecutable(true, false);
+        File dir = new File(cacheDir, "updates");
         if (!dir.exists()) dir.mkdirs();
+        //noinspection ResultOfMethodCallIgnored
+        dir.setExecutable(true, false);
+        //noinspection ResultOfMethodCallIgnored
+        dir.setReadable(true, false);
         File target = new File(dir, "iqtvlite-legacy-update.apk");
         File tmp = new File(dir, "iqtvlite-legacy-update.apk.tmp");
 
@@ -216,6 +224,7 @@ public final class LegacyUpdater {
             .header("User-Agent", "IQTV-Lite-Legacy/1.0")
             .build();
         Response resp = LegacyHttpClient.get().newCall(req).execute();
+        boolean committed = false;
         try {
             if (!resp.isSuccessful() || resp.body() == null) {
                 throw new RuntimeException("HTTP " + resp.code());
@@ -223,9 +232,9 @@ public final class LegacyUpdater {
             long total = resp.body().contentLength();
             InputStream is = resp.body().byteStream();
             FileOutputStream fos = new FileOutputStream(tmp);
+            long downloaded = 0L;
             try {
                 byte[] buf = new byte[16384];
-                long downloaded = 0L;
                 int lastPct = -1;
                 int n;
                 while ((n = is.read(buf)) > 0) {
@@ -243,15 +252,78 @@ public final class LegacyUpdater {
             } finally {
                 fos.close();
             }
-            if (target.exists()) target.delete();
+            if (downloaded <= 0L || (total > 0L && downloaded != total)) {
+                throw new RuntimeException("安装包下载不完整");
+            }
+            if (!isValidApkZip(tmp)) {
+                throw new RuntimeException("安装包校验失败（非有效 APK）");
+            }
+            if (target.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
+            }
             if (!tmp.renameTo(target)) {
                 throw new RuntimeException("保存安装包失败");
             }
+            //noinspection ResultOfMethodCallIgnored
             target.setReadable(true, false);
+            committed = true;
             return target;
         } finally {
             resp.close();
+            if (!committed && tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
         }
+    }
+
+    /** 校验下载文件非空且以 ZIP 魔数 `PK`（0x50 0x4B）开头，避免把 HTML 错误页或断流半截包交给系统安装器。 */
+    static boolean isValidApkZip(File file) {
+        if (file == null || !file.isFile() || file.length() < 4L) return false;
+        java.io.FileInputStream fis = null;
+        try {
+            fis = new java.io.FileInputStream(file);
+            int b0 = fis.read();
+            int b1 = fis.read();
+            return b0 == 0x50 && b1 == 0x4B;
+        } catch (Exception ignored) {
+            return false;
+        } finally {
+            if (fis != null) {
+                try { fis.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    /** 清理 `cache/updates/` 与根目录遗留的历史更新 `.apk` / `.tmp`，避免挤占老盒子有限存储空间。 */
+    public static int cleanOldUpdateFiles(File cacheDir) {
+        if (cacheDir == null || !cacheDir.isDirectory()) return 0;
+        int removed = 0;
+        try {
+            File updatesDir = new File(cacheDir, "updates");
+            File[] updateFiles = updatesDir.listFiles();
+            if (updateFiles != null) {
+                for (File f : updateFiles) {
+                    if (f != null && f.isFile()
+                        && (f.getName().endsWith(".apk") || f.getName().endsWith(".tmp"))) {
+                        if (f.delete()) removed++;
+                    }
+                }
+            }
+            File[] rootFiles = cacheDir.listFiles();
+            if (rootFiles != null) {
+                for (File f : rootFiles) {
+                    if (f != null && f.isFile()
+                        && f.getName().startsWith("update_")
+                        && (f.getName().endsWith(".apk") || f.getName().endsWith(".tmp"))) {
+                        if (f.delete()) removed++;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return removed;
     }
 
     public static Intent buildInstallIntent(Context ctx, File apkFile) {

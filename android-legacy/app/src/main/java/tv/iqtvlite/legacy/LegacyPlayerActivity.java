@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -53,6 +54,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -263,6 +266,11 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
 
     private final StringBuilder digitBuffer = new StringBuilder();
     private long lastBackMs = 0L;
+    private final ExecutorService playerReleaseExecutor = Executors.newSingleThreadExecutor();
+    private final Object inlineLanLock = new Object();
+    private Runnable prepareWatchdogTask;
+    private int completionRetryCount = 0;
+    private static final long PREPARE_WATCHDOG_MS = 15000L;
 
     private final SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
     private final SimpleDateFormat epgStartFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -299,7 +307,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
         public void run() {
             updateClockHud();
             if (sleepDeadlineMs > 0L) {
-                if (System.currentTimeMillis() >= sleepDeadlineMs) {
+                if (SystemClock.elapsedRealtime() >= sleepDeadlineMs) {
                     sleepDeadlineMs = 0L;
                     Toast.makeText(LegacyPlayerActivity.this, "定时休眠时间到，正在退出", Toast.LENGTH_SHORT).show();
                     finish();
@@ -1779,7 +1787,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
         if (settingsPage == PAGE_ROOT) {
             settingsTitleView.setText("设置");
             String sleepSummary = sleepDeadlineMs > 0L
-                ? ("休眠 " + Math.max(1L, (sleepDeadlineMs - System.currentTimeMillis() + 59999L) / 60000L) + "分")
+                ? ("休眠 " + Math.max(1L, (sleepDeadlineMs - SystemClock.elapsedRealtime() + 59999L) / 60000L) + "分")
                 : (resumeLastChannel ? "续播上次 · 休眠关" : "休眠关");
             settingsRows.add(new SettingsRow(SettingsRow.ACT_OPEN_GENERAL, "通用", sleepSummary, null, SettingsRow.TYPE_ROOT, false));
 
@@ -1927,9 +1935,9 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
             if (entry != null && entry.sources.size() > 1) {
                 settingsRows.add(new SettingsRow(
                     SettingsRow.ACT_SOURCE,
-                    "切换频道线路",
+                    "切换当前频道源",
                     null,
-                    "线路 " + (currentSourceIndex + 1) + "/" + entry.sources.size(),
+                    "源 " + (currentSourceIndex + 1) + "/" + entry.sources.size(),
                     SettingsRow.TYPE_CHOICE,
                     false
                 ));
@@ -1982,7 +1990,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
 
     private String formatSleepStatus() {
         if (sleepDeadlineMs <= 0L) return "关闭";
-        long mins = Math.max(1L, (sleepDeadlineMs - System.currentTimeMillis() + 59999L) / 60000L);
+        long mins = Math.max(1L, (sleepDeadlineMs - SystemClock.elapsedRealtime() + 59999L) / 60000L);
         return "约 " + mins + " 分钟后关闭";
     }
 
@@ -2120,7 +2128,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
             case SettingsRow.ACT_SLEEP_TIMER:
                 sleepPresetIndex = (sleepPresetIndex + 1) % SLEEP_PRESETS_MIN.length;
                 int mins = SLEEP_PRESETS_MIN[sleepPresetIndex];
-                sleepDeadlineMs = mins > 0 ? (System.currentTimeMillis() + mins * 60000L) : 0L;
+                sleepDeadlineMs = mins > 0 ? (SystemClock.elapsedRealtime() + mins * 60000L) : 0L;
                 rebuildSettingsRows();
                 Toast.makeText(this, mins > 0 ? ("已设置 " + mins + " 分钟后休眠") : "定时休眠已关闭", Toast.LENGTH_SHORT).show();
                 break;
@@ -2381,22 +2389,29 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
             public void run() {
                 try {
                     OkHttpClient client = LegacyHttpClient.get();
-                    String ua = LegacyHeaders.normalizeUserAgent(globalUserAgent);
+                    String ua = LegacyHeaders.sanitizeHeaderValue(LegacyHeaders.normalizeUserAgent(globalUserAgent));
                     Request.Builder reqBuilder = new Request.Builder()
                         .url(url)
                         .header("User-Agent", ua.isEmpty() ? LegacyHeaders.DEFAULT_USER_AGENT : ua);
                     Map<String, String> globalHeaders = LegacyHeaders.parseCustomHeaders(globalCustomHeaders);
                     for (Map.Entry<String, String> h : globalHeaders.entrySet()) {
-                        if (!"User-Agent".equalsIgnoreCase(h.getKey())) {
-                            reqBuilder.header(h.getKey(), h.getValue());
+                        String hk = LegacyHeaders.sanitizeHeaderName(h.getKey());
+                        String hv = LegacyHeaders.sanitizeHeaderValue(h.getValue());
+                        if (!hk.isEmpty() && !hv.isEmpty() && !"User-Agent".equalsIgnoreCase(hk)) {
+                            reqBuilder.header(hk, hv);
                         }
                     }
                     Request req = reqBuilder.build();
+                    final String body;
                     Response resp = client.newCall(req).execute();
-                    if (!resp.isSuccessful() || resp.body() == null) {
-                        throw new RuntimeException("HTTP " + resp.code());
+                    try {
+                        if (!resp.isSuccessful() || resp.body() == null) {
+                            throw new RuntimeException("HTTP " + resp.code());
+                        }
+                        body = resp.body().string();
+                    } finally {
+                        resp.close();
                     }
-                    final String body = resp.body().string();
                     final List<LegacyChannel> parsed = LegacyM3uParser.parse(body);
                     if (parsed.isEmpty()) {
                         throw new RuntimeException("未解析到频道");
@@ -2469,6 +2484,9 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
         final String epgUrl = LegacyPrefs.getEffectiveEpgUrl(this);
         if (refreshingEpg || epgUrl.isEmpty()) return;
         refreshingEpg = true;
+        final Set<String> channelFilter = LegacyEpgStore.buildChannelKeyFilter(
+            new ArrayList<LegacyChannelGroup.Entry>(allEntries)
+        );
         if (userTriggered && overlayState == OVERLAY_SETTINGS) rebuildSettingsRows();
         new Thread(new Runnable() {
             @Override
@@ -2479,13 +2497,15 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                         fetchedTmp = LegacyEpgStore.fetchFromUrl(
                             epgUrl,
                             System.currentTimeMillis(),
-                            LegacyPrefs.getEpgCacheFile(LegacyPlayerActivity.this)
+                            LegacyPrefs.getEpgCacheFile(LegacyPlayerActivity.this),
+                            channelFilter
                         );
                         if (fetchedTmp.channelCount() == 0 && !LegacyPrefs.DEFAULT_FALLBACK_EPG_URL.equalsIgnoreCase(epgUrl)) {
                             fetchedTmp = LegacyEpgStore.fetchFromUrl(
                                 LegacyPrefs.DEFAULT_FALLBACK_EPG_URL,
                                 System.currentTimeMillis(),
-                                LegacyPrefs.getEpgCacheFile(LegacyPlayerActivity.this)
+                                LegacyPrefs.getEpgCacheFile(LegacyPlayerActivity.this),
+                                channelFilter
                             );
                         }
                     } catch (Exception primaryErr) {
@@ -2495,7 +2515,8 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                         fetchedTmp = LegacyEpgStore.fetchFromUrl(
                             LegacyPrefs.DEFAULT_FALLBACK_EPG_URL,
                             System.currentTimeMillis(),
-                            LegacyPrefs.getEpgCacheFile(LegacyPlayerActivity.this)
+                            LegacyPrefs.getEpgCacheFile(LegacyPlayerActivity.this),
+                            channelFilter
                         );
                     }
                     final LegacyEpgStore fetched = fetchedTmp;
@@ -2713,6 +2734,10 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
     private int playGeneration = 0;
 
     private void playChannel(int entryIndex, final int sourceIndex) {
+        playChannel(entryIndex, sourceIndex, false);
+    }
+
+    private void playChannel(int entryIndex, final int sourceIndex, boolean keepLoadingBanner) {
         if (allEntries.isEmpty() || !surfaceReady) return;
         int prevIndex = currentEntryIndex;
         int targetIndex = ((entryIndex % allEntries.size()) + allEntries.size()) % allEntries.size();
@@ -2729,18 +2754,23 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
         LegacyPrefs.recordRecentTitle(this, entry.title);
         videoWidth = 0;
         videoHeight = 0;
+        completionRetryCount = 0;
         applyAspectRatio();
         refreshAdapters();
         if (showInfoOnZap) {
             showInfoCard(false);
         }
-        showLoadingMessage("加载中…", false);
+        if (!keepLoadingBanner) {
+            showLoadingMessage("加载中…", false);
+        }
 
+        LegacyRedirectResolver.cancelPending();
+        LegacyStreamProxy.getInstance().cancelActiveCalls();
         releasePlayer();
         final int gen = ++playGeneration;
         final Map<String, String> headers = LegacyHeaders.resolvePlaybackHeaders(ch, globalUserAgent, globalCustomHeaders);
         if (LegacyRedirectResolver.shouldPreResolve(ch.url)) {
-            resolveAndStartMediaPlayer(gen, entry, ch, headers, true);
+            resolveAndStartMediaPlayer(gen, entry, ch, headers, true, null);
         } else {
             startMediaPlayer(gen, entry, ch, ch.url, headers, false);
         }
@@ -2751,7 +2781,8 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
         final LegacyChannelGroup.Entry entry,
         final LegacyChannel ch,
         final Map<String, String> headers,
-        final boolean playEvenIfNoRedirect
+        final boolean playEvenIfNoRedirect,
+        final String originalErrorCode
     ) {
         new Thread(new Runnable() {
             @Override
@@ -2762,7 +2793,10 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                     public void run() {
                         if (gen != playGeneration || isFinishing() || !surfaceReady) return;
                         if (!playEvenIfNoRedirect && resolved.hops == 0) {
-                            fallbackToNextSourceOrFail(entry, "DIRECT_ERR");
+                            fallbackToNextSourceOrFail(
+                                entry,
+                                (originalErrorCode != null && !originalErrorCode.isEmpty()) ? originalErrorCode : "DIRECT_ERR"
+                            );
                             return;
                         }
                         startMediaPlayer(gen, entry, ch, resolved.url, resolved.headers, true);
@@ -2773,14 +2807,35 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
     }
 
     private void fallbackToNextSourceOrFail(LegacyChannelGroup.Entry entry, String errorCode) {
+        cancelPrepareWatchdog();
         int nextSrc = currentSourceIndex + 1;
         if (nextSrc < entry.sources.size()) {
-            showLoadingMessage("主线路不可用，切换线路 " + (nextSrc + 1) + "…", false);
-            playChannel(currentEntryIndex, nextSrc);
+            showLoadingMessage("当前源不可用，切换源 " + (nextSrc + 1) + "…", false);
+            playChannel(currentEntryIndex, nextSrc, true);
             return;
         }
         String codeLine = (errorCode != null && !errorCode.isEmpty()) ? ("\n错误码：" + errorCode) : "";
         showLoadingMessage("无法播放 · " + entry.title + codeLine + "\n按 上/下 切换频道 · 按 左 键打开频道列表", true);
+    }
+
+    private void cancelPrepareWatchdog() {
+        if (prepareWatchdogTask != null) {
+            handler.removeCallbacks(prepareWatchdogTask);
+            prepareWatchdogTask = null;
+        }
+    }
+
+    private void schedulePrepareWatchdog(final int gen, final LegacyChannelGroup.Entry entry) {
+        cancelPrepareWatchdog();
+        prepareWatchdogTask = new Runnable() {
+            @Override
+            public void run() {
+                if (gen != playGeneration || isFinishing()) return;
+                releasePlayer();
+                fallbackToNextSourceOrFail(entry, "TIMEOUT_15S");
+            }
+        };
+        handler.postDelayed(prepareWatchdogTask, PREPARE_WATCHDOG_MS);
     }
 
     private void startMediaPlayer(
@@ -2793,8 +2848,9 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
     ) {
         if (gen != playGeneration || isFinishing() || !surfaceReady) return;
         releasePlayer();
+        MediaPlayer mp = null;
         try {
-            MediaPlayer mp = new MediaPlayer();
+            mp = new MediaPlayer();
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
             mp.setDisplay(surfaceHolder);
             String effectiveUrl = LegacyStreamProxy.getInstance().wrapIfHttps(targetUrl, headers);
@@ -2817,6 +2873,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                 public boolean onInfo(MediaPlayer mp, int what, int extra) {
                     if (gen != playGeneration) return false;
                     if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                        cancelPrepareWatchdog();
                         hideLoadingIndicator();
                     } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
                         showLoadingMessage("缓冲中…", false);
@@ -2830,33 +2887,52 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                 @Override
                 public void onPrepared(MediaPlayer player) {
                     if (gen != playGeneration) return;
+                    cancelPrepareWatchdog();
                     hideLoadingIndicator();
                     player.start();
                     applyAspectRatio();
+                }
+            });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer player) {
+                    if (gen != playGeneration || isFinishing() || !surfaceReady) return;
+                    // 直播流异常 EOF 断流：先自动重连一次，再次断流再切换备用线路
+                    if (completionRetryCount < 1) {
+                        completionRetryCount++;
+                        showLoadingMessage("直播流中断，正在自动重连…", false);
+                        startMediaPlayer(gen, entry, ch, targetUrl, headers, redirectResolved);
+                    } else {
+                        fallbackToNextSourceOrFail(entry, "STREAM_EOF");
+                    }
                 }
             });
             mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
                 @Override
                 public boolean onError(MediaPlayer player, int what, int extra) {
                     if (gen != playGeneration) return true;
+                    cancelPrepareWatchdog();
+                    String errCode = "MediaPlayer(" + what + ", " + extra + ")";
                     if (!redirectResolved && ch.url != null
                         && (ch.url.startsWith("http://") || ch.url.startsWith("https://"))) {
-                        resolveAndStartMediaPlayer(gen, entry, ch, headers, false);
+                        resolveAndStartMediaPlayer(gen, entry, ch, headers, false, errCode);
                         return true;
                     }
-                    fallbackToNextSourceOrFail(entry, "MediaPlayer(" + what + ", " + extra + ")");
+                    fallbackToNextSourceOrFail(entry, errCode);
                     return true;
                 }
             });
             mp.prepareAsync();
             mediaPlayer = mp;
+            schedulePrepareWatchdog(gen, entry);
         } catch (Exception e) {
+            releaseMediaPlayerAsync(mp);
+            String code = e.getClass().getSimpleName();
             if (!redirectResolved && ch.url != null
                 && (ch.url.startsWith("http://") || ch.url.startsWith("https://"))) {
-                resolveAndStartMediaPlayer(gen, entry, ch, headers, false);
+                resolveAndStartMediaPlayer(gen, entry, ch, headers, false, code);
             } else {
-                String code = e.getClass().getSimpleName();
-                showLoadingMessage("无法播放 · " + entry.title + "\n错误码：" + code + "\n按 上/下 切换频道 · 按 左 键打开频道列表", true);
+                fallbackToNextSourceOrFail(entry, code);
             }
         }
     }
@@ -2889,10 +2965,32 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
     }
 
     private void releasePlayer() {
-        if (mediaPlayer != null) {
-            try { mediaPlayer.stop(); } catch (Exception ignored) {}
-            try { mediaPlayer.release(); } catch (Exception ignored) {}
-            mediaPlayer = null;
+        cancelPrepareWatchdog();
+        MediaPlayer old = mediaPlayer;
+        mediaPlayer = null;
+        if (old != null) {
+            try { old.setOnPreparedListener(null); } catch (Exception ignored) {}
+            try { old.setOnErrorListener(null); } catch (Exception ignored) {}
+            try { old.setOnCompletionListener(null); } catch (Exception ignored) {}
+            try { old.setOnInfoListener(null); } catch (Exception ignored) {}
+            try { old.setOnVideoSizeChangedListener(null); } catch (Exception ignored) {}
+            try { old.setDisplay(null); } catch (Exception ignored) {}
+            releaseMediaPlayerAsync(old);
+        }
+    }
+
+    private void releaseMediaPlayerAsync(final MediaPlayer mp) {
+        if (mp == null) return;
+        try {
+            playerReleaseExecutor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try { mp.stop(); } catch (Exception ignored) {}
+                    try { mp.release(); } catch (Exception ignored) {}
+                }
+            });
+        } catch (Exception ignored) {
+            try { mp.release(); } catch (Exception ignored2) {}
         }
     }
 
@@ -2945,7 +3043,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
             else if (videoHeight >= 700) addCompactBadge("720P");
         }
         if (entry.sources.size() > 1) {
-            addCompactBadge("线路 " + (currentSourceIndex + 1) + "/" + entry.sources.size());
+            addCompactBadge("源 " + (currentSourceIndex + 1) + "/" + entry.sources.size());
         }
 
         long now = epgNowMs();
@@ -3122,21 +3220,25 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
         }), makeQuickTileLp());
 
         String srcLabel = (curEntry != null && curEntry.sources.size() > 1)
-            ? ("线路 " + (currentSourceIndex + 1) + "/" + curEntry.sources.size())
-            : "单线路";
-        infoQuickActionsRow.addView(makeInfoQuickTile(srcLabel, curEntry != null && curEntry.sources.size() > 1, new View.OnClickListener() {
+            ? ("源 " + (currentSourceIndex + 1) + "/" + curEntry.sources.size())
+            : "换源";
+        LinearLayout.LayoutParams srcTileLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(46));
+        srcTileLp.rightMargin = dp(6);
+        View srcTile = makeInfoQuickTile(srcLabel, curEntry != null && curEntry.sources.size() > 1, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 LegacyChannelGroup.Entry ce = currentEntry();
                 if (ce == null || ce.sources.size() <= 1) {
-                    Toast.makeText(LegacyPlayerActivity.this, "当前频道暂无其他备用线路", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(LegacyPlayerActivity.this, "当前频道暂无其他备用源", Toast.LENGTH_SHORT).show();
                     return;
                 }
                 int nextSrc = (currentSourceIndex + 1) % ce.sources.size();
                 playChannel(currentEntryIndex, nextSrc);
                 expandInfoConsole(Math.max(0, infoConsoleFocusIndex));
             }
-        }), makeQuickTileLp());
+        });
+        srcTile.setMinimumWidth(dp(50));
+        infoQuickActionsRow.addView(srcTile, srcTileLp);
 
         final int curChOverride = (curEntry != null && !curEntry.title.isEmpty())
             ? LegacyPrefs.getChannelAspectMode(this, curEntry.title)
@@ -3460,6 +3562,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
         if (settingsDrawer != null) settingsDrawer.setVisibility(View.GONE);
         if (searchModalOverlay != null) searchModalOverlay.setVisibility(View.GONE);
         if (recentModalOverlay != null) recentModalOverlay.setVisibility(View.GONE);
+        hideInfoCard();
         stopInlineLanServer();
         hideSoftKeyboard();
         updateClockHud();
@@ -3479,7 +3582,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
 
     private void openSourceInlineInDrawer() {
         String savedUrl = LegacyPrefs.getLiveUrl(this);
-        sourceUrlInput.setText("local://legacy".equals(savedUrl) ? "" : savedUrl);
+        sourceUrlInput.setText(savedUrl.startsWith("local://") ? "" : savedUrl);
         sourceEpgInput.setText(LegacyPrefs.getEpgUrl(this));
         sourceEditorStatus.setText("");
         sourceUrlInput.requestFocus();
@@ -3508,16 +3611,28 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
             public void run() {
                 try {
                     OkHttpClient client = LegacyHttpClient.get();
-                    String ua = LegacyHeaders.normalizeUserAgent(globalUserAgent);
-                    Request req = new Request.Builder()
+                    String ua = LegacyHeaders.sanitizeHeaderValue(LegacyHeaders.normalizeUserAgent(globalUserAgent));
+                    Request.Builder reqBuilder = new Request.Builder()
                         .url(url)
-                        .header("User-Agent", ua.isEmpty() ? LegacyHeaders.DEFAULT_USER_AGENT : ua)
-                        .build();
-                    Response resp = client.newCall(req).execute();
-                    if (!resp.isSuccessful() || resp.body() == null) {
-                        throw new RuntimeException("HTTP " + resp.code());
+                        .header("User-Agent", ua.isEmpty() ? LegacyHeaders.DEFAULT_USER_AGENT : ua);
+                    Map<String, String> globalHeaders = LegacyHeaders.parseCustomHeaders(globalCustomHeaders);
+                    for (Map.Entry<String, String> h : globalHeaders.entrySet()) {
+                        String hk = LegacyHeaders.sanitizeHeaderName(h.getKey());
+                        String hv = LegacyHeaders.sanitizeHeaderValue(h.getValue());
+                        if (!hk.isEmpty() && !hv.isEmpty() && !"User-Agent".equalsIgnoreCase(hk)) {
+                            reqBuilder.header(hk, hv);
+                        }
                     }
-                    final String body = resp.body().string();
+                    final String body;
+                    Response resp = client.newCall(reqBuilder.build()).execute();
+                    try {
+                        if (!resp.isSuccessful() || resp.body() == null) {
+                            throw new RuntimeException("HTTP " + resp.code());
+                        }
+                        body = resp.body().string();
+                    } finally {
+                        resp.close();
+                    }
                     final List<LegacyChannel> parsed = LegacyM3uParser.parse(body);
                     if (parsed.isEmpty()) {
                         throw new RuntimeException("未识别到有效频道");
@@ -3661,17 +3776,27 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                 }
             }
         );
-        inlineLanServer = server;
+        synchronized (inlineLanLock) {
+            inlineLanServer = server;
+        }
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
                     final String url = server.start();
-                    final Bitmap bmp = LegacyQr.generate(url, 480);
+                    boolean stillActive;
+                    synchronized (inlineLanLock) {
+                        stillActive = (inlineLanServer == server);
+                    }
+                    if (!stillActive) {
+                        server.stop();
+                        return;
+                    }
+                    final Bitmap bmp = LegacyQr.generate(url, 240);
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (overlayState == OVERLAY_SETTINGS && settingsPage == PAGE_WEB_QR) {
+                            if (!isFinishing() && overlayState == OVERLAY_SETTINGS && settingsPage == PAGE_WEB_QR) {
                                 qrLanUrlView.setText(url);
                                 if (bmp != null) qrCodeImageView.setImageBitmap(bmp);
                             }
@@ -3681,7 +3806,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (overlayState == OVERLAY_SETTINGS && settingsPage == PAGE_WEB_QR) {
+                            if (!isFinishing() && overlayState == OVERLAY_SETTINGS && settingsPage == PAGE_WEB_QR) {
                                 qrLanUrlView.setText("局域网服务启动失败");
                             }
                         }
@@ -3694,12 +3819,16 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
     }
 
     private void stopInlineLanServer() {
-        if (inlineLanServer != null) {
+        LegacyLanServer toStop;
+        synchronized (inlineLanLock) {
+            toStop = inlineLanServer;
+            inlineLanServer = null;
+        }
+        if (toStop != null) {
             try {
-                inlineLanServer.stop();
+                toStop.stop();
             } catch (Exception ignored) {
             }
-            inlineLanServer = null;
         }
     }
 
@@ -3794,9 +3923,14 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
             return true;
         }
 
-        if (code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9 && overlayState == OVERLAY_NONE) {
+        if (((code >= KeyEvent.KEYCODE_0 && code <= KeyEvent.KEYCODE_9)
+            || (code >= KeyEvent.KEYCODE_NUMPAD_0 && code <= KeyEvent.KEYCODE_NUMPAD_9))
+            && overlayState == OVERLAY_NONE) {
+            int digit = (code >= KeyEvent.KEYCODE_NUMPAD_0 && code <= KeyEvent.KEYCODE_NUMPAD_9)
+                ? (code - KeyEvent.KEYCODE_NUMPAD_0)
+                : (code - KeyEvent.KEYCODE_0);
             if (digitBuffer.length() < 6) {
-                digitBuffer.append(code - KeyEvent.KEYCODE_0);
+                digitBuffer.append(digit);
                 updateDigitOsd();
             }
             return true;
@@ -3833,8 +3967,9 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
             return true;
         }
 
-        // 与主线 BackKeyPolicy 一致的分层返回裁决
+        // 与主线 BackKeyPolicy 一致的分层返回裁决（忽略长按重复事件，防止轻按偏久误触发双按退出）
         if (code == KeyEvent.KEYCODE_BACK) {
+            if (event.getRepeatCount() > 0) return true;
             if (digitBuffer.length() > 0) {
                 clearDigitOsd();
                 return true;
@@ -3861,7 +3996,7 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
                 finish();
                 return true;
             }
-            long now = System.currentTimeMillis();
+            long now = SystemClock.elapsedRealtime();
             if (now - lastBackMs <= 2000L) {
                 finish();
             } else {
@@ -4078,11 +4213,28 @@ public final class LegacyPlayerActivity extends Activity implements SurfaceHolde
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        handler.removeCallbacks(clockTickTask);
+        handler.post(clockTickTask);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        handler.removeCallbacks(clockTickTask);
+        stopInlineLanServer();
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacksAndMessages(null);
         stopInlineLanServer();
+        LegacyRedirectResolver.cancelPending();
+        LegacyStreamProxy.getInstance().stop();
         releasePlayer();
+        playerReleaseExecutor.shutdown();
         if (logoLoader != null) logoLoader.shutdown();
     }
 

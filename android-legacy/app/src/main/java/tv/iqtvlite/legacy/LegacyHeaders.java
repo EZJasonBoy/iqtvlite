@@ -35,9 +35,44 @@ public final class LegacyHeaders {
         return s;
     }
 
+    /** 清洗 HTTP 头值，剔除 CR/LF/控制字符与非 ASCII 字符，防止 OkHttp 3.12 抛 IllegalArgumentException。 */
+    public static String sanitizeHeaderValue(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String trimmed = raw.trim();
+        StringBuilder sb = null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            boolean ok = (c == '\t') || (c >= 0x20 && c <= 0x7E);
+            if (!ok) {
+                if (sb == null) {
+                    sb = new StringBuilder(trimmed.length());
+                    sb.append(trimmed, 0, i);
+                }
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb == null ? trimmed : sb.toString().trim();
+    }
+
+    /** 清洗 HTTP 头名，仅保留 RFC 7230 可见 ASCII token 字符。 */
+    public static String sanitizeHeaderName(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String trimmed = raw.trim();
+        StringBuilder sb = new StringBuilder(trimmed.length());
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c > 0x20 && c < 0x7F && c != ':' && c != ';') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     public static String canonicalHeaderName(String raw) {
         if (raw == null) return "";
-        String trimmed = raw.trim();
+        String trimmed = sanitizeHeaderName(raw);
+        if (trimmed.isEmpty()) return "";
         String low = trimmed.toLowerCase(Locale.US);
         if ("user-agent".equals(low) || "http-user-agent".equals(low)) return "User-Agent";
         if ("referer".equals(low) || "referrer".equals(low) || "http-referer".equals(low) || "http-referrer".equals(low)) {
@@ -67,10 +102,10 @@ public final class LegacyHeaders {
             }
             if (sep <= 0 || sep >= line.length() - 1) continue;
             String key = canonicalHeaderName(line.substring(0, sep));
-            String val = stripOuterQuotes(line.substring(sep + 1));
+            String val = sanitizeHeaderValue(stripOuterQuotes(line.substring(sep + 1)));
             if (key.isEmpty() || val.isEmpty()) continue;
             if ("User-Agent".equals(key)) {
-                val = normalizeUserAgent(val);
+                val = sanitizeHeaderValue(normalizeUserAgent(val));
             }
             if (!val.isEmpty()) {
                 out.put(key, val);
@@ -102,7 +137,7 @@ public final class LegacyHeaders {
         String globalCustomHeaders
     ) {
         Map<String, String> merged = new LinkedHashMap<String, String>(parseCustomHeaders(globalCustomHeaders));
-        String normGlobalUa = normalizeUserAgent(globalUserAgent);
+        String normGlobalUa = sanitizeHeaderValue(normalizeUserAgent(globalUserAgent));
         if (!normGlobalUa.isEmpty()) {
             merged.put("User-Agent", normGlobalUa);
         }
@@ -110,17 +145,17 @@ public final class LegacyHeaders {
             if (channel.headers != null) {
                 for (Map.Entry<String, String> entry : channel.headers.entrySet()) {
                     String k = canonicalHeaderName(entry.getKey());
-                    String v = entry.getValue() == null ? "" : entry.getValue().trim();
+                    String v = sanitizeHeaderValue(entry.getValue());
                     if (!k.isEmpty() && !v.isEmpty()) {
-                        merged.put(k, "User-Agent".equals(k) ? normalizeUserAgent(v) : v);
+                        merged.put(k, "User-Agent".equals(k) ? sanitizeHeaderValue(normalizeUserAgent(v)) : v);
                     }
                 }
             }
-            String chUa = normalizeUserAgent(channel.userAgent);
+            String chUa = sanitizeHeaderValue(normalizeUserAgent(channel.userAgent));
             if (!chUa.isEmpty()) {
                 merged.put("User-Agent", chUa);
             }
-            String chRef = channel.referer == null ? "" : channel.referer.trim();
+            String chRef = sanitizeHeaderValue(channel.referer);
             if (!chRef.isEmpty()) {
                 merged.put("Referer", chRef);
             }

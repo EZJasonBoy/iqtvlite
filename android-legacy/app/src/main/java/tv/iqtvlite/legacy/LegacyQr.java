@@ -11,14 +11,17 @@ import java.util.Collections;
 public final class LegacyQr {
     private LegacyQr() {}
 
+    private static final int MAX_QR_SIZE_PX = 280;
+
     public static Bitmap generate(String content, int sizePx) {
         if (content == null || content.isEmpty()) return null;
+        int effectiveSize = Math.max(96, Math.min(sizePx, MAX_QR_SIZE_PX));
         try {
             BitMatrix matrix = new QRCodeWriter().encode(
                 content,
                 BarcodeFormat.QR_CODE,
-                sizePx,
-                sizePx,
+                effectiveSize,
+                effectiveSize,
                 Collections.singletonMap(EncodeHintType.MARGIN, 1)
             );
             int w = matrix.getWidth();
@@ -30,7 +33,8 @@ public final class LegacyQr {
                     pixels[row + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
                 }
             }
-            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            // RGB_565 仅占 ARGB_8888 一半内存，黑白二维码显示完全一致，适配 512MB 老盒子。
+            Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565);
             bmp.setPixels(pixels, 0, w, 0, 0, w, h);
             return bmp;
         } catch (Throwable ignored) {

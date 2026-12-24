@@ -43,7 +43,8 @@ public final class LegacyLanServer {
         this.headerListener = headerListener;
     }
 
-    public String start() throws Exception {
+    public synchronized String start() throws Exception {
+        stop();
         String ip = findIpv4();
         int[] ports = new int[]{18088, 18089, 18090, 18091, 18092};
         Exception lastErr = null;
@@ -61,29 +62,47 @@ public final class LegacyLanServer {
         throw lastErr != null ? lastErr : new IllegalStateException("LAN Server failed");
     }
 
-    public void stop() {
+    public synchronized void stop() {
         if (server != null) {
-            server.stop();
+            try { server.stop(); } catch (Exception ignored) {}
             server = null;
         }
     }
 
     private static String findIpv4() {
+        String bestHost = null;
+        int bestPriority = Integer.MAX_VALUE;
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
             if (ifaces == null) return "127.0.0.1";
             for (NetworkInterface nif : Collections.list(ifaces)) {
                 if (!nif.isUp() || nif.isLoopback()) continue;
+                String name = nif.getName() == null ? "" : nif.getName().toLowerCase(Locale.US);
                 for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
                         String host = addr.getHostAddress();
-                        if (host != null && !host.startsWith("127.")) return host;
+                        if (host == null || host.startsWith("127.")) continue;
+                        int priority;
+                        if (host.startsWith("169.254.")) {
+                            priority = 4;
+                        } else if (name.startsWith("tun") || name.startsWith("tap")
+                            || name.startsWith("wg") || name.startsWith("p2p") || name.startsWith("dummy")) {
+                            priority = 3;
+                        } else if (name.startsWith("eth") || name.startsWith("wlan") || name.startsWith("en")) {
+                            priority = 0;
+                        } else {
+                            priority = 1;
+                        }
+                        if (priority < bestPriority) {
+                            bestPriority = priority;
+                            bestHost = host;
+                        }
                     }
                 }
             }
         } catch (Exception ignored) {
         }
-        return "127.0.0.1";
+        return bestHost != null ? bestHost : "127.0.0.1";
     }
 
     private static final class InternalServer extends NanoHTTPD {
@@ -100,9 +119,12 @@ public final class LegacyLanServer {
 
         @Override
         public Response serve(IHTTPSession session) {
+            if (Method.OPTIONS.equals(session.getMethod())) {
+                return cors(newFixedLengthResponse(Response.Status.OK, "text/plain", ""));
+            }
             String path = session.getUri() == null ? "/" : session.getUri().toLowerCase(Locale.US);
             if (Method.GET.equals(session.getMethod()) && ("/".equals(path) || "/index.html".equals(path))) {
-                return newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", htmlPage());
+                return cors(newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", htmlPage()));
             }
             if (Method.GET.equals(session.getMethod()) && "/api/ping".equals(path)) {
                 return jsonOk("{\"ok\":true,\"legacy\":true,\"version\":\"" + BuildConfig.VERSION_NAME + "\"}");
@@ -142,8 +164,20 @@ public final class LegacyLanServer {
             if (Method.POST.equals(session.getMethod()) && "/api/sources/delete".equals(path)) {
                 JSONObject body = readJson(session);
                 String id = body.optString("id", "").trim();
+                String prevActiveId = LegacyPrefs.getActiveSourceId(appContext);
                 if (!LegacyPrefs.deleteSource(appContext, id)) {
                     return jsonErr("删除失败");
+                }
+                if (id.equals(prevActiveId) && listener != null) {
+                    LegacySource fallback = LegacyPrefs.getActiveSource(appContext);
+                    if (fallback != null) {
+                        String cached = LegacyPrefs.readSourcePlaylist(appContext, fallback);
+                        if (fallback.isLocal() && cached != null && !cached.trim().isEmpty()) {
+                            listener.onPlaylistUploaded(LegacyM3uParser.parse(cached).size());
+                        } else {
+                            listener.onSourceUrlPushed(fallback.url);
+                        }
+                    }
                 }
                 return sourcesJsonResponse();
             }
@@ -254,19 +288,27 @@ public final class LegacyLanServer {
         }
 
         private Response jsonOk(String json) {
-            return newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", json);
+            return cors(newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", json));
         }
 
         private Response jsonErr(String msg) {
             try {
-                return newFixedLengthResponse(
+                return cors(newFixedLengthResponse(
                     Response.Status.BAD_REQUEST,
                     "application/json; charset=utf-8",
                     new JSONObject().put("ok", false).put("error", msg).toString()
-                );
+                ));
             } catch (Exception e) {
-                return newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", msg);
+                return cors(newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", msg));
             }
+        }
+
+        private static Response cors(Response response) {
+            response.addHeader("Access-Control-Allow-Origin", "*");
+            response.addHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+            response.addHeader("Access-Control-Allow-Headers", "Content-Type");
+            response.addHeader("Cache-Control", "no-store");
+            return response;
         }
 
         private static String htmlPage() {
@@ -275,7 +317,7 @@ public final class LegacyLanServer {
                 + "<title>IQTV Lite · 网页配源</title>"
                 + "<style>body{margin:0;padding:18px;font-family:sans-serif;background:linear-gradient(180deg,#0A0E14,#0E141E);color:#F3F6FA;min-height:100vh}"
                 + ".brand{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}"
-                + ".brand h1{margin:0;font-size:20px;letter-spacing:.4px}.badge{font-size:12px;color:#9AC2FF;background:#1E2F6BFF;border:1px solid #405C98FF;padding:3px 9px;border-radius:999px}"
+                + ".brand h1{margin:0;font-size:20px;letter-spacing:.4px}.badge{font-size:12px;color:#9AC2FF;background:#1E2F6B;border:1px solid #405C98;padding:3px 9px;border-radius:999px}"
                 + ".card{background:#121822;border:1px solid rgba(255,255,255,.1);border-radius:14px;padding:16px;margin-bottom:14px}"
                 + "h2{margin:0 0 8px;font-size:16px}input,textarea,button{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;margin-top:8px;font-size:15px}"
                 + "input,textarea{background:#1A2230;color:#F3F6FA;border:1px solid #2A3550}button{background:#2F6BFF;color:#fff;border:0;font-weight:600}"

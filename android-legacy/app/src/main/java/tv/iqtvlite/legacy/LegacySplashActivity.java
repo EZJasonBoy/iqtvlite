@@ -19,7 +19,15 @@ public final class LegacySplashActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        cleanOldApkFiles();
+        final File cacheDir = getApplicationContext().getCacheDir();
+        Thread cleanupThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                LegacyUpdater.cleanOldUpdateFiles(cacheDir);
+            }
+        }, "legacy-clean-apk");
+        cleanupThread.setDaemon(true);
+        cleanupThread.start();
 
         String rawPlaylist = LegacyPrefs.readPlaylist(this);
         final boolean hasPlaylist = rawPlaylist != null && !LegacyM3uParser.parse(rawPlaylist).isEmpty();
@@ -42,19 +50,5 @@ public final class LegacySplashActivity extends Activity {
         finished = true;
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
-    }
-
-    private void cleanOldApkFiles() {
-        try {
-            File[] files = getCacheDir().listFiles();
-            if (files == null) return;
-            for (File f : files) {
-                if (f != null && f.getName().startsWith("update_") && f.getName().endsWith(".apk")) {
-                    //noinspection ResultOfMethodCallIgnored
-                    f.delete();
-                }
-            }
-        } catch (Exception ignored) {
-        }
     }
 }

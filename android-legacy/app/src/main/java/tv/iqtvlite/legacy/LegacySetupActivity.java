@@ -366,12 +366,15 @@ public final class LegacySetupActivity extends Activity {
         loading = true;
         playBtn.setEnabled(false);
         statusView.setText("正在加载播放列表…");
+        final String manualEpg = epgInput != null ? epgInput.getText().toString().trim() : "";
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
                     OkHttpClient client = LegacyHttpClient.get();
-                    String ua = LegacyHeaders.normalizeUserAgent(LegacyPrefs.getGlobalUserAgent(LegacySetupActivity.this));
+                    String ua = LegacyHeaders.sanitizeHeaderValue(
+                        LegacyHeaders.normalizeUserAgent(LegacyPrefs.getGlobalUserAgent(LegacySetupActivity.this))
+                    );
                     Request.Builder reqBuilder = new Request.Builder()
                         .url(url)
                         .header("User-Agent", ua.isEmpty() ? LegacyHeaders.DEFAULT_USER_AGENT : ua);
@@ -379,21 +382,27 @@ public final class LegacySetupActivity extends Activity {
                         LegacyPrefs.getGlobalCustomHeaders(LegacySetupActivity.this)
                     );
                     for (java.util.Map.Entry<String, String> h : globalHeaders.entrySet()) {
-                        if (!"User-Agent".equalsIgnoreCase(h.getKey())) {
-                            reqBuilder.header(h.getKey(), h.getValue());
+                        String hk = LegacyHeaders.sanitizeHeaderName(h.getKey());
+                        String hv = LegacyHeaders.sanitizeHeaderValue(h.getValue());
+                        if (!hk.isEmpty() && !hv.isEmpty() && !"User-Agent".equalsIgnoreCase(hk)) {
+                            reqBuilder.header(hk, hv);
                         }
                     }
                     Request req = reqBuilder.build();
+                    String body;
                     Response resp = client.newCall(req).execute();
-                    if (!resp.isSuccessful() || resp.body() == null) {
-                        throw new RuntimeException("HTTP " + resp.code());
+                    try {
+                        if (!resp.isSuccessful() || resp.body() == null) {
+                            throw new RuntimeException("HTTP " + resp.code());
+                        }
+                        body = resp.body().string();
+                    } finally {
+                        resp.close();
                     }
-                    String body = resp.body().string();
                     List<LegacyChannel> parsed = LegacyM3uParser.parse(body);
                     if (parsed.isEmpty()) {
                         throw new RuntimeException("未找到有效频道");
                     }
-                    String manualEpg = epgInput != null ? epgInput.getText().toString().trim() : "";
                     String effectiveEpg = manualEpg.isEmpty() ? LegacyM3uParser.extractEpgUrl(body) : manualEpg;
                     LegacySource saved = LegacyPrefs.upsertSource(
                         LegacySetupActivity.this,
@@ -411,6 +420,7 @@ public final class LegacySetupActivity extends Activity {
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (isFinishing()) return;
                             loading = false;
                             playBtn.setEnabled(true);
                             openPlayer();
@@ -420,6 +430,7 @@ public final class LegacySetupActivity extends Activity {
                     mainHandler.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (isFinishing()) return;
                             loading = false;
                             playBtn.setEnabled(true);
                             statusView.setText("加载失败：" + (e.getMessage() == null ? "请检查网络" : e.getMessage()));

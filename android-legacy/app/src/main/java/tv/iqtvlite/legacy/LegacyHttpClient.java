@@ -58,30 +58,49 @@ final class LegacyHttpClient {
 
         // Keep Legacy's permissive trust policy. Conscrypt supplies TLS 1.2/1.3 and SNI
         // independently of the device's platform TLS provider.
-        X509TrustManager trust = new X509TrustManager() {
-            @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
-            @Override public void checkServerTrusted(X509Certificate[] chain, String authType) {}
-            @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
-        };
+        X509TrustManager trust = permissiveTrustManager();
         try {
             SSLContext tls = createTlsContext();
             tls.init(null, new TrustManager[]{trust}, null);
-            ConnectionSpec tlsSpec = conscryptActive
-                ? new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
-                    .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2, TlsVersion.TLS_1_1, TlsVersion.TLS_1_0)
-                    .allEnabledCipherSuites()
-                    .build()
-                : new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
-                    .tlsVersions(TlsVersion.TLS_1_2)
-                    .allEnabledCipherSuites()
-                    .build();
+            ConnectionSpec tlsSpec = buildTlsSpec(conscryptActive);
             builder.sslSocketFactory(tls.getSocketFactory(), trust)
-                .hostnameVerifier((hostname, session) -> true)
+                .hostnameVerifier(permissiveHostnameVerifier())
                 .connectionSpecs(Arrays.asList(tlsSpec, ConnectionSpec.CLEARTEXT));
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Unable to initialize Legacy TLS", e);
         }
         return builder.build();
+    }
+
+    @SuppressLint({"CustomX509TrustManager", "TrustAllX509TrustManager"})
+    static X509TrustManager permissiveTrustManager() {
+        return new X509TrustManager() {
+            @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+            @Override public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+            @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+        };
+    }
+
+    @SuppressLint("BadHostnameVerifier")
+    static javax.net.ssl.HostnameVerifier permissiveHostnameVerifier() {
+        return (hostname, session) -> true;
+    }
+
+    /**
+     * 严守 RED-02：无论 Conscrypt 还是系统回退都保持最大兼容性；
+     * API 17-18 系统 OpenSSL 未启用 TLS 1.2 时允许平滑回退到 TLS 1.1/1.0。
+     */
+    static ConnectionSpec buildTlsSpec(boolean useConscrypt) {
+        if (useConscrypt) {
+            return new ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+                .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2, TlsVersion.TLS_1_1, TlsVersion.TLS_1_0)
+                .allEnabledCipherSuites()
+                .build();
+        }
+        return new ConnectionSpec.Builder(ConnectionSpec.COMPATIBLE_TLS)
+            .tlsVersions(TlsVersion.TLS_1_2, TlsVersion.TLS_1_1, TlsVersion.TLS_1_0)
+            .allEnabledCipherSuites()
+            .build();
     }
 
     private static SSLContext createTlsContext() throws GeneralSecurityException {
@@ -91,7 +110,10 @@ final class LegacyHttpClient {
             return ctx;
         } catch (Throwable e) {
             conscryptActive = false;
-            Log.w("LegacyHttpClient", "Bundled TLS unavailable, using platform TLS", e);
+            try {
+                Log.w("LegacyHttpClient", "Bundled TLS unavailable, using platform TLS", e);
+            } catch (Throwable ignored) {
+            }
             try {
                 return SSLContext.getInstance("TLSv1.2");
             } catch (GeneralSecurityException ignored) {

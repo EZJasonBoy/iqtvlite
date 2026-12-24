@@ -433,6 +433,7 @@ public final class LegacyPrefs {
             .remove(KEY_DOUBLE_BACK_EXIT)
             .remove(KEY_SHOW_INFO_ON_ZAP)
             .remove(KEY_INFO_TIMEOUT_SEC)
+            .remove("info_ok_direct")
             .remove(KEY_SHOW_FAV_GROUP)
             .remove(KEY_SHOW_ALL_GROUP)
             .remove(KEY_AUTO_CHECK_UPDATE)
@@ -688,7 +689,9 @@ public final class LegacyPrefs {
         if (activate || list.size() == 1) {
             setActiveSourceIdInternal(ctx, saved.id);
             setLiveUrl(ctx, saved.url);
-            if (!saved.epgUrl.isEmpty()) setEpgUrl(ctx, saved.epgUrl);
+            if (matchIdx < 0 || !saved.epgUrl.isEmpty()) {
+                setEpgUrl(ctx, saved.epgUrl);
+            }
         }
         return saved;
     }
@@ -716,6 +719,14 @@ public final class LegacyPrefs {
             } else {
                 setActiveSourceIdInternal(ctx, "");
                 setLiveUrl(ctx, "");
+                setEpgUrl(ctx, "");
+                synchronized (PLAYLIST_IO_LOCK) {
+                    File activeFile = new File(ctx.getApplicationContext().getFilesDir(), PLAYLIST_FILE);
+                    if (activeFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        activeFile.delete();
+                    }
+                }
             }
         }
         return true;
