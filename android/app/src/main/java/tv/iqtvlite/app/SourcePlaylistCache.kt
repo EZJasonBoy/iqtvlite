@@ -1,8 +1,10 @@
 package tv.iqtvlite.app
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * In-memory LRU cache of parsed channel groups per playlist source URL.
@@ -19,6 +21,7 @@ internal object SourcePlaylistCache {
     )
 
     private const val MAX_ENTRIES = 8
+    private val inflightLoads = ConcurrentHashMap<String, CompletableDeferred<Entry?>>()
     private val cache = object : LinkedHashMap<String, Entry>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean = size > MAX_ENTRIES
     }
@@ -73,19 +76,57 @@ internal object SourcePlaylistCache {
 
     internal fun sizeForTest(): Int = synchronized(cache) { cache.size }
 
-    /** Loads from RAM cache (0 ms) or parses from local PlaylistCache disk file. Returns null if uncached on disk. */
-    suspend fun loadCachedOrParse(context: Context, sourceUrl: String): Entry? {
+    /**
+     * Loads from RAM cache (0 ms), joins an in-flight cold-start parse if one is already running
+     * for [sourceUrl] (single-flight), or parses from local [PlaylistCache] disk file.
+     * Returns null if uncached on disk.
+     */
+    suspend fun loadCachedOrParse(
+        context: Context,
+        sourceUrl: String,
+        explicitFileName: String? = null,
+    ): Entry? {
+        if (sourceUrl.isBlank()) return null
         getIfFresh(context, sourceUrl)?.let { return it }
-        val fileName = PlaylistCache.fileNameForSource(sourceUrl)
-        val content = withContext(Dispatchers.IO) { PlaylistCache.read(context, fileName) }
-        if (content.isNullOrBlank()) return null
-        val (groups, headerEpg) = withContext(Dispatchers.Default) {
-            val playlist = M3uParser.parsePlaylist(content, sourceUrl)
-            ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
+
+        val mine = CompletableDeferred<Entry?>()
+        val existing = inflightLoads.putIfAbsent(sourceUrl, mine)
+        if (existing != null) {
+            return existing.await()
         }
-        if (groups.isEmpty()) return null
-        put(context, sourceUrl, groups, headerEpg)
-        return getIfFresh(context, sourceUrl) ?: Entry(sourceUrl, "", groups, headerEpg)
+        try {
+            getIfFresh(context, sourceUrl)?.let { hit ->
+                mine.complete(hit)
+                return hit
+            }
+            val derivedFileName = PlaylistCache.fileNameForSource(sourceUrl)
+            val candidateFile = explicitFileName?.takeIf { it.isNotBlank() } ?: derivedFileName
+            val content = withContext(Dispatchers.IO) {
+                PlaylistCache.read(context, candidateFile)
+                    ?: if (candidateFile != derivedFileName) PlaylistCache.read(context, derivedFileName) else null
+            }
+            if (content.isNullOrBlank()) {
+                mine.complete(null)
+                return null
+            }
+            val (groups, headerEpg) = withContext(Dispatchers.Default) {
+                val playlist = M3uParser.parsePlaylist(content, sourceUrl)
+                ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
+            }
+            if (groups.isEmpty()) {
+                mine.complete(null)
+                return null
+            }
+            put(context, sourceUrl, groups, headerEpg)
+            val entry = getIfFresh(context, sourceUrl) ?: Entry(sourceUrl, "", groups, headerEpg)
+            mine.complete(entry)
+            return entry
+        } catch (t: Throwable) {
+            mine.complete(null)
+            throw t
+        } finally {
+            inflightLoads.remove(sourceUrl, mine)
+        }
     }
 
     /** Downloads a remote source if not yet cached on disk, saves to PlaylistCache, parses & populates RAM cache. */

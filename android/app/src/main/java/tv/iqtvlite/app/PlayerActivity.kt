@@ -1046,9 +1046,10 @@ fun VideoPlayerScreen(
         }
     }
 
+    val prefs = remember { PlayerPrefsState(context) }
+
     var epgData by remember { mutableStateOf<EpgData?>(null) }
     var epgVersion by remember { mutableIntStateOf(0) }
-    var epgSourceConfigured by remember { mutableStateOf(Prefs.getEpgSource(context).isNotBlank()) }
     var epgLoadFailed by remember { mutableStateOf(false) }
     var nowProgramByUrl by remember { mutableStateOf<Map<String, NowProgramUi>>(emptyMap()) }
 
@@ -1099,9 +1100,10 @@ fun VideoPlayerScreen(
     var recentWriteJob by remember { mutableStateOf<Job?>(null) }
     var lastChannelSwitchAt by remember { mutableLongStateOf(0L) }
 
-    var logoPrefetchEnabled by remember { mutableStateOf(Prefs.isLogoPrefetchEnabled(context)) }
-    var logoLoadEnabled by remember { mutableStateOf(Prefs.isLogoLoadEnabled(context)) }
-    LaunchedEffect(Unit) { LogoLoader.setLogoLoadEnabledRuntime(logoLoadEnabled) }
+    LaunchedEffect(Unit) {
+        LogoLoader.setLogoLoadEnabledRuntime(prefs.logoLoadEnabled)
+        AppStrings.set(prefs.appLanguage)
+    }
 
     val manualEpgRequests = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val requestManualEpg: () -> Unit = { manualEpgRequests.tryEmit(Unit) }
@@ -1116,65 +1118,10 @@ fun VideoPlayerScreen(
     var subtitleOverrideTrack by remember { mutableIntStateOf(-1) }
     val subtitleDialogOpen = overlay is PlayerOverlay.SubtitleDialog
     val searchDialogOpen = overlay is PlayerOverlay.SearchDialog
-    var sleepTimerMinutes by remember { mutableIntStateOf(0) }
-    var sleepTimerEndMs by remember { mutableLongStateOf(0L) }
-    var sleepTimerRemainingMs by remember { mutableLongStateOf(0L) }
-
-    var videoAspectMode by remember { mutableStateOf(Prefs.getVideoAspectMode(context)) }
-    var channelAspectVersion by remember { mutableIntStateOf(0) }
-    var perfHudEnabled by remember { mutableStateOf(Prefs.isPerfHudEnabled(context)) }
-    var webuiBackgroundEnabled by remember { mutableStateOf(Prefs.isWebUiBackgroundEnabled(context)) }
-    val refreshingSourceIds = remember { HashSet<String>() }
     val lanWebOwner = remember { Any() }
     LaunchedEffect(channelGroups) { playback.onChannelGroupsChanged(channelGroups) }
 
-    var autoUpdatePlaylist by remember { mutableStateOf(Prefs.getAutoUpdatePlaylist(context)) }
-    var autoUpdateEpg by remember { mutableStateOf(Prefs.getAutoUpdateEpg(context)) }
-    var autoUpdateTick by remember { mutableIntStateOf(0) }
-    var autoCheckUpdate by remember { mutableStateOf(Prefs.isAutoCheckUpdateEnabled(context)) }
-    var remoteHabits by remember { mutableStateOf(Prefs.getRemoteSettings(context)) }
-    var playbackBufferMin by remember { mutableStateOf(Prefs.getPlaybackBufferMin(context)) }
-    var zapPreconnectEnabled by remember { mutableStateOf(Prefs.getZapPreconnectEnabled(context)) }
-    var multicastPrewarmEnabled by remember { mutableStateOf(Prefs.getMulticastPrewarmEnabled(context)) }
-    var jingcaiExperiment by remember { mutableStateOf(JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))) }
-    var infoOkMode by remember { mutableStateOf(Prefs.getInfoOkMode(context)) }
-    var appLanguage by remember { mutableStateOf(Prefs.getAppLanguage(context)) }
-    LaunchedEffect(Unit) { AppStrings.set(appLanguage) }
-    var uiScale by remember { mutableStateOf(Prefs.getUiScale(context)) }
-    var favoriteUrls by remember { mutableStateOf(Prefs.getFavoriteUrls(context)) }
-    var groupConfigsVersion by remember { mutableIntStateOf(0) }
-    var uiTransparencyPct by remember { mutableIntStateOf(Prefs.getUiTransparencyPct(context)) }
-    var infoPanelTimeoutSec by remember { mutableIntStateOf(Prefs.getInfoPanelTimeoutSec(context)) }
-    var showInfoOnZap by remember { mutableStateOf(Prefs.isShowInfoOnZap(context)) }
-    var showClockInPlayer by remember { mutableStateOf(Prefs.isShowClockInPlayer(context)) }
-    var showExactResolution by remember { mutableStateOf(Prefs.isShowExactResolution(context)) }
-    var showFavoritesGroup by remember { mutableStateOf(Prefs.isShowFavoritesGroup(context)) }
-    var showAllChannelsGroup by remember { mutableStateOf(Prefs.isShowAllChannelsGroup(context)) }
-    var sources by remember { mutableStateOf(Prefs.getSources(context)) }
-    var activeSourceId by remember { mutableStateOf(Prefs.getActiveSourceId(context)) }
-    var globalUserAgent by remember { mutableStateOf(Prefs.getGlobalUserAgent(context)) }
-    var globalCustomHeaders by remember { mutableStateOf(Prefs.getGlobalCustomHeaders(context)) }
-    var autoStartOnBoot by remember { mutableStateOf(Prefs.isAutoStartOnBoot(context)) }
-    var resumeLastChannel by remember { mutableStateOf(Prefs.isResumeLastChannel(context)) }
-    var homePipEnabled by remember { mutableStateOf(Prefs.isHomePipEnabled(context)) }
-    var doubleBackExitEnabled by remember { mutableStateOf(Prefs.isDoubleBackExitEnabled(context)) }
-    var epgRetentionDays by remember { mutableIntStateOf(Prefs.getEpgRetentionDays(context)) }
-    var epgUpdateOnPlaylistChange by remember { mutableStateOf(Prefs.isEpgUpdateOnPlaylistChange(context)) }
-    var videoDecoderMode by remember { mutableStateOf(Prefs.getVideoDecoderMode(context)) }
-    var rebuildOn4kZap by remember { mutableStateOf(Prefs.isRebuildOn4kZap(context)) }
-    var defaultSubtitlesEnabled by remember { mutableStateOf(Prefs.isDefaultSubtitlesEnabled(context)) }
-    var subtitlePreferredLang by remember { mutableStateOf(Prefs.getSubtitlePreferredLang(context)) }
-    var ipStackPreference by remember { mutableStateOf(Prefs.getIpStackPreference(context)) }
-    var dnsMode by remember { mutableStateOf(Prefs.getDnsMode(context)) }
-    var epgOffsetMinutes by remember { mutableIntStateOf(Prefs.getEpgOffsetMinutes(context)) }
-    var autoFrameRateEnabled by remember { mutableStateOf(Prefs.isAutoFrameRateEnabled(context)) }
-    var audioOutputRoute by remember { mutableStateOf(AudioOutputRoute.detect(context)) }
-    var audioPassthroughMode by remember { mutableStateOf(Prefs.getAudioPassthroughMode(context)) }
-    var audioDecoderMode by remember { mutableStateOf(Prefs.getAudioDecoderMode(context)) }
-    var audioBoostPct by remember { mutableIntStateOf(Prefs.getAudioBoostPct(context)) }
-    var audioDelayMs by remember { mutableIntStateOf(Prefs.getAudioDelayMs(context, audioOutputRoute)) }
     var audioOnlyMode by remember { mutableStateOf(false) }
-    var channelDecoderVersion by remember { mutableIntStateOf(0) }
     val audioProcessor = remember { AudioSyncBoostProcessor() }
     val frameRateController = remember { FrameRateController() }
     var renderedPlayback by remember { mutableStateOf<PreparedPlayback?>(null) }
@@ -1188,18 +1135,7 @@ fun VideoPlayerScreen(
     }
 
     fun syncAudioProcessorConfig(streamWillFlush: Boolean = false) {
-        val route = AudioOutputRoute.detect(context)
-        audioOutputRoute = route
-        val delay = Prefs.getAudioDelayMs(context, route)
-        val boost = Prefs.getAudioBoostPct(context)
-        val passthrough = Prefs.getAudioPassthroughMode(context)
-        val audioDec = Prefs.getAudioDecoderMode(context)
-        audioDelayMs = delay
-        audioBoostPct = boost
-        audioPassthroughMode = passthrough
-        audioDecoderMode = audioDec
-        audioProcessor.updateConfig(delay, boost, streamWillFlush = streamWillFlush)
-        PlaybackDiagCenter.updateAudio(route, delay, boost, passthrough, audioDec)
+        prefs.syncAudioProcessorConfig(context, audioProcessor, streamWillFlush = streamWillFlush)
     }
 
     fun applyAudioOnlyTrackSelection(p: ExoPlayer?, enabled: Boolean) {
@@ -1208,11 +1144,11 @@ fun VideoPlayerScreen(
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled)
             .build()
     }
-    val streamDefaults = remember(globalUserAgent, globalCustomHeaders, sources, activeSourceId) {
-        val ua = sources.firstOrNull { it.id == activeSourceId }?.userAgent?.takeIf { it.isNotBlank() }
-        StreamDefaults(ua ?: globalUserAgent, PlaylistSources.parseCustomHeaders(globalCustomHeaders))
+    val streamDefaults = remember(prefs.globalUserAgent, prefs.globalCustomHeaders, prefs.sources, prefs.activeSourceId) {
+        val ua = prefs.sources.firstOrNull { it.id == prefs.activeSourceId }?.userAgent?.takeIf { it.isNotBlank() }
+        StreamDefaults(ua ?: prefs.globalUserAgent, PlaylistSources.parseCustomHeaders(prefs.globalCustomHeaders))
     }
-    val visibleSources = remember(sources) { PlaylistSources.visibleSources(sources) }
+    val visibleSources = remember(prefs.sources) { PlaylistSources.visibleSources(prefs.sources) }
     var sourceSwitchJob by remember { mutableStateOf<Job?>(null) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     DisposableEffect(Unit) {
@@ -1231,69 +1167,18 @@ fun VideoPlayerScreen(
     DisposableEffect(Unit) {
         onDispose { catchupServerSeekJob?.cancel() }
     }
-    var inlineUpdateState by remember { mutableStateOf<InlineUpdateState>(InlineUpdateState.Idle) }
-    var settingsNotice by remember { mutableStateOf<String?>(null) }
-    var settingsNoticeSeq by remember { mutableIntStateOf(0) }
-    fun notifySettings(text: String) {
-        settingsNotice = text
-        settingsNoticeSeq++
-    }
     var heavyWorkEnabled by remember { mutableStateOf(false) }
-    var logoCacheTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         delay(2500L)
         heavyWorkEnabled = true
     }
 
-    LaunchedEffect(sleepTimerEndMs) {
-        if (sleepTimerEndMs <= 0L) {
-            sleepTimerRemainingMs = 0L
-            return@LaunchedEffect
-        }
-        var warnedOneMinute = false
-        while (true) {
-            val left = sleepTimerEndMs - SystemClock.elapsedRealtime()
-            if (left <= 0L) {
-                sleepTimerRemainingMs = 0L
-                sleepTimerMinutes = 0
-                sleepTimerEndMs = 0L
-                Toast.makeText(
-                    context,
-                    AppStrings.tr(appLanguage, "定时休眠时间到，正在退出", "Sleep timer ended"),
-                    Toast.LENGTH_SHORT,
-                ).show()
-                (context as? Activity)?.finish()
-                break
-            }
-            sleepTimerRemainingMs = left
-            if (!warnedOneMinute && left <= 60_000L && left > 45_000L) {
-                warnedOneMinute = true
-                Toast.makeText(
-                    context,
-                    AppStrings.tr(appLanguage, "将在 1 分钟后定时休眠关闭", "Sleep timer: 1 min remaining"),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-            delay(minOf(15_000L, left))
-        }
-    }
-
-    LaunchedEffect(heavyWorkEnabled) {
-        if (heavyWorkEnabled && autoCheckUpdate && inlineUpdateState is InlineUpdateState.Idle) {
-            val info = runCatching { UpdateChecker.checkUpdateAndGetInfo(context) }.getOrNull()
-            if (info?.hasUpdate == true && inlineUpdateState is InlineUpdateState.Idle) {
-                inlineUpdateState = InlineUpdateState.Available(info)
-            }
-        }
-    }
-
-    LaunchedEffect(settingsNoticeSeq) {
-        if (settingsNotice != null) {
-            delay(3000L)
-            settingsNotice = null
-        }
-    }
+    PlayerBackgroundPoliciesHost(
+        context = context,
+        prefs = prefs,
+        heavyWorkEnabled = heavyWorkEnabled,
+    )
 
     LaunchedEffect(catchupRequest) {
         playback.onCatchupPlaybackChanged(catchupRequest != null)
@@ -1452,8 +1337,8 @@ fun VideoPlayerScreen(
             context = context,
             softVideo = effectiveSoftVideo,
             audioProcessor = audioProcessor,
-            audioPassthroughMode = if (pcmFallback) AudioPassthroughMode.OFF else audioPassthroughMode,
-            audioDecoderMode = audioDecoderMode,
+            audioPassthroughMode = if (pcmFallback) AudioPassthroughMode.OFF else prefs.audioPassthroughMode,
+            audioDecoderMode = prefs.audioDecoderMode,
         )
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
@@ -1540,9 +1425,9 @@ fun VideoPlayerScreen(
         val wantSoft = Prefs.resolveEffectiveSoftVideo(Prefs.getVideoDecoderMode(context), chOverride)
         val retryPassthrough = pcmFallback
         pcmFallback = false
-        val rebuild4k = rebuildOn4kZap &&
+        val rebuild4k = prefs.rebuildOn4kZap &&
             (isLikely4kChannel(targetChannel) || player?.videoFormat?.let { it.width >= 2560 || it.height >= 1440 } == true)
-        val bufferChanged = playerBufferMinMs != playbackBufferMin
+        val bufferChanged = playerBufferMinMs != prefs.playbackBufferMin
         if (player != null && (playerUsesSoftVideo != wantSoft || rebuild4k || retryPassthrough || bufferChanged)) {
             PlaybackDiagCenter.recordEvent("ZAP", "rebuild anti4k=$rebuild4k soft=$wantSoft buf=$bufferChanged")
             releasePlayer()
@@ -1569,62 +1454,15 @@ fun VideoPlayerScreen(
         streamWillFlush: Boolean = false,
         forceBindingsNotify: Boolean = false,
     ) {
-        if (snap.appLanguage != appLanguage) {
-            appLanguage = snap.appLanguage
-        }
-        AppStrings.set(snap.appLanguage)
-        if (includeSourcesAndFavorites) {
-            sources = snap.sources
-            activeSourceId = snap.activeSourceId
-            favoriteUrls = snap.favoriteUrls
-        }
-        globalUserAgent = snap.globalUserAgent
-        globalCustomHeaders = snap.globalCustomHeaders
-        uiScale = snap.uiScale
-        uiTransparencyPct = snap.uiTransparencyPct
-        infoPanelTimeoutSec = snap.infoPanelTimeoutSec
-        showInfoOnZap = snap.showInfoOnZap
-        showClockInPlayer = snap.showClockInPlayer
-        showExactResolution = snap.showExactResolution
-        showFavoritesGroup = snap.showFavoritesGroup
-        showAllChannelsGroup = snap.showAllChannelsGroup
-        infoOkMode = snap.infoOkMode
-        playbackBufferMin = snap.playbackBufferMin
-        autoUpdatePlaylist = snap.autoUpdatePlaylist
-        autoUpdateEpg = snap.autoUpdateEpg
-        autoCheckUpdate = snap.autoCheckUpdate
-        logoPrefetchEnabled = snap.logoPrefetchEnabled
-        logoLoadEnabled = snap.logoLoadEnabled
-        LogoLoader.setLogoLoadEnabledRuntime(snap.logoLoadEnabled)
-        zapPreconnectEnabled = snap.zapPreconnectEnabled
-        multicastPrewarmEnabled = snap.multicastPrewarmEnabled
-        jingcaiExperiment = snap.jingcaiExperiment
-        videoAspectMode = snap.videoAspectMode
-        perfHudEnabled = snap.perfHudEnabled
-        webuiBackgroundEnabled = snap.webuiBackgroundEnabled
-        ipStackPreference = snap.ipStackPreference
-        dnsMode = snap.dnsMode
-        epgOffsetMinutes = snap.epgOffsetMinutes
-        autoFrameRateEnabled = snap.autoFrameRateEnabled
-        syncAudioProcessorConfig(streamWillFlush = streamWillFlush)
-        channelDecoderVersion++
-        autoStartOnBoot = snap.autoStartOnBoot
-        resumeLastChannel = snap.resumeLastChannel
-        homePipEnabled = snap.homePipEnabled
-        doubleBackExitEnabled = snap.doubleBackExitEnabled
-        epgRetentionDays = snap.epgRetentionDays
-        epgUpdateOnPlaylistChange = snap.epgUpdateOnPlaylistChange
-        videoDecoderMode = snap.videoDecoderMode
-        rebuildOn4kZap = snap.rebuildOn4kZap
-        defaultSubtitlesEnabled = snap.defaultSubtitlesEnabled
-        subtitlePreferredLang = snap.subtitlePreferredLang
-        epgSourceConfigured = snap.epgSourceConfigured
-        remoteHabits = snap.remoteHabits
-        remoteCbs.onRemoteSettingsChanged(snap.remoteHabits)
-        if (forceBindingsNotify || snap.remoteBindings != remoteCbs.remoteBindings) {
-            remoteCbs.onBindingsChanged(snap.remoteBindings)
-        }
-        groupConfigsVersion++
+        prefs.applySnapshot(
+            context = context,
+            snap = snap,
+            audioProcessor = audioProcessor,
+            remoteCbs = remoteCbs,
+            includeSourcesAndFavorites = includeSourcesAndFavorites,
+            streamWillFlush = streamWillFlush,
+            forceBindingsNotify = forceBindingsNotify,
+        )
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -1666,9 +1504,9 @@ fun VideoPlayerScreen(
     }
 
     // The info card's FPS poll is read-only. Replacing the media cancels the pending match.
-    LaunchedEffect(renderedPlayback, autoFrameRateEnabled, audioOnlyMode) {
+    LaunchedEffect(renderedPlayback, prefs.autoFrameRateEnabled, audioOnlyMode) {
         val activity = context as? Activity ?: return@LaunchedEffect
-        if (!autoFrameRateEnabled || audioOnlyMode) {
+        if (!prefs.autoFrameRateEnabled || audioOnlyMode) {
             frameRateController.restoreDefault(activity)
             return@LaunchedEffect
         }
@@ -1703,7 +1541,7 @@ fun VideoPlayerScreen(
                 }
                 override fun onRenderedFirstFrame() {
                     ZapTrace.onFirstFrame(SystemClock.elapsedRealtime())
-                    PlaybackDiagCenter.recordEvent("DISPLAY", "first frame afr=$autoFrameRateEnabled anti4k=$rebuildOn4kZap hz=${playerView.display?.refreshRate}")
+                    PlaybackDiagCenter.recordEvent("DISPLAY", "first frame afr=${prefs.autoFrameRateEnabled} anti4k=${prefs.rebuildOn4kZap} hz=${playerView.display?.refreshRate}")
                     renderedPlayback = playbackIntent.active?.takeIf { it.mediaId == p.currentMediaItem?.mediaId }
                     firstFrameRendered = true
                     playerView.setKeepContentOnPlayerReset(true)
@@ -1717,40 +1555,10 @@ fun VideoPlayerScreen(
                     audioTracks = TracksFlattening.audioTracks(tracks)
                     subtitleTracks = TracksFlattening.subtitleTracks(tracks)
                     if (subtitleOverrideGroup < 0 && !subtitleDisabled && subtitleTracks.isNotEmpty()) {
-                        val prefEnabled = Prefs.isDefaultSubtitlesEnabled(context)
-                        if (!prefEnabled) {
-                            subtitleDisabled = true
-                            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                                .build()
-                        } else {
-                            val prefLang = Prefs.getSubtitlePreferredLang(context)
-                            val target = when (prefLang) {
-                                "zh" -> subtitleTracks.firstOrNull {
-                                    val l = it.language.orEmpty().lowercase()
-                                    val lb = it.label.orEmpty().lowercase()
-                                    l.startsWith("zh") || l.startsWith("chi") || l == "zho" ||
-                                        lb.contains("中") || lb.contains("简") || lb.contains("繁") || lb.contains("chs") || lb.contains("cht")
-                                }
-                                "en" -> subtitleTracks.firstOrNull {
-                                    val l = it.language.orEmpty().lowercase()
-                                    val lb = it.label.orEmpty().lowercase()
-                                    l.startsWith("en") || l == "eng" || lb.contains("eng") || lb.contains("英")
-                                }
-                                else -> null
-                            } ?: subtitleTracks.firstOrNull()
-                            if (target != null) {
-                                val g = tracks.groups.getOrNull(target.groupIndex)
-                                if (g != null && g.type == C.TRACK_TYPE_TEXT && target.trackIndex in 0 until g.length && g.isTrackSupported(target.trackIndex)) {
-                                    subtitleOverrideGroup = target.groupIndex
-                                    subtitleOverrideTrack = target.trackIndex
-                                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                        .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, target.trackIndex))
-                                        .build()
-                                }
-                            }
+                        PlayerTrackHelper.applyDefaultSubtitlePreference(context, p, tracks, subtitleTracks)?.let { sel ->
+                            subtitleDisabled = sel.disabled
+                            subtitleOverrideGroup = sel.overrideGroup
+                            subtitleOverrideTrack = sel.overrideTrack
                         }
                     }
                 }
@@ -1868,12 +1676,17 @@ fun VideoPlayerScreen(
     LaunchedEffect(playlistFileName, url, title) {
         if (channelGroups.isNotEmpty()) return@LaunchedEffect
         val liveSource = Prefs.getLiveSource(context)
-        val cached = liveSource.takeIf { it.isNotBlank() }?.let { SourcePlaylistCache.getIfFresh(context, it) }
-        if (cached != null && cached.groups.isNotEmpty()) {
+        val explicitFile = Prefs.getPlaylistFileName(context)?.takeIf { it.isNotBlank() }
+            ?: playlistFileName?.takeIf { it.isNotBlank() }
+        // 优先命中内存缓存或直接复用 ColdStartPrewarmer 正在进行的单飞解析，避免冷启双解析。
+        val prewarmed = liveSource.takeIf { it.isNotBlank() }?.let { src ->
+            runCatching { SourcePlaylistCache.loadCachedOrParse(context, src, explicitFile) }.getOrNull()
+        }
+        if (prewarmed != null && prewarmed.groups.isNotEmpty()) {
             playbackIntent.updatePlaylist(
                 playbackIntent.ticket(),
                 { liveSelection() },
-                { cached },
+                { prewarmed },
                 { it.groups },
                 recovery = false,
                 stillValid = { Prefs.getLiveSource(context) == liveSource },
@@ -1881,8 +1694,7 @@ fun VideoPlayerScreen(
             )
             return@LaunchedEffect
         }
-        val fileName = Prefs.getPlaylistFileName(context)?.takeIf { it.isNotBlank() }
-            ?: playlistFileName?.takeIf { it.isNotBlank() }
+        val fileName = explicitFile
             ?: liveSource.takeIf { it.isNotBlank() }?.let { PlaylistCache.fileNameForSource(it) }
         if (fileName != null) {
             applyPlaylistContent(
@@ -1907,25 +1719,15 @@ fun VideoPlayerScreen(
         StreamPlayback.cancelWatchdog(p)
         clearStaleVideoFrameToBlack(p)
         channelSwitch.hide()
-        val chTitle = failed.request.channel.title.ifBlank { AppStrings.tr(appLanguage, "当前频道", "Current channel") }
-        val codeText = when {
-            failure.httpStatusCode != null -> "HTTP ${failure.httpStatusCode} · ${failure.errorCodeName.ifBlank { "SOURCE_ERROR" }}"
-            failure.errorCodeName.isNotBlank() -> failure.errorCodeName
-            else -> "PLAYBACK_ERROR"
-        }
-        val detailText = when (failure.httpStatusCode) {
-            403 -> AppStrings.tr(appLanguage, "播放源拒绝访问（403 鉴权或防盗链）", "Access denied (HTTP 403)")
-            404 -> AppStrings.tr(appLanguage, "频道地址不存在或已失效（404）", "Stream not found (HTTP 404)")
-            401 -> AppStrings.tr(appLanguage, "需要有效授权凭据（401）", "Unauthorized (HTTP 401)")
-            500, 502, 503, 504 -> AppStrings.tr(appLanguage, "上游服务器异常（HTTP ${failure.httpStatusCode}）", "Upstream server error (HTTP ${failure.httpStatusCode})")
-            else -> when (failure.errorCodeName) {
-                "VIDEO_EXCEEDS_CAPABILITIES" -> AppStrings.tr(appLanguage,
-                    "此视频超出设备解码能力，请尝试较低清晰度的源", "Video exceeds device capabilities. Try a lower resolution.")
-                "FIRST_FRAME_TIMEOUT", "LIVE_BUFFER_TIMEOUT" -> failure.message
-                else -> null
-            } ?: AppStrings.tr(appLanguage, "当前频道暂时无法播放", "Channel temporarily unavailable")
-        }
-        playback.onPlaybackErrorChanged(PlaybackErrorScreenState(chTitle, codeText, detailText, appLanguage))
+        playback.onPlaybackErrorChanged(
+            PlayerTrackHelper.buildTerminalErrorState(
+                channelTitle = failed.request.channel.title,
+                httpStatusCode = failure.httpStatusCode,
+                errorCodeName = failure.errorCodeName,
+                message = failure.message,
+                appLanguage = prefs.appLanguage,
+            )
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -1935,7 +1737,7 @@ fun VideoPlayerScreen(
             val p = player ?: continue
             if (!playbackIntent.isCurrent(failed) || p.currentMediaItem?.mediaId != failed.mediaId) continue
             recovery?.cancel()
-            if (!pcmFallback && audioPassthroughMode == AudioPassthroughMode.FORCE &&
+            if (!pcmFallback && prefs.audioPassthroughMode == AudioPassthroughMode.FORCE &&
                 failure.errorCodeName.startsWith("ERROR_CODE_AUDIO_TRACK_")) {
                 pcmFallback = true
                 PlaybackDiagCenter.recordEvent("AUDIO", "passthrough failed, retry PCM")
@@ -2002,7 +1804,7 @@ fun VideoPlayerScreen(
                     val nextVariant = variants[action.to]
                     Log.i("IQTV-PLAY", "Live failover ${action.from + 1}->${action.to + 1}/${variants.size} code=${failure.errorCodeName}")
                     Toast.makeText(context, AppStrings.tr(
-                        appLanguage,
+                        prefs.appLanguage,
                         "${fromLabel}播放失败，正在切换至${nextVariant.qualityLabel}",
                         "Could not play $fromLabel. Switching to ${nextVariant.qualityLabel}.",
                     ), Toast.LENGTH_SHORT).show()
@@ -2040,18 +1842,18 @@ fun VideoPlayerScreen(
     }
 
     // 相邻频道实验预热
-    val urlsForPrewarm = remember(channelGroups, zapPreconnectEnabled, multicastPrewarmEnabled) {
-        if (zapPreconnectEnabled || multicastPrewarmEnabled) channelGroups.map { it.variants.firstOrNull()?.channel?.url.orEmpty() }
+    val urlsForPrewarm = remember(channelGroups, prefs.zapPreconnectEnabled, prefs.multicastPrewarmEnabled) {
+        if (prefs.zapPreconnectEnabled || prefs.multicastPrewarmEnabled) channelGroups.map { it.variants.firstOrNull()?.channel?.url.orEmpty() }
         else emptyList()
     }
-    LaunchedEffect(urlsForPrewarm, zapPreconnectEnabled, multicastPrewarmEnabled, drawerOpen, firstFrameRendered, currentGroupIndex) {
+    LaunchedEffect(urlsForPrewarm, prefs.zapPreconnectEnabled, prefs.multicastPrewarmEnabled, drawerOpen, firstFrameRendered, currentGroupIndex) {
         val urls = urlsForPrewarm
         if (urls.isEmpty()) return@LaunchedEffect
         val idle = firstFrameRendered && !drawerOpen
-        if (zapPreconnectEnabled) {
+        if (prefs.zapPreconnectEnabled) {
             ZapPreconnect.warmNeighbours(context, urls, currentGroupIndex, drawerOpen, idle)
         }
-        if (multicastPrewarmEnabled) {
+        if (prefs.multicastPrewarmEnabled) {
             MulticastPrewarm.warmNeighbour(context, urls, currentGroupIndex, drawerOpen, idle)
         }
     }
@@ -2061,7 +1863,7 @@ fun VideoPlayerScreen(
         AutoUpdateScheduler.events.collect { message ->
             AutoUpdateScheduler.clearReplayedEvent()
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            autoUpdateTick++
+            prefs.autoUpdateTick++
         }
     }
 
@@ -2085,7 +1887,7 @@ fun VideoPlayerScreen(
             BackgroundSourceUpdater.resolveOrDetectEpgSource(context)
         }
         if (epgSource.isNotBlank()) {
-            epgSourceConfigured = true
+            prefs.epgSourceConfigured = true
             withTimeoutOrNull(ColdStartPolicy.EPG_CACHE_FALLBACK_MS) {
                 snapshotFlow { firstFrameRendered }.first { it }
             }
@@ -2115,7 +1917,7 @@ fun VideoPlayerScreen(
             else -> emptyList()
         }
     }
-    LaunchedEffect(epgData, epgVersion, nowMillis, guideGroups, epgOffsetMinutes) {
+    LaunchedEffect(epgData, epgVersion, nowMillis, guideGroups, prefs.epgOffsetMinutes) {
         if (guideGroups.isEmpty()) return@LaunchedEffect
         val data = epgData
         if (data == null || guideGroups.isEmpty()) {
@@ -2123,7 +1925,7 @@ fun VideoPlayerScreen(
             return@LaunchedEffect
         }
         val queryNow = System.currentTimeMillis()
-        val offsetMs = epgOffsetMinutes.toLong() * 60_000L
+        val offsetMs = prefs.epgOffsetMinutes.toLong() * 60_000L
         val shiftedNow = queryNow - offsetMs
         val map = withContext(Dispatchers.IO) {
             if (EpgRepository.isSqlBacked(data)) {
@@ -2157,7 +1959,7 @@ fun VideoPlayerScreen(
         nowProgramByUrl = map
     }
 
-    val epgProgramProvider: (suspend (Channel) -> List<EpgProgram>)? = remember(epgData, epgVersion, epgOffsetMinutes) {
+    val epgProgramProvider: (suspend (Channel) -> List<EpgProgram>)? = remember(epgData, epgVersion, prefs.epgOffsetMinutes) {
         val d = epgData
         if (d != null && EpgRepository.isSqlBacked(d)) {
             { ch -> withContext(Dispatchers.IO) { EpgSqlStore.queryChannelPrograms(context, ch) } }
@@ -2207,7 +2009,7 @@ fun VideoPlayerScreen(
         startPlayback(MediaPlaybackRequest(channel))
         Prefs.setLastChannel(context, channel.url, channel.title)
         recordRecentChannel(group, groupIndex + 1, variantIndex)
-        if (logoLoadEnabled && channelGroups.isNotEmpty()) {
+        if (prefs.logoLoadEnabled && channelGroups.isNotEmpty()) {
             val adjacentLogos = buildAdjacentLogoUrls(channelGroups, groupIndex)
             if (adjacentLogos.isNotEmpty()) {
                 scope.launch {
@@ -2281,44 +2083,20 @@ fun VideoPlayerScreen(
 
     fun applyAudioOverride(groupIndex: Int, trackIndex: Int) {
         val p = player ?: return
-        val builder = p.trackSelectionParameters.buildUpon()
-        if (groupIndex < 0) {
-            builder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
-            audioOverrideGroup = -1
-            audioOverrideTrack = -1
-        } else {
-            val group = p.currentTracks.groups.getOrNull(groupIndex) ?: return
-            if (group.type != C.TRACK_TYPE_AUDIO || trackIndex !in 0 until group.length || !group.isTrackSupported(trackIndex)) return
-            builder.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
-            audioOverrideGroup = groupIndex
-            audioOverrideTrack = trackIndex
+        PlayerTrackHelper.applyAudioOverride(p, groupIndex, trackIndex)?.let { (g, t) ->
+            audioOverrideGroup = g
+            audioOverrideTrack = t
         }
-        p.trackSelectionParameters = builder.build()
     }
 
     fun applySubtitleOverride(item: SubtitleTrackUi.Item) {
         val p = player ?: return
-        val builder = p.trackSelectionParameters.buildUpon()
-        if (item.isOff) {
-            builder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            subtitleDisabled = true
-            subtitleOverrideGroup = -1
-            subtitleOverrideTrack = -1
-        } else {
-            val group = p.currentTracks.groups.getOrNull(item.groupIndex) ?: return
-            if (group.type != C.TRACK_TYPE_TEXT || item.trackIndex !in 0 until group.length || !group.isTrackSupported(item.trackIndex)) return
-            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, item.trackIndex))
-            subtitleDisabled = false
-            subtitleOverrideGroup = item.groupIndex
-            subtitleOverrideTrack = item.trackIndex
+        PlayerTrackHelper.applySubtitleOverride(p, item)?.let { sel ->
+            subtitleDisabled = sel.disabled
+            subtitleOverrideGroup = sel.overrideGroup
+            subtitleOverrideTrack = sel.overrideTrack
         }
-        p.trackSelectionParameters = builder.build()
     }
-
-    fun formatPipLabel(ch: Channel): String =
-        "${ch.title} · ${AppStrings.tr(appLanguage, "→ 切换", "→ Swap")}"
 
     fun enterInAppPip() {
         val gs = channelGroups
@@ -2331,44 +2109,27 @@ fun VideoPlayerScreen(
         pipPlayer = null
         runCatching { prev?.release() }
 
-        // 优先挑选上一观看或相邻不同频道作为画中画，避免同台重复建连触发单连接账号 403 或抢占单播 UDP 端口
-        val pipCandidate = RecentChannels.previousResolved(recentEntries, gs, gs[gIdx].key)
-            ?.takeIf { it.groupIndex != gIdx }
-            ?.let { gs.getOrNull(it.groupIndex)?.defaultChannel }
-            ?.takeIf { it.url != liveCh.url }
-            ?: if (gs.size >= 2) gs[(gIdx + 1) % gs.size].defaultChannel else liveCh
-
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 6000, 500, 1000)
-            .build()
-        val renderersFactory = JingcaiRenderersFactory(context, softVideo = false)
-            .setEnableDecoderFallback(true)
-        val p = ExoPlayer.Builder(context, renderersFactory)
-            .setLoadControl(loadControl)
-            .setAudioAttributes(AudioAttributes.DEFAULT, false)
-            .build()
-        p.addListener(object : Player.Listener {
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                if (pipPlayer === p) {
-                    exitInAppPip()
-                    Toast.makeText(
-                        context,
-                        AppStrings.tr(appLanguage, "设备解码通道不足或流异常，已退出画中画", "Decoder busy or stream failed, exited PiP"),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
+        val pipCandidate = PlayerPipHelper.selectPipCandidate(gs, gIdx, liveCh, recentEntries)
+        val p = PlayerPipHelper.createAuxiliaryPlayer(context) { failedPlayer, _ ->
+            if (pipPlayer === failedPlayer) {
+                exitInAppPip()
+                Toast.makeText(
+                    context,
+                    AppStrings.tr(prefs.appLanguage, "设备解码通道不足或流异常，已退出画中画", "Decoder busy or stream failed, exited PiP"),
+                    Toast.LENGTH_SHORT,
+                ).show()
             }
-        })
+        }
         pipPlayer = p
         pipChannel = pipCandidate
         pipView.player = p
-        playback.pipLabelView?.text = formatPipLabel(pipCandidate)
+        playback.pipLabelView?.text = PlayerPipHelper.formatLabel(pipCandidate, prefs.appLanguage)
         playback.pipContainerView?.visibility = View.VISIBLE
         StreamPlayback.prepareAuxiliaryMutedPlayer(p, context, pipCandidate)
         uiController.hideInfoCard()
         Toast.makeText(
             context,
-            AppStrings.tr(appLanguage, "画中画已开启：可换台双看，右键互换，双击返回退出", "PiP active: zap to second channel, Right to swap, 2x Back to exit"),
+            AppStrings.tr(prefs.appLanguage, "画中画已开启：可换台双看，右键互换，双击返回退出", "PiP active: zap to second channel, Right to swap, 2x Back to exit"),
             Toast.LENGTH_SHORT,
         ).show()
     }
@@ -2381,21 +2142,21 @@ fun VideoPlayerScreen(
         val oldMainG = live.groupIndex
         val oldMainCh = live.channel ?: return false
         val (oldPipG, oldPipV) = ChannelGrouper.positionOfLine(gs, oldPipCh) ?: run {
-            Toast.makeText(context, AppStrings.tr(appLanguage, "小窗频道源已从列表移除", "PiP stream is no longer listed"), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, AppStrings.tr(prefs.appLanguage, "小窗频道源已从列表移除", "PiP stream is no longer listed"), Toast.LENGTH_SHORT).show()
             return true
         }
         if (oldMainG !in gs.indices) return false
         if (oldMainG == oldPipG && oldMainCh.url == oldPipCh.url) {
             Toast.makeText(
                 context,
-                AppStrings.tr(appLanguage, "请先换台到第二个频道后再按右键切换", "Zap to another channel before swapping"),
+                AppStrings.tr(prefs.appLanguage, "请先换台到第二个频道后再按右键切换", "Zap to another channel before swapping"),
                 Toast.LENGTH_SHORT,
             ).show()
             return true
         }
         p.stop()
         pipChannel = oldMainCh
-        playback.pipLabelView?.text = formatPipLabel(oldMainCh)
+        playback.pipLabelView?.text = PlayerPipHelper.formatLabel(oldMainCh, prefs.appLanguage)
         playGroupVariant(oldPipG, oldPipV)
         uiController.showInfoCard(focused = false)
         StreamPlayback.prepareAuxiliaryMutedPlayer(p, context, oldMainCh)
@@ -2405,117 +2166,25 @@ fun VideoPlayerScreen(
     val currentChannelAspectKey = remember(playingGroup, currentChannel) {
         currentChannel?.let { ChannelGrouper.channelIdentityKey(it) } ?: playingGroup?.key
     }
-    val channelAspectOverride = remember(currentChannelAspectKey, channelAspectVersion, videoAspectMode) {
+    val channelAspectOverride = remember(currentChannelAspectKey, prefs.channelAspectVersion, prefs.videoAspectMode) {
         currentChannelAspectKey?.let { Prefs.getChannelAspectMode(context, it) }
     }
-    val effectiveAspectMode = channelAspectOverride ?: videoAspectMode
+    val effectiveAspectMode = channelAspectOverride ?: prefs.videoAspectMode
     LaunchedEffect(effectiveAspectMode) { playerView.resizeMode = effectiveAspectMode.resizeModeValue }
 
-    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, appLanguage, inAppPipActive, audioOnlyMode, favoriteUrls, currentChannel, catchupRequest) {
-        buildList {
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.SEARCH,
-                    label = AppStrings.tr(appLanguage, "搜台", "Search"),
-                    description = AppStrings.tr(appLanguage, "按拼音首字母 / 台名搜索频道", "Search channels"),
-                )
-            )
-            if (catchupRequest != null || CatchupHelper.supportsCatchup(currentChannel)) {
-                val activeTimeshift = catchupRequest != null
-                add(
-                    InfoCardQuickAction(
-                        id = InfoCardQuickActionId.TIMESHIFT,
-                        label = if (activeTimeshift) {
-                            AppStrings.tr(appLanguage, "回直播", "Live")
-                        } else {
-                            AppStrings.tr(appLanguage, "时移", "Shift")
-                        },
-                        description = if (activeTimeshift) {
-                            AppStrings.tr(appLanguage, "返回当前直播", "Return to live")
-                        } else {
-                            AppStrings.tr(appLanguage, "直播时移（左右键拖进度）", "Live timeshift (Left/Right to scrub)")
-                        },
-                        active = activeTimeshift,
-                    )
-                )
-            }
-            val isFav = currentChannel?.url?.let { it in favoriteUrls } == true
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.FAVORITE,
-                    label = if (isFav) AppStrings.tr(appLanguage, "已收藏", "Fav") else AppStrings.tr(appLanguage, "收藏", "Fav"),
-                    description = AppStrings.tr(appLanguage, "收藏/取消收藏当前频道", "Toggle favorite"),
-                    active = isFav,
-                )
-            )
-            val variantCount = playingGroup?.variants?.size ?: 0
-            val sourceLabel = InfoCardPolicy.sourceQuickActionLabel(
-                variantIndex = playingVariantIndex,
-                variantCount = variantCount,
-                lang = appLanguage,
-            )
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.SOURCE,
-                    label = sourceLabel,
-                    description = AppStrings.tr(appLanguage, "切换当前频道源", "Switch source"),
-                )
-            )
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.ASPECT,
-                    label = effectiveAspectMode.shortLabel(appLanguage),
-                    description = AppStrings.tr(
-                        appLanguage,
-                        "本台画面比例：${effectiveAspectMode.localizedLabel(appLanguage)}",
-                        "Channel aspect: ${effectiveAspectMode.localizedLabel(appLanguage)}",
-                    ),
-                    active = channelAspectOverride != null,
-                )
-            )
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.AUDIO,
-                    label = AppStrings.tr(appLanguage, "音轨", "Audio"),
-                )
-            )
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.AUDIO_ONLY,
-                    label = if (audioOnlyMode) {
-                        AppStrings.tr(appLanguage, "开画面", "Video On")
-                    } else {
-                        AppStrings.tr(appLanguage, "纯音频", "Audio Only")
-                    },
-                    description = AppStrings.tr(appLanguage, "关闭视频解码仅听音频", "Disable video track (audio only)"),
-                    active = audioOnlyMode,
-                )
-            )
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.SUBTITLE,
-                    label = AppStrings.tr(appLanguage, "字幕", "Subtitles"),
-                )
-            )
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.PIP,
-                    label = if (inAppPipActive) {
-                        AppStrings.tr(appLanguage, "退出多画面", "Exit Multi")
-                    } else {
-                        AppStrings.tr(appLanguage, "多画面", "Multi-view")
-                    },
-                    description = AppStrings.tr(appLanguage, "应用内双台多画面", "In-app dual-channel multi-view"),
-                    active = inAppPipActive,
-                )
-            )
-            add(
-                InfoCardQuickAction(
-                    id = InfoCardQuickActionId.SETTINGS,
-                    label = AppStrings.tr(appLanguage, "设置", "Settings"),
-                )
-            )
-        }
+    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, prefs.appLanguage, inAppPipActive, audioOnlyMode, prefs.favoriteUrls, currentChannel, catchupRequest) {
+        buildBannerQuickActions(
+            playingGroup = playingGroup,
+            playingVariantIndex = playingVariantIndex,
+            effectiveAspectMode = effectiveAspectMode,
+            channelAspectOverride = channelAspectOverride,
+            appLanguage = prefs.appLanguage,
+            inAppPipActive = inAppPipActive,
+            audioOnlyMode = audioOnlyMode,
+            favoriteUrls = prefs.favoriteUrls,
+            currentChannel = currentChannel,
+            catchupRequest = catchupRequest,
+        )
     }
 
     fun returnFromCatchupToLive(req: CatchupPlayRequest): Boolean {
@@ -2537,7 +2206,7 @@ fun VideoPlayerScreen(
             channel = channel,
             targetMs = nowMs - initialOffsetMs.coerceAtLeast(10_000L),
             nowMs = nowMs,
-            lang = appLanguage,
+            lang = prefs.appLanguage,
         ) ?: return false
         catchupServerSeekJob?.cancel()
         pendingCatchupSeekPosMs = null
@@ -2565,13 +2234,13 @@ fun VideoPlayerScreen(
                         uiController.hideInfoCard()
                         Toast.makeText(
                             context,
-                            AppStrings.tr(appLanguage, "已进入时移：按左右键快进/快退，按返回键回直播", "Timeshift active: Left/Right to seek, Back for Live"),
+                            AppStrings.tr(prefs.appLanguage, "已进入时移：按左右键快进/快退，按返回键回直播", "Timeshift active: Left/Right to seek, Back for Live"),
                             Toast.LENGTH_SHORT,
                         ).show()
                     } else {
                         Toast.makeText(
                             context,
-                            AppStrings.tr(appLanguage, "当前频道不支持时移", "Timeshift not supported for this channel"),
+                            AppStrings.tr(prefs.appLanguage, "当前频道不支持时移", "Timeshift not supported for this channel"),
                             Toast.LENGTH_SHORT,
                         ).show()
                     }
@@ -2580,7 +2249,7 @@ fun VideoPlayerScreen(
             InfoCardQuickActionId.FAVORITE -> {
                 val ch = currentChannel ?: return
                 Prefs.toggleFavoriteUrl(context, ch.url)
-                favoriteUrls = Prefs.getFavoriteUrls(context)
+                prefs.favoriteUrls = Prefs.getFavoriteUrls(context)
                 uiController.noteInfoCardInteraction(promoteManual = true)
             }
             InfoCardQuickActionId.SOURCE -> uiController.openQualityDialog(playingGroupIndex)
@@ -2588,19 +2257,19 @@ fun VideoPlayerScreen(
                 val next = effectiveAspectMode.next()
                 val chKey = currentChannelAspectKey
                 if (!chKey.isNullOrBlank()) {
-                    Prefs.setChannelAspectMode(context, chKey, if (next == videoAspectMode) null else next)
-                    channelAspectVersion++
+                    Prefs.setChannelAspectMode(context, chKey, if (next == prefs.videoAspectMode) null else next)
+                    prefs.channelAspectVersion++
                     Toast.makeText(
                         context,
-                        if (next == videoAspectMode) {
-                            AppStrings.tr(appLanguage, "本台画面比例：跟随全局默认（${next.localizedLabel(appLanguage)}）", "Channel aspect: Global default (${next.localizedLabel(appLanguage)})")
+                        if (next == prefs.videoAspectMode) {
+                            AppStrings.tr(prefs.appLanguage, "本台画面比例：跟随全局默认（${next.localizedLabel(prefs.appLanguage)}）", "Channel aspect: Global default (${next.localizedLabel(prefs.appLanguage)})")
                         } else {
-                            AppStrings.tr(appLanguage, "本台画面比例：${next.localizedLabel(appLanguage)}", "Channel aspect: ${next.localizedLabel(appLanguage)}")
+                            AppStrings.tr(prefs.appLanguage, "本台画面比例：${next.localizedLabel(prefs.appLanguage)}", "Channel aspect: ${next.localizedLabel(prefs.appLanguage)}")
                         },
                         Toast.LENGTH_SHORT,
                     ).show()
                 } else {
-                    videoAspectMode = next
+                    prefs.videoAspectMode = next
                     Prefs.setVideoAspectMode(context, next)
                 }
                 uiController.noteInfoCardInteraction(promoteManual = true)
@@ -2614,8 +2283,8 @@ fun VideoPlayerScreen(
                 uiController.noteInfoCardInteraction(promoteManual = true)
                 Toast.makeText(
                     context,
-                    if (next) AppStrings.tr(appLanguage, "已进入纯音频模式（再点恢复画面）", "Audio-only mode enabled")
-                    else AppStrings.tr(appLanguage, "已恢复视频画面", "Video playback restored"),
+                    if (next) AppStrings.tr(prefs.appLanguage, "已进入纯音频模式（再点恢复画面）", "Audio-only mode enabled")
+                    else AppStrings.tr(prefs.appLanguage, "已恢复视频画面", "Video playback restored"),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -2763,142 +2432,53 @@ fun VideoPlayerScreen(
         return true
     }
 
-    // 注册 Activity 回调（使用 rememberUpdatedState 保证始终读到最新状态，避免频繁 Dispose）
-    val latestPlayGroupAuto = rememberUpdatedState(::playGroupAuto)
-    val latestPlayLast = rememberUpdatedState(::playLastChannel)
-    val latestChannelGroups = rememberUpdatedState(channelGroups)
-    val latestCurrentGroupIdx = rememberUpdatedState(currentGroupIndex)
-    val latestCatchupReq = rememberUpdatedState(catchupRequest)
-    val latestCatchupSeek = rememberUpdatedState(::handleCatchupSeek)
-    val latestReturnToLive = rememberUpdatedState(::returnFromCatchupToLive)
-    val latestCardRecent = rememberUpdatedState(cardRecentItems)
-    val latestQuickActions = rememberUpdatedState(cardQuickActions)
-    val latestTriggerQuickAction = rememberUpdatedState<(InfoCardQuickActionId) -> Unit> { triggerQuickAction(it) }
-    val latestSwapPip = rememberUpdatedState<() -> Boolean> { swapInAppPip() }
-    val latestExitPip = rememberUpdatedState<() -> Unit> { exitInAppPip() }
-    val latestInfoOkMode = rememberUpdatedState(infoOkMode)
-    val latestSeekOverlay = rememberUpdatedState(isSeekOverlayVisible)
-
-    DisposableEffect(Unit) {
-        playback.setOnSwapPip { latestSwapPip.value() }
-        playback.setOnExitPip { latestExitPip.value() }
-        playback.setOnExtraBack { false }
-        playback.setOnNumberJump { number ->
-            val gs = latestChannelGroups.value
-            if (number !in 1..gs.size) false else {
-                latestPlayGroupAuto.value(number - 1)
-                if (Prefs.isShowInfoOnZap(context)) uiController.showInfoCard(focused = false)
-                true
-            }
-        }
-        playback.setOnDigitMatchJump { matchIndex ->
-            val gs = latestChannelGroups.value
-            val matches = DigitOsdPolicy.matchChannels(uiController.currentDigits.digits, gs, limit = 6)
-            val chosen = matches.getOrNull(matchIndex) ?: return@setOnDigitMatchJump false
-            if (chosen.groupIndex !in gs.indices) return@setOnDigitMatchJump false
-            latestPlayGroupAuto.value(chosen.groupIndex)
-            if (Prefs.isShowInfoOnZap(context)) uiController.showInfoCard(focused = false)
-            true
-        }
-        playback.setOnChannelStep { direction ->
-            val gs = latestChannelGroups.value
-            if (gs.size < 2 || uiController.isBlockingOverlayOpen) return@setOnChannelStep false
-            val nextIdx = ((latestCurrentGroupIdx.value + direction) % gs.size + gs.size) % gs.size
-            latestPlayGroupAuto.value(nextIdx)
-            if (Prefs.isShowInfoOnZap(context)) uiController.showInfoCard(focused = false)
-            true
-        }
-        playback.setOnPlayLastChannel { latestPlayLast.value() }
-        playback.setOnCatchupSeek { deltaMs -> latestCatchupSeek.value(deltaMs) }
-        playback.setOnReturnToLive {
-            val req = latestCatchupReq.value ?: return@setOnReturnToLive false
-            latestReturnToLive.value(req)
-        }
-        infoCard.setOpenInfoCardFromOkController {
-            val totalSlots = latestCardRecent.value.size + latestQuickActions.value.size
-            val canFocus = InfoCardPolicy.canFocusRecent(
-                recentCount = totalSlots,
-                catchup = false,
-                seekOverlayVisible = latestSeekOverlay.value,
-            )
-            val cur = uiController.currentOverlay as? PlayerOverlay.InfoCard
-            val directFocus = InfoCardPolicy.openCardFocusesDirectly(latestInfoOkMode.value) && canFocus
-            if (cur != null) {
-                if (cur.manual) {
-                    // 第二段 OK（已主动呼出 IDLE -> FOCUSED）
-                    if (!cur.focused && canFocus) uiController.focusInfoCard(0)
-                    else uiController.noteInfoCardInteraction(promoteManual = true)
-                } else {
-                    // 换台自动弹出的信息条（manual = false）：在两段式下先进入第 1 段主动菜单，不跳过第 1 段直入 FOCUSED
-                    uiController.showInfoCard(focused = directFocus, manual = true)
-                }
-            } else {
-                uiController.showInfoCard(focused = directFocus, manual = true)
-            }
-            true
-        }
-        infoCard.setInfoCardFocusedActionController { action ->
-            val items = latestCardRecent.value
-            val actions = latestQuickActions.value
-            val recentShownCount = items.size
-            val totalSlots = recentShownCount + actions.size
-            when (action) {
-                InfoCardPolicy.FocusedKeyAction.MOVE_LEFT -> uiController.moveInfoCardFocus(-1, totalSlots)
-                InfoCardPolicy.FocusedKeyAction.MOVE_RIGHT -> uiController.moveInfoCardFocus(1, totalSlots)
-                InfoCardPolicy.FocusedKeyAction.SWITCH -> {
-                    val focusIndex = (uiController.currentOverlay as? PlayerOverlay.InfoCard)?.focusIndex ?: 0
-                    val idx = InfoCardPolicy.focusTargetIndex(focusIndex, totalSlots)
-                    if (idx < recentShownCount) {
-                        InfoCardPolicy.resolveRecentTarget(items, idx)?.let { item ->
-                            uiController.noteInfoCardInteraction()
-                            if (switchToRecent(item)) uiController.focusInfoCard(0)
-                        }
-                    } else {
-                        actions.getOrNull(idx - recentShownCount)?.let { act ->
-                            latestTriggerQuickAction.value(act.id)
-                        }
-                    }
-                }
-                InfoCardPolicy.FocusedKeyAction.EXIT_FOCUS -> uiController.unfocusInfoCard()
-                InfoCardPolicy.FocusedKeyAction.NONE -> Unit
-            }
-            true
-        }
-        onDispose {
-            playback.setOnSwapPip(null)
-            playback.setOnExitPip(null)
-            playback.setOnExtraBack(null)
-            playback.setOnNumberJump(null)
-            playback.setOnChannelStep(null)
-            playback.setOnPlayLastChannel(null)
-            playback.setOnCatchupSeek(null)
-            playback.setOnReturnToLive(null)
-            infoCard.setOpenInfoCardFromOkController(null)
-            infoCard.setInfoCardFocusedActionController(null)
-        }
-    }
+    PlayerActivityCallbacksHost(
+        context = context,
+        uiController = uiController,
+        playback = playback,
+        infoCard = infoCard,
+        state = PlayerActivityWiringState(
+            channelGroups = channelGroups,
+            currentGroupIndex = currentGroupIndex,
+            catchupRequest = catchupRequest,
+            cardRecentItems = cardRecentItems,
+            cardQuickActions = cardQuickActions,
+            infoOkMode = prefs.infoOkMode,
+            isSeekOverlayVisible = isSeekOverlayVisible,
+        ),
+        callbacks = PlayerActivityWiringCallbacks(
+            playGroupAuto = ::playGroupAuto,
+            playLastChannel = ::playLastChannel,
+            handleCatchupSeek = ::handleCatchupSeek,
+            returnFromCatchupToLive = ::returnFromCatchupToLive,
+            switchToRecent = ::switchToRecent,
+            triggerQuickAction = ::triggerQuickAction,
+            swapInAppPip = ::swapInAppPip,
+            exitInAppPip = ::exitInAppPip,
+        ),
+    )
 
     // ── 抽屉数据派生（支持浏览非当前播放源时的 0ms 无感展示） ──────────────────
-    val drawerSourceId = browsingSource?.id ?: activeSourceId
-    val activeGroupConfig = remember(drawerSourceId, groupConfigsVersion) {
+    val drawerSourceId = browsingSource?.id ?: prefs.activeSourceId
+    val activeGroupConfig = remember(drawerSourceId, prefs.groupConfigsVersion) {
         val sid = drawerSourceId ?: "default"
         Prefs.getSourceGroupConfig(context, sid)
     }
-    val groups = remember(drawerChannelGroups, favoriteUrls, showFavoritesGroup, showAllChannelsGroup, activeGroupConfig) {
+    val groups = remember(drawerChannelGroups, prefs.favoriteUrls, prefs.showFavoritesGroup, prefs.showAllChannelsGroup, activeGroupConfig) {
         ChannelGrouper.sortedDrawerGroups(
             channelGroups = drawerChannelGroups,
-            favoriteUrls = favoriteUrls,
-            showFavorites = showFavoritesGroup,
-            showAll = showAllChannelsGroup,
+            favoriteUrls = prefs.favoriteUrls,
+            showFavorites = prefs.showFavoritesGroup,
+            showAll = prefs.showAllChannelsGroup,
             groupConfig = activeGroupConfig,
         )
     }
     val allNumberedChannels = remember(drawerChannelGroups) { ChannelGrouper.numberedDisplayChannels(drawerChannelGroups) }
-    val filteredChannels = remember(drawerChannelGroups, selectedGroup, favoriteUrls, allNumberedChannels) {
+    val filteredChannels = remember(drawerChannelGroups, selectedGroup, prefs.favoriteUrls, allNumberedChannels) {
         ChannelGrouper.numberedDisplayChannelsForGroup(
             groups = drawerChannelGroups,
             groupName = selectedGroup,
-            favoriteUrls = favoriteUrls,
+            favoriteUrls = prefs.favoriteUrls,
             precomputedAll = allNumberedChannels,
         ).map { it.channel }
     }
@@ -2928,25 +2508,14 @@ fun VideoPlayerScreen(
         if (qualityLines.isNotEmpty()) latencies = SourceLatencyProber.probeAll(qualityLines)
     }
 
-    val logoCacheSummary by produceState(initialValue = "", settingsDrawerOpen, logoCacheTick, appLanguage) {
-        value = if (settingsDrawerOpen) {
-            val s = LogoLoader.stats(context)
-            if (appLanguage == AppLang.EN) {
-                "Mem ${s.memoryEntries} · Disk ${s.diskFiles} / ${s.diskBytes / 1024} KB"
-            } else {
-                "内存 ${s.memoryEntries} 条 · 磁盘 ${s.diskFiles} 个 / ${s.diskBytes / 1024} KB"
-            }
-        } else ""
-    }
-
     // 首帧后低优先级后台预热其它已启用源（仅落盘 + 内存缓存，不打断播放），让左侧多源切换达到 0ms 瞬开
     LaunchedEffect(visibleSources, firstFrameRendered) {
         if (!firstFrameRendered || visibleSources.size < 2) return@LaunchedEffect
         delay(2_500L)
         for (src in visibleSources) {
-            if (src.id == activeSourceId || src.url.isBlank()) continue
+            if (src.id == prefs.activeSourceId || src.url.isBlank()) continue
             runCatching {
-                SourcePlaylistCache.fetchAndCache(context, src, globalUserAgent, globalCustomHeaders)
+                SourcePlaylistCache.fetchAndCache(context, src, prefs.globalUserAgent, prefs.globalCustomHeaders)
             }
         }
     }
@@ -2954,7 +2523,7 @@ fun VideoPlayerScreen(
     fun syncEpgAfterSourceActivation(prevRawEpg: String, effectiveEpg: String) {
         val prevEffectiveEpg = BackgroundSourceUpdater.selectEffectiveEpgUrl(prevRawEpg, null)
         val resolvedEpg = BackgroundSourceUpdater.selectEffectiveEpgUrl(effectiveEpg, null)
-        epgSourceConfigured = true
+        prefs.epgSourceConfigured = true
         if (resolvedEpg != prevEffectiveEpg || epgData == null) {
             epgData = null
             nowProgramByUrl = emptyMap()
@@ -2969,7 +2538,7 @@ fun VideoPlayerScreen(
                         epgData = cachedEpg
                         epgVersion++
                     }
-                    if (epgUpdateOnPlaylistChange || cachedEpg == null) requestManualEpg()
+                    if (prefs.epgUpdateOnPlaylistChange || cachedEpg == null) requestManualEpg()
                 }
             }
         }
@@ -2980,7 +2549,7 @@ fun VideoPlayerScreen(
         if (source.url.isBlank()) return
         browsingSourceJob?.cancel()
         browsingSourceJob = null
-        if (source.id == activeSourceId) {
+        if (source.id == prefs.activeSourceId) {
             browsingSource = null
             browsingGroups = null
             browsingHeaderEpg = ""
@@ -3002,7 +2571,7 @@ fun VideoPlayerScreen(
         browsingSourceJob = scope.launch {
             try {
                 val loaded = if (allowNetwork) {
-                    SourcePlaylistCache.fetchAndCache(context, source, globalUserAgent, globalCustomHeaders)
+                    SourcePlaylistCache.fetchAndCache(context, source, prefs.globalUserAgent, prefs.globalCustomHeaders)
                 } else {
                     SourcePlaylistCache.loadCachedOrParse(context, source.url)
                 }
@@ -3015,7 +2584,7 @@ fun VideoPlayerScreen(
                 } else if (allowNetwork) {
                     Toast.makeText(
                         context,
-                        AppStrings.tr(appLanguage, "「${source.name}」未找到有效频道", "No channels found in \"${source.name}\""),
+                        AppStrings.tr(prefs.appLanguage, "「${source.name}」未找到有效频道", "No channels found in \"${source.name}\""),
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -3028,7 +2597,7 @@ fun VideoPlayerScreen(
                     Log.w("PlayerActivity", "browseSourceInDrawer failed: ${e.message}")
                     Toast.makeText(
                         context,
-                        AppStrings.tr(appLanguage, "加载「${source.name}」失败：${e.message ?: "网络异常"}", "Failed to load \"${source.name}\": ${e.message ?: "Network error"}"),
+                        AppStrings.tr(prefs.appLanguage, "加载「${source.name}」失败：${e.message ?: "网络异常"}", "Failed to load \"${source.name}\": ${e.message ?: "Network error"}"),
                         Toast.LENGTH_SHORT,
                     ).show()
                 }
@@ -3040,7 +2609,7 @@ fun VideoPlayerScreen(
     fun selectChannelFromDrawer(channel: Channel) {
         val targetSource = browsingSource
         val targetGroups = browsingGroups
-        if (targetSource == null || targetGroups == null || targetSource.id == activeSourceId) {
+        if (targetSource == null || targetGroups == null || targetSource.id == prefs.activeSourceId) {
             playChannel(channel)
             return
         }
@@ -3058,7 +2627,7 @@ fun VideoPlayerScreen(
         browsingSourceLoading = false
         exitInAppPip()
         channelGroups = targetGroups
-        activeSourceId = targetSource.id
+        prefs.activeSourceId = targetSource.id
         playGroupAuto(targetIdx)
         sidebarController.closeDrawer()
         uiController.closeDrawer()
@@ -3066,7 +2635,7 @@ fun VideoPlayerScreen(
             val expectedVersion = SourceStore.beginChange(context)
             val committed = SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
             withContext(Dispatchers.Main) {
-                sources = Prefs.getSources(context)
+                prefs.sources = Prefs.getSources(context)
                 if (committed) {
                     syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
                 }
@@ -3086,7 +2655,7 @@ fun VideoPlayerScreen(
         if (memHit == null) {
             Toast.makeText(
                 context,
-                AppStrings.tr(appLanguage, "正在切换播放源：${source.name}…", "Switching source: ${source.name}…"),
+                AppStrings.tr(prefs.appLanguage, "正在切换播放源：${source.name}…", "Switching source: ${source.name}…"),
                 Toast.LENGTH_SHORT,
             ).show()
         }
@@ -3100,7 +2669,7 @@ fun VideoPlayerScreen(
                     Triple(cachedEntry.groups, cachedEntry.headerEpgUrl, null as String?)
                 } else {
                     if (PlaylistSources.isLocalSourceUrl(source.url)) throw java.io.IOException("Local playlist not found")
-                    val fetched = PlaylistDownload.fetch(source.url, source.userAgent, globalUserAgent, globalCustomHeaders)
+                    val fetched = PlaylistDownload.fetch(source.url, source.userAgent, prefs.globalUserAgent, prefs.globalCustomHeaders)
                     val (g, epg) = withContext(Dispatchers.Default) {
                         val playlist = M3uParser.parsePlaylist(fetched, source.url)
                         ChannelGrouper.group(playlist.channels) to playlist.headerEpgUrl.orEmpty()
@@ -3110,7 +2679,7 @@ fun VideoPlayerScreen(
                 if (parsedGroups.isEmpty()) {
                     Toast.makeText(
                         context,
-                        AppStrings.tr(appLanguage, "「${source.name}」未找到有效频道", "No channels found in \"${source.name}\""),
+                        AppStrings.tr(prefs.appLanguage, "「${source.name}」未找到有效频道", "No channels found in \"${source.name}\""),
                         Toast.LENGTH_SHORT,
                     ).show()
                     return@launch
@@ -3124,8 +2693,8 @@ fun VideoPlayerScreen(
                 }
                 if (!committed) throw java.io.IOException("Unable to commit switched playlist")
                 SourcePlaylistCache.put(context, source.url, parsedGroups, detectedEpg)
-                sources = Prefs.getSources(context)
-                activeSourceId = source.id
+                prefs.sources = Prefs.getSources(context)
+                prefs.activeSourceId = source.id
                 browsingSource = null
                 browsingGroups = null
                 browsingHeaderEpg = ""
@@ -3149,7 +2718,7 @@ fun VideoPlayerScreen(
                 if (closeSettingsAfter) uiController.closeSettings()
                 Toast.makeText(
                     context,
-                    AppStrings.tr(appLanguage, "已切换至「${source.name}」（${parsedGroups.size} 台）", "Switched to \"${source.name}\" (${parsedGroups.size} channels)"),
+                    AppStrings.tr(prefs.appLanguage, "已切换至「${source.name}」（${parsedGroups.size} 台）", "Switched to \"${source.name}\" (${parsedGroups.size} channels)"),
                     Toast.LENGTH_SHORT,
                 ).show()
 
@@ -3170,7 +2739,7 @@ fun VideoPlayerScreen(
                 Log.w("PlayerActivity", "switchToSource failed: ${e.message}")
                 Toast.makeText(
                     context,
-                    AppStrings.tr(appLanguage, "切换「${source.name}」失败：${e.message ?: "网络异常"}", "Failed to switch \"${source.name}\": ${e.message ?: "Network error"}"),
+                    AppStrings.tr(prefs.appLanguage, "切换「${source.name}」失败：${e.message ?: "网络异常"}", "Failed to switch \"${source.name}\": ${e.message ?: "Network error"}"),
                     Toast.LENGTH_SHORT,
                 ).show()
             }
@@ -3178,165 +2747,99 @@ fun VideoPlayerScreen(
     }
 
     // ── 原生 RecyclerView 选台抽屉绑定（仅数据变化或开合时同步，翻台 0 重组） ────
-    val selectedDrawerChannel = if (currentLive.retainedOutsideList || browsingSource != null && browsingSource?.id != activeSourceId) null
+    val selectedDrawerChannel = if (currentLive.retainedOutsideList || browsingSource != null && browsingSource?.id != prefs.activeSourceId) null
         else channelGroups.getOrNull(currentGroupIndex)?.defaultChannel
     val selectedDrawerChannelUrl = selectedDrawerChannel?.url
     val selectedDrawerChannelKey = selectedDrawerChannel?.let { ChannelGrouper.channelIdentityKey(it) }
 
-    val latestSelectChannelFromDrawer = rememberUpdatedState(::selectChannelFromDrawer)
-    val latestAllChannels = rememberUpdatedState(allChannels)
-    val latestDrawerGroups = rememberUpdatedState(drawerChannelGroups)
-    val latestStartPlayback = rememberUpdatedState(::startPlayback)
-    val latestBrowseSource = rememberUpdatedState<(PlaylistSource, Boolean) -> Unit>({ src, allowNet -> browseSourceInDrawer(src, allowNet) })
-    DisposableEffect(nativeDrawer) {
-        nativeDrawer.listener = object : NativeChannelDrawerView.Listener {
-            override fun onPreviewSource(source: PlaylistSource) {
-                latestBrowseSource.value(source, false)
-            }
-            override fun onSelectSource(source: PlaylistSource) {
-                latestBrowseSource.value(source, true)
-            }
-            override fun onSelectGroup(group: String, resetFocus: Boolean) {
-                sidebarController.selectGroup(group, resetFocus = resetFocus)
-            }
-            override fun onSelectChannel(channel: Channel) {
-                latestSelectChannelFromDrawer.value(channel)
-            }
-            override fun onToggleFavorite(channel: Channel) {
-                val grp = latestDrawerGroups.value.firstOrNull { g ->
-                    g.variants.any { it.channel.url == channel.url }
-                }
-                val currentFavs = Prefs.getFavoriteUrls(context)
-                val alreadyFav = grp?.variants?.any { it.channel.url in currentFavs } ?: (channel.url in currentFavs)
-                val added = if (alreadyFav) {
-                    val toRemove = grp?.variants?.map { it.channel.url } ?: listOf(channel.url)
-                    for (u in toRemove) {
-                        if (u in Prefs.getFavoriteUrls(context)) Prefs.toggleFavoriteUrl(context, u)
+    fun playProgramFromDrawer(request: CatchupPlayRequest) {
+        catchupRetryCount = 0
+        catchupServerSeekJob?.cancel()
+        catchupServerSeekJob = null
+        pendingCatchupSeekPosMs = null
+        val targetSource = browsingSource
+        val targetGroups = browsingGroups
+        val channelsForCatchup = if (targetSource != null && targetGroups != null && targetSource.id != prefs.activeSourceId) {
+            val prevRawEpg = Prefs.getEpgSource(context)
+            val effectiveEpg = targetSource.epgUrl.ifBlank { browsingHeaderEpg }
+            browsingSourceJob?.cancel()
+            browsingSourceJob = null
+            browsingSource = null
+            browsingGroups = null
+            browsingHeaderEpg = ""
+            browsingSourceLoading = false
+            exitInAppPip()
+            channelGroups = targetGroups
+            prefs.activeSourceId = targetSource.id
+            scope.launch(Dispatchers.IO) {
+                val expectedVersion = SourceStore.beginChange(context)
+                val committed = SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
+                withContext(Dispatchers.Main) {
+                    prefs.sources = Prefs.getSources(context)
+                    if (committed) {
+                        syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
                     }
-                    false
-                } else {
-                    Prefs.toggleFavoriteUrl(context, grp?.defaultChannel?.url ?: channel.url)
-                }
-                favoriteUrls = Prefs.getFavoriteUrls(context)
-                val msg = if (added) AppStrings.tr(appLanguage, "已加入收藏夹", "Added to Favorites")
-                else AppStrings.tr(appLanguage, "已移出收藏夹", "Removed from Favorites")
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }
-            override fun onPlayProgram(request: CatchupPlayRequest) {
-                catchupRetryCount = 0
-                catchupServerSeekJob?.cancel()
-                catchupServerSeekJob = null
-                pendingCatchupSeekPosMs = null
-                val targetSource = browsingSource
-                val targetGroups = browsingGroups
-                val channelsForCatchup = if (targetSource != null && targetGroups != null && targetSource.id != activeSourceId) {
-                    val prevRawEpg = Prefs.getEpgSource(context)
-                    val effectiveEpg = targetSource.epgUrl.ifBlank { browsingHeaderEpg }
-                    browsingSourceJob?.cancel()
-                    browsingSourceJob = null
-                    browsingSource = null
-                    browsingGroups = null
-                    browsingHeaderEpg = ""
-                    browsingSourceLoading = false
-                    exitInAppPip()
-                    channelGroups = targetGroups
-                    activeSourceId = targetSource.id
-                    scope.launch(Dispatchers.IO) {
-                        val expectedVersion = SourceStore.beginChange(context)
-                        val committed = SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
-                        withContext(Dispatchers.Main) {
-                            sources = Prefs.getSources(context)
-                            if (committed) {
-                                syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
-                            }
-                        }
-                    }
-                    ChannelGrouper.allChannels(targetGroups)
-                } else {
-                    latestAllChannels.value
-                }
-                val bound = PlaybackIntent.catchup(channelsForCatchup, request, playbackIntent.request)
-                if (bound != null) {
-                    playbackIntent.beginSelection()
-                    catchupRequest = request
-                    latestStartPlayback.value(bound, true)
-                    sidebarController.closeDrawer()
-                    uiController.closeDrawer()
                 }
             }
-            override fun onClose() {
-                sidebarController.closeDrawer()
-                uiController.closeDrawer()
-            }
-            override fun onActiveColumnChanged(column: DrawerColumn) {
-                sidebarController.setActiveColumn(column)
-            }
-            override fun onFocusedChannelChanged(url: String) {
-                sidebarController.focusChannel(url)
-            }
+            ChannelGrouper.allChannels(targetGroups)
+        } else {
+            allChannels
         }
-        onDispose { nativeDrawer.listener = null }
+        val bound = PlaybackIntent.catchup(channelsForCatchup, request, playbackIntent.request)
+        if (bound != null) {
+            playbackIntent.beginSelection()
+            catchupRequest = request
+            startPlayback(bound, true)
+            sidebarController.closeDrawer()
+            uiController.closeDrawer()
+        }
     }
 
-    LaunchedEffect(
-        visibleSources,
-        activeSourceId,
-        drawerSourceId,
-        browsingSourceLoading,
-        groups,
-        selectedGroup,
-        filteredChannels,
-        channelNumbersMap,
-        selectedDrawerChannelUrl,
-        selectedDrawerChannelKey,
-        nowProgramByUrl,
-        epgData,
-        epgVersion,
-        epgOffsetMinutes,
-        epgProgramProvider,
-        epgSourceConfigured,
-        epgLoadFailed,
-        uiScale,
-        uiTransparencyPct,
-        appLanguage,
-        drawerOpen,
-        favoriteUrls,
-    ) {
-        nativeDrawer.updateSnapshot(
-            NativeChannelDrawerView.Snapshot(
-                sources = visibleSources,
-                activeSourceId = activeSourceId,
-                browsingSourceId = drawerSourceId,
-                sourceLoading = browsingSourceLoading,
-                groups = groups,
-                selectedGroup = selectedGroup,
-                channels = filteredChannels,
-                channelNumbers = channelNumbersMap,
-                selectedChannelUrl = selectedDrawerChannelUrl,
-                selectedChannelKey = selectedDrawerChannelKey,
-                nowProgramByChannelUrl = nowProgramByUrl,
-                epgData = epgData,
-                epgVersion = epgVersion,
-                epgOffsetMinutes = epgOffsetMinutes,
-                epgProgramProvider = epgProgramProvider,
-                epgSourceConfigured = epgSourceConfigured,
-                epgLoadFailed = epgLoadFailed,
-                initialFocusUrl = sidebarController.lastFocusedUrlFor(selectedGroup),
-                uiScale = uiScale,
-                uiTransparencyPct = uiTransparencyPct,
-                lang = appLanguage,
-                favoriteUrls = favoriteUrls,
-            )
-        )
-        nativeDrawer.setOpen(drawerOpen)
-    }
+    PlayerDrawerBindingHost(
+        context = context,
+        nativeDrawer = nativeDrawer,
+        sidebarController = sidebarController,
+        uiController = uiController,
+        prefs = prefs,
+        drawerGroups = drawerChannelGroups,
+        snapshot = NativeChannelDrawerView.Snapshot(
+            sources = visibleSources,
+            activeSourceId = prefs.activeSourceId,
+            browsingSourceId = drawerSourceId,
+            sourceLoading = browsingSourceLoading,
+            groups = groups,
+            selectedGroup = selectedGroup,
+            channels = filteredChannels,
+            channelNumbers = channelNumbersMap,
+            selectedChannelUrl = selectedDrawerChannelUrl,
+            selectedChannelKey = selectedDrawerChannelKey,
+            nowProgramByChannelUrl = nowProgramByUrl,
+            epgData = epgData,
+            epgVersion = epgVersion,
+            epgOffsetMinutes = prefs.epgOffsetMinutes,
+            epgProgramProvider = epgProgramProvider,
+            epgSourceConfigured = prefs.epgSourceConfigured,
+            epgLoadFailed = epgLoadFailed,
+            initialFocusUrl = sidebarController.lastFocusedUrlFor(selectedGroup),
+            uiScale = prefs.uiScale,
+            uiTransparencyPct = prefs.uiTransparencyPct,
+            lang = prefs.appLanguage,
+            favoriteUrls = prefs.favoriteUrls,
+        ),
+        drawerOpen = drawerOpen,
+        callbacks = PlayerDrawerCallbacks(
+            onBrowseSource = ::browseSourceInDrawer,
+            onSelectChannel = ::selectChannelFromDrawer,
+            onPlayProgram = ::playProgramFromDrawer,
+        ),
+    )
 
     // ── UI 渲染层 ────────────────────────────────────────────────────────────
     PlayerLayers {
         val digitOsd by uiController.digitOsd.collectAsState()
-        if (showClockInPlayer && !playback.isInPipMode && !digitOsd.visible && !(inAppPipActive && drawerOpen)) {
+        if (prefs.showClockInPlayer && !playback.isInPipMode && !digitOsd.visible && !(inAppPipActive && drawerOpen)) {
             PlayerClockOverlay(
-                textScale = uiScale.textScale,
+                textScale = prefs.uiScale.textScale,
                 modifier = Modifier
                     .align(if (inAppPipActive) Alignment.TopStart else Alignment.TopEnd)
                     .padding(
@@ -3347,10 +2850,10 @@ fun VideoPlayerScreen(
             )
         }
 
-        if (perfHudEnabled && !playback.isInPipMode && !drawerOpen && !searchDialogOpen) {
+        if (prefs.perfHudEnabled && !playback.isInPipMode && !drawerOpen && !searchDialogOpen) {
             PlayerPerfHudOverlay(
                 player = player,
-                lang = appLanguage,
+                lang = prefs.appLanguage,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(top = 18.dp, start = 24.dp),
@@ -3368,29 +2871,8 @@ fun VideoPlayerScreen(
                 ),
         )
 
-        val audioSummaryText = remember(audioTracks, audioOverrideGroup, audioOverrideTrack, appLanguage) {
-            AudioTrackUi.summary(audioTracks, audioOverrideGroup, audioOverrideTrack, appLanguage)
-        }
-        LaunchedEffect(settingsDrawerOpen) {
-            if (!settingsDrawerOpen) {
-                settingsNotice = null
-                if (inlineUpdateState is InlineUpdateState.UpToDate || inlineUpdateState is InlineUpdateState.Failed) {
-                    inlineUpdateState = InlineUpdateState.Idle
-                }
-            }
-        }
-
-        val lastUpdateSummary = remember(settingsDrawerOpen, autoUpdateTick, appLanguage) {
-            if (!settingsDrawerOpen) "" else {
-                val now = System.currentTimeMillis()
-                val epg = AutoUpdateConfig.lastSuccessLabel(Prefs.getLastEpgUpdateTime(context), now, appLanguage)
-                val pl = AutoUpdateConfig.lastSuccessLabel(Prefs.getPlaylistLastSuccess(context), now, appLanguage)
-                if (appLanguage == AppLang.EN) {
-                    "Last updated: Playlist $pl · EPG $epg"
-                } else {
-                    "上次更新：播放列表 $pl · EPG $epg"
-                }
-            }
+        val audioSummaryText = remember(audioTracks, audioOverrideGroup, audioOverrideTrack, prefs.appLanguage) {
+            AudioTrackUi.summary(audioTracks, audioOverrideGroup, audioOverrideTrack, prefs.appLanguage)
         }
 
         fun handleWebStateSynced() {
@@ -3401,15 +2883,15 @@ fun VideoPlayerScreen(
                 streamWillFlush = false,
                 forceBindingsNotify = true,
             )
-            notifySettings(AppStrings.tr(snap.appLanguage, "已同步手机端配置", "Synced WebUI settings"))
+            prefs.notifySettings(AppStrings.tr(snap.appLanguage, "已同步手机端配置", "Synced WebUI settings"))
         }
 
         fun handleWebPushSource(live: String, epg: String) {
-            sources = Prefs.getSources(context)
-            activeSourceId = Prefs.getActiveSourceId(context)
-            val existingIds = sources.map { it.id }.toSet()
-            val pushed = sources.firstOrNull { it.url == live }
-                ?: sources.firstOrNull { it.id == activeSourceId }
+            prefs.sources = Prefs.getSources(context)
+            prefs.activeSourceId = Prefs.getActiveSourceId(context)
+            val existingIds = prefs.sources.map { it.id }.toSet()
+            val pushed = prefs.sources.firstOrNull { it.url == live }
+                ?: prefs.sources.firstOrNull { it.id == prefs.activeSourceId }
                 ?: PlaylistSource(
                     id = PlaylistSources.newId(live, existingIds),
                     name = PlaylistSources.defaultNameForUrl(live),
@@ -3421,7 +2903,7 @@ fun VideoPlayerScreen(
             } else {
                 AutoUpdateScheduler.refreshNow(context, playlist = true, epg = epg.isNotBlank())
             }
-            notifySettings(AppStrings.tr(appLanguage, "已接收手机推送播放源", "Received WebUI playlist"))
+            prefs.notifySettings(AppStrings.tr(prefs.appLanguage, "已接收手机推送播放源", "Received WebUI playlist"))
         }
 
         fun handleWebPlayChannel(targetUrl: String) {
@@ -3432,823 +2914,16 @@ fun VideoPlayerScreen(
             }
         }
 
-        val settingsState: @Composable () -> SettingsUiState = {
-            SettingsUiState(
-                visible = settingsDrawerOpen,
-                page = settingsOverlay?.page,
-                picker = settingsOverlay?.picker,
-                rootFocusIndex = settingsOverlay?.rootFocusIndex ?: 0,
-                language = appLanguage,
-                uiScale = uiScale,
-                infoOkMode = infoOkMode,
-                playbackBufferMin = playbackBufferMin,
-                qualityMenuEnabled = playingGroup?.variants?.size?.let { it > 1 } == true,
-                recentCount = recentEntries.size,
-                logoCacheSummary = logoCacheSummary,
-                logoPrefetchEnabled = logoPrefetchEnabled,
-                logoLoadEnabled = logoLoadEnabled,
-                audioSummary = audioSummaryText,
-                audioEntryLabel = AudioTrackUi.entryLabel(audioTracks, appLanguage),
-                audioSelectable = AudioTrackUi.canSelect(audioTracks),
-                zapPreconnectEnabled = zapPreconnectEnabled,
-                multicastPrewarmEnabled = multicastPrewarmEnabled,
-                jingcaiExperiment = jingcaiExperiment,
-                remoteBindings = remoteCbs.remoteBindings,
-                remoteDigits = remoteHabits.digits,
-                captureRequest = captureRequest,
-                autoUpdatePlaylist = autoUpdatePlaylist,
-                autoUpdateEpg = autoUpdateEpg,
-                lastUpdateSummary = lastUpdateSummary,
-                sources = sources,
-                activeSourceId = activeSourceId,
-                globalUserAgent = globalUserAgent,
-                globalCustomHeaders = globalCustomHeaders,
-                autoCheckUpdate = autoCheckUpdate,
-                updateState = inlineUpdateState,
-                notice = settingsNotice,
-                autoStartOnBoot = autoStartOnBoot,
-                resumeLastChannel = resumeLastChannel,
-                homePipEnabled = homePipEnabled,
-                doubleBackExitEnabled = doubleBackExitEnabled,
-                epgRetentionDays = epgRetentionDays,
-                epgUpdateOnPlaylistChange = epgUpdateOnPlaylistChange,
-                uiTransparencyPct = uiTransparencyPct,
-                infoPanelTimeoutSec = infoPanelTimeoutSec,
-                showInfoOnZap = showInfoOnZap,
-                showClockInPlayer = showClockInPlayer,
-                showExactResolution = showExactResolution,
-                showFavoritesGroup = showFavoritesGroup,
-                showAllChannelsGroup = showAllChannelsGroup,
-                videoDecoderMode = videoDecoderMode,
-                videoAspectMode = videoAspectMode,
-                perfHudEnabled = perfHudEnabled,
-                rebuildOn4kZap = rebuildOn4kZap,
-                defaultSubtitlesEnabled = defaultSubtitlesEnabled,
-                subtitlePreferredLang = subtitlePreferredLang,
-                allGroupNames = remember(channelGroups) { ChannelGrouper.allRawGroupNames(channelGroups) },
-                activeGroupConfig = activeGroupConfig,
-                ipStackPreference = ipStackPreference,
-                dnsMode = dnsMode,
-                epgOffsetMinutes = epgOffsetMinutes,
-                currentChannelTitle = playingGroup?.displayTitle ?: currentChannel?.title.orEmpty(),
-                channelDecoderOverride = remember(currentChannel, channelGroups, channelDecoderVersion) {
-                    Prefs.getChannelDecoderOverride(context, resolveChannelDecoderKey(currentChannel))
-                },
-                autoFrameRateEnabled = autoFrameRateEnabled,
-                audioOutputRoute = audioOutputRoute,
-                audioPassthroughMode = audioPassthroughMode,
-                audioDecoderMode = audioDecoderMode,
-                audioBoostPct = audioBoostPct,
-                audioDelayMs = audioDelayMs,
-                sleepTimerRemainingLabel = if (sleepTimerRemainingMs > 0L) {
-                    SleepTimerPolicy.formatRemaining(sleepTimerRemainingMs, appLanguage)
-                } else {
-                    ""
-                },
-                sleepTimerMinutes = sleepTimerMinutes,
-                webuiBackgroundEnabled = webuiBackgroundEnabled,
-            )
-        }
-        val settingsActions: @Composable () -> SettingsActions = {
-            remember(
-                appLanguage,
-                remoteCbs.remoteBindings,
-                remoteHabits,
-                uiScale,
-                sources,
-                activeSourceId,
-                globalUserAgent,
-                globalCustomHeaders,
-                autoCheckUpdate,
-                inlineUpdateState,
-                playbackBufferMin,
-                zapPreconnectEnabled,
-                multicastPrewarmEnabled,
-                jingcaiExperiment,
-                infoOkMode,
-                autoUpdatePlaylist,
-                autoUpdateEpg,
-                audioTracks,
-                playingGroupIndex,
-                filteredChannels,
-                uiTransparencyPct,
-                infoPanelTimeoutSec,
-                showInfoOnZap,
-                showClockInPlayer,
-                showExactResolution,
-                showFavoritesGroup,
-                showAllChannelsGroup,
-                autoStartOnBoot,
-                resumeLastChannel,
-                homePipEnabled,
-                doubleBackExitEnabled,
-                epgRetentionDays,
-                epgUpdateOnPlaylistChange,
-                videoDecoderMode,
-                rebuildOn4kZap,
-                defaultSubtitlesEnabled,
-                subtitlePreferredLang,
-                ipStackPreference,
-                dnsMode,
-                epgOffsetMinutes,
-                autoFrameRateEnabled,
-                audioOutputRoute,
-                audioPassthroughMode,
-                audioDecoderMode,
-                audioBoostPct,
-                audioDelayMs,
-                channelDecoderVersion,
-                groupConfigsVersion,
-                webuiBackgroundEnabled,
-            ) {
-                SettingsActions(
-                    onOpenPage = { uiController.openSettingsPage(it) },
-                    onOpenPicker = { uiController.openSettingsPicker(it) },
-                    onClosePicker = { uiController.closeSettingsPicker() },
-                    onBackToRoot = { uiController.settingsBackToRoot() },
-                    onRootFocusChanged = { uiController.setSettingsRootFocus(it) },
-                    onClose = { uiController.closeSettings() },
-                    onSelectLanguage = { nextLang ->
-                        appLanguage = nextLang
-                        Prefs.setAppLanguage(context, nextLang)
-                        AppStrings.set(nextLang)
-                        notifySettings(AppStrings.tr(nextLang, "语言已切换为简体中文", "Language set to English"))
-                    },
-                    onSelectUiScale = { preset ->
-                        uiScale = preset
-                        Prefs.setUiScale(context, preset)
-                        notifySettings(
-                            AppStrings.tr(appLanguage, "界面大小已切换为「${preset.localizedLabel(appLanguage)}」", "UI size: ${preset.localizedLabel(appLanguage)}"),
-                        )
-                    },
-                    onSelectInfoOkMode = { mode ->
-                        Prefs.setInfoOkMode(context, mode)
-                        infoOkMode = mode
-                    },
-                    onSelectPlaybackBuffer = { tier ->
-                        Prefs.setPlaybackBufferMin(context, tier)
-                        playbackBufferMin = tier
-                        notifySettings(
-                            AppStrings.tr(appLanguage, "起播缓冲：${LoadControlTuning.tierLabel(tier, appLanguage)}（下次切台生效）", "Buffer: ${LoadControlTuning.tierLabel(tier, appLanguage)} (next tune)"),
-                        )
-                    },
-                    onSelectJingcaiExperiment = { mode ->
-                        Prefs.setJingcaiExperiment(context, mode.id)
-                        jingcaiExperiment = mode
-                        notifySettings(
-                            AppStrings.tr(appLanguage, "码流兼容模式：${mode.localizedLabel(appLanguage)}（重新选台生效）", "Stream mode: ${mode.localizedLabel(appLanguage)} (next tune)"),
-                        )
-                    },
-                    onSelectPlaylistInterval = { iv ->
-                        autoUpdatePlaylist = iv
-                        Prefs.setAutoUpdatePlaylist(context, iv)
-                    },
-                    onSelectEpgInterval = { iv ->
-                        autoUpdateEpg = iv
-                        Prefs.setAutoUpdateEpg(context, iv)
-                    },
-                    onSelectRemoteUpDown = { habit ->
-                        val chKeys = RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
-                        val updated = RemoteBindings.applyUpDownHabit(remoteCbs.remoteBindings, habit, chKeys)
-                        Prefs.setRemoteUpDown(context, habit)
-                        remoteCbs.onBindingsChanged(updated)
-                    },
-                    onSelectRemoteOk = { habit ->
-                        var updated = RemoteBindings.applyOkHabit(remoteCbs.remoteBindings, habit)
-                        val hasSettingsKey = updated.firstOrNull { it.action == RemoteAction.OPEN_SETTINGS }
-                            ?.let { it.shortPressKeycodes.isNotEmpty() || it.longPressKeycodes.isNotEmpty() } == true
-                        if (habit == RemoteHabits.Ok.OPEN_DRAWER && !hasSettingsKey) {
-                            updated = RemoteBindings.bind(
-                                updated,
-                                RemoteAction.OPEN_SETTINGS,
-                                RemoteBindings.KEY_DPAD_CENTER,
-                                longPress = true,
-                            )
-                            notifySettings(
-                                AppStrings.tr(
-                                    appLanguage,
-                                    "已自动绑定 [长按 OK] 打开设置（也可按菜单键）",
-                                    "Bound [Long OK] to Settings (or press Menu)",
-                                ),
-                            )
-                        }
-                        Prefs.setRemoteOk(context, habit)
-                        remoteCbs.onBindingsChanged(updated)
-                    },
-                    onSelectRemoteDigits = { habit ->
-                        Prefs.setRemoteDigits(context, habit)
-                        remoteHabits = remoteHabits.copy(digits = habit)
-                        remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                    },
-                    onSourceConfigClick = { uiController.openSettingsPicker("web_qr") },
-                    onSwitchSource = { src -> switchToSource(src, closeSettingsAfter = true) },
-                    onToggleSourceEnabled = { id ->
-                        val target = sources.firstOrNull { it.id == id }
-                        if (target != null) {
-                            val visibleCount = sources.count { it.enabled }
-                            if (target.enabled && visibleCount <= 1) {
-                                notifySettings(
-                                    AppStrings.tr(appLanguage, "至少保留 1 个在选台列表显示的播放源", "Keep at least 1 visible source"),
-                                )
-                            } else {
-                                scope.launch {
-                                    val nowEnabled = withContext(Dispatchers.IO) {
-                                        SourceStore.withCatalogLock(context) {
-                                            val latest = Prefs.getSources(context)
-                                            val updated = PlaylistSources.toggleEnabled(latest, id)
-                                            Prefs.saveSources(context, updated, Prefs.getActiveSourceId(context))
-                                            Prefs.getSources(context).firstOrNull { it.id == id }?.enabled == true
-                                        }
-                                    }
-                                    sources = Prefs.getSources(context)
-                                    notifySettings(
-                                        if (nowEnabled) {
-                                            AppStrings.tr(appLanguage, "已在选台列表显示「${target.name}」", "Showing \"${target.name}\" in drawer")
-                                        } else {
-                                            AppStrings.tr(appLanguage, "已在选台列表隐藏「${target.name}」", "Hidden \"${target.name}\" in drawer")
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    onSelectGlobalUserAgent = { ua ->
-                        Prefs.setGlobalUserAgent(context, ua)
-                        globalUserAgent = ua
-                        val label = ua.ifBlank { AppStrings.tr(appLanguage, "自动", "Auto") }
-                        notifySettings(
-                            AppStrings.tr(appLanguage, "全局 User-Agent：$label（下次切台生效）", "Global User-Agent: $label (next tune)"),
-                        )
-                    },
-                    onClearGlobalCustomHeaders = {
-                        Prefs.setGlobalCustomHeaders(context, "")
-                        globalCustomHeaders = ""
-                        notifySettings(AppStrings.tr(appLanguage, "已清空全部全局自定义 Header", "Cleared global custom headers"))
-                    },
-                    onSaveManualSource = { editingId, rawName, rawUrl, rawEpg ->
-                        val url = rawUrl.trim()
-                        val epg = rawEpg.trim()
-                        if (url.isNotBlank()) {
-                            val existing = if (editingId != null) sources.firstOrNull { it.id == editingId } else null
-                            val finalName = rawName.trim().ifBlank {
-                                existing?.name ?: PlaylistSources.defaultNameForUrl(url, sources.size + 1)
-                            }
-                            val savedItem = existing?.copy(
-                                name = finalName,
-                                url = url,
-                                epgUrl = epg,
-                            ) ?: PlaylistSource(
-                                id = PlaylistSources.newId(url, sources.map { it.id }.toSet()),
-                                name = finalName,
-                                url = url,
-                                epgUrl = epg,
-                                enabled = true,
-                            )
-                            switchToSource(savedItem, closeSettingsAfter = false)
-                        }
-                    },
-                    onDeleteSource = { id ->
-                        if (sources.size <= 1) {
-                            notifySettings(AppStrings.tr(appLanguage, "至少保留 1 个播放源", "Keep at least 1 playlist source"))
-                        } else {
-                            val targetName = sources.firstOrNull { it.id == id }?.name ?: id
-                            var updated = PlaylistSources.remove(sources, id)
-                            if (updated.none { it.enabled } && updated.isNotEmpty()) {
-                                updated = updated.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
-                            }
-                            val removedActive = activeSourceId == id
-                            val nextActive = if (removedActive) {
-                                updated.firstOrNull { it.enabled } ?: updated.firstOrNull()
-                            } else {
-                                updated.firstOrNull { it.id == activeSourceId }
-                            }
-                            if (removedActive && nextActive != null) {
-                                switchToSource(nextActive, closeSettingsAfter = false, removeId = id)
-                            } else {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        SourceStore.withCatalogLock(context) {
-                                            val latest = Prefs.getSources(context)
-                                            var nextList = PlaylistSources.remove(latest, id)
-                                            if (nextList.none { it.enabled } && nextList.isNotEmpty()) {
-                                                nextList = nextList.mapIndexed { idx, s -> if (idx == 0) s.copy(enabled = true) else s }
-                                            }
-                                            Prefs.saveSources(context, nextList, Prefs.getActiveSourceId(context))
-                                        }
-                                    }
-                                    sources = Prefs.getSources(context)
-                                    notifySettings(AppStrings.tr(appLanguage, "已删除播放源「$targetName」", "Deleted \"$targetName\""))
-                                }
-                            }
-                        }
-                    },
-                    onSaveGlobalCustomHeaders = { raw ->
-                        val normalized = PlaylistSources.formatCustomHeaders(PlaylistSources.parseCustomHeaders(raw))
-                        Prefs.setGlobalCustomHeaders(context, normalized)
-                        globalCustomHeaders = normalized
-                        val count = PlaylistSources.parseCustomHeaders(normalized).size
-                        notifySettings(
-                            if (count == 0) {
-                                AppStrings.tr(appLanguage, "已清空全部全局自定义 Header", "Cleared global custom headers")
-                            } else {
-                                AppStrings.tr(appLanguage, "已保存 $count 条全局自定义 Header", "Saved $count global custom headers")
-                            },
-                        )
-                    },
-                    onQualityMenuClick = { uiController.openQualityDialog(playingGroupIndex) },
-                    onToggleAutoCheckUpdate = { enabled ->
-                        autoCheckUpdate = enabled
-                        Prefs.setAutoCheckUpdateEnabled(context, enabled)
-                        notifySettings(
-                            if (enabled) AppStrings.tr(appLanguage, "已开启启动时自动检查更新", "Auto-check updates enabled")
-                            else AppStrings.tr(appLanguage, "已关闭启动时自动检查更新", "Auto-check updates disabled")
-                        )
-                    },
-                    onCheckUpdateClick = {
-                        val cur = inlineUpdateState
-                        if (cur !is InlineUpdateState.Checking && cur !is InlineUpdateState.Downloading) {
-                            updateJob?.cancel()
-                            inlineUpdateState = InlineUpdateState.Checking
-                            updateJob = scope.launch {
-                                val info = runCatching { UpdateChecker.checkUpdateAndGetInfo(context) }.getOrNull()
-                                inlineUpdateState = when {
-                                    info == null -> InlineUpdateState.Failed(
-                                        messageZh = "检查更新失败，请检查网络连接",
-                                        messageEn = "Update check failed. Please check your network.",
-                                    )
-                                    info.hasUpdate -> InlineUpdateState.Available(info)
-                                    else -> InlineUpdateState.UpToDate(info.latestTag)
-                                }
-                            }
-                        }
-                    },
-                    onDownloadUpdateClick = {
-                        val info = when (val cur = inlineUpdateState) {
-                            is InlineUpdateState.Available -> cur.info
-                            is InlineUpdateState.Failed -> cur.info
-                            else -> null
-                        }
-                        if (info != null && inlineUpdateState !is InlineUpdateState.Downloading) {
-                            updateJob?.cancel()
-                            inlineUpdateState = InlineUpdateState.Downloading(info, 0)
-                            updateJob = scope.launch {
-                                var lastPct = 0
-                                val file = runCatching {
-                                    ApkDownloader.downloadWithProgress(context, info.downloadUrl) { progress ->
-                                        val pct = (progress.progress * 100f).toInt().coerceIn(0, 100)
-                                        if (pct != lastPct) {
-                                            lastPct = pct
-                                            scope.launch(Dispatchers.Main) {
-                                                if (inlineUpdateState is InlineUpdateState.Downloading) {
-                                                    inlineUpdateState = InlineUpdateState.Downloading(info, pct)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }.getOrNull()
-                                if (file != null) {
-                                    inlineUpdateState = InlineUpdateState.Available(info)
-                                    if (!ApkDownloader.installApk(context, file)) {
-                                        inlineUpdateState = InlineUpdateState.Failed(
-                                            messageZh = "调起系统安装器失败，请检查安装未知应用权限",
-                                            messageEn = "Failed to launch installer. Check unknown-sources permission.",
-                                            info = info,
-                                        )
-                                    }
-                                } else {
-                                    inlineUpdateState = InlineUpdateState.Failed(
-                                        messageZh = "安装包下载失败，请稍后重试",
-                                        messageEn = "Download failed. Please retry.",
-                                        info = info,
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    onOpenRecent = { uiController.openRecentDialog() },
-                    onRefreshLogos = {
-                        notifySettings(AppStrings.tr(appLanguage, "正在刷新当前组台标…", "Refreshing logos…"))
-                        scope.launch {
-                            LogoLoader.refreshGroup(context, filteredChannels, LogoLoader.CANONICAL_WIDTH_PX, LogoLoader.CANONICAL_HEIGHT_PX)
-                            logoCacheTick++
-                            notifySettings(AppStrings.tr(appLanguage, "已刷新当前组台标", "Logos refreshed"))
-                        }
-                    },
-                    onClearLogoCache = {
-                        notifySettings(AppStrings.tr(appLanguage, "正在清理台标缓存…", "Clearing logo cache…"))
-                        scope.launch {
-                            LogoLoader.clearAll(context)
-                            logoCacheTick++
-                            notifySettings(AppStrings.tr(appLanguage, "台标缓存已清理", "Logo cache cleared"))
-                        }
-                    },
-                    onToggleLogoPrefetch = { enabled ->
-                        logoPrefetchEnabled = enabled
-                        Prefs.setLogoPrefetchEnabled(context, enabled)
-                    },
-                    onToggleLogoLoad = { enabled ->
-                        logoLoadEnabled = enabled
-                        Prefs.setLogoLoadEnabled(context, enabled)
-                        LogoLoader.setLogoLoadEnabledRuntime(enabled)
-                        if (!enabled) LogoLoader.clearMemory()
-                    },
-                    onToggleZapPreconnect = {
-                        val next = !zapPreconnectEnabled
-                        Prefs.setZapPreconnectEnabled(context, next)
-                        zapPreconnectEnabled = next
-                        if (!next) ZapPreconnect.cancel()
-                    },
-                    onToggleMulticastPrewarm = {
-                        val next = !multicastPrewarmEnabled
-                        Prefs.setMulticastPrewarmEnabled(context, next)
-                        multicastPrewarmEnabled = next
-                        if (!next) MulticastPrewarm.cancel()
-                    },
-                    onAudioTrackClick = {
-                        if (!AudioTrackUi.canSelect(audioTracks)) {
-                            notifySettings(
-                                if (audioTracks.isEmpty()) {
-                                    AppStrings.tr(appLanguage, "当前频道没有音轨", "No audio tracks")
-                                } else {
-                                    AppStrings.tr(appLanguage, "当前频道只有 1 条音轨", "Only 1 audio track")
-                                },
-                            )
-                        } else {
-                            uiController.openAudioDialog()
-                        }
-                    },
-                    onToggleRemoteChannelKeys = {
-                        val next = !RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
-                        val updated = RemoteBindings.applyChannelKeysHabit(remoteCbs.remoteBindings, next)
-                        Prefs.setRemoteChannelKeys(context, next)
-                        remoteCbs.onBindingsChanged(updated)
-                    },
-                    onStartCapture = { action, longPress -> uiController.startCapture(action, longPress) },
-                    onClearBinding = { action, longPress ->
-                        val updated = RemoteBindings.clearBinding(remoteCbs.remoteBindings, action, longPress)
-                        remoteCbs.onBindingsChanged(updated)
-                        uiController.cancelCapture()
-                        val modeLabel = if (longPress) {
-                            AppStrings.tr(appLanguage, "长按", "long press")
-                        } else {
-                            AppStrings.tr(appLanguage, "短按", "short press")
-                        }
-                        notifySettings(
-                            AppStrings.tr(appLanguage, "已清除「${action.localizedLabel(appLanguage)}」$modeLabel 绑定", "Cleared \"${action.localizedLabel(appLanguage)}\" ($modeLabel)"),
-                        )
-                    },
-                    onCancelCapture = { uiController.cancelCapture() },
-                    onResetRemoteBindings = {
-                        Prefs.resetRemoteSettings(context)
-                        remoteHabits = RemoteHabits.DEFAULT
-                        remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                        remoteCbs.onBindingsChanged(RemoteBindings.DEFAULT)
-                        uiController.cancelCapture()
-                        notifySettings(AppStrings.tr(appLanguage, "已恢复默认遥控配置", "Restored default remote bindings"))
-                    },
-                    onResetCustomBindings = {
-                        val upDown = RemoteBindings.deriveUpDownHabit(remoteCbs.remoteBindings)
-                        val ok = RemoteBindings.deriveOkHabit(remoteCbs.remoteBindings)
-                        val chKeys = RemoteBindings.deriveChannelKeysEnabled(remoteCbs.remoteBindings)
-                        var updated = RemoteBindings.applyUpDownHabit(RemoteBindings.DEFAULT, upDown, chKeys)
-                        updated = RemoteBindings.applyOkHabit(updated, ok)
-                        remoteCbs.onBindingsChanged(updated)
-                        uiController.cancelCapture()
-                        notifySettings(AppStrings.tr(appLanguage, "已重置自定义按键（保留快捷习惯）", "Reset custom keys (habits kept)"))
-                    },
-                    onRefreshPlaylistNow = {
-                        notifySettings(AppStrings.tr(appLanguage, "正在刷新播放列表…", "Refreshing playlist…"))
-                        AutoUpdateScheduler.refreshNow(context, playlist = true, epg = false)
-                    },
-                    onRefreshEpgNow = {
-                        notifySettings(AppStrings.tr(appLanguage, "正在刷新 EPG…", "Refreshing EPG…"))
-                        requestManualEpg()
-                    },
-                    onToggleAutoStart = { enabled ->
-                        autoStartOnBoot = enabled
-                        Prefs.setAutoStartOnBoot(context, enabled)
-                    },
-                    onToggleResumeLast = { enabled ->
-                        resumeLastChannel = enabled
-                        Prefs.setResumeLastChannel(context, enabled)
-                    },
-                    onToggleHomePip = { enabled ->
-                        homePipEnabled = enabled
-                        Prefs.setHomePipEnabled(context, enabled)
-                    },
-                    onToggleDoubleBackExit = { enabled ->
-                        doubleBackExitEnabled = enabled
-                        Prefs.setDoubleBackExitEnabled(context, enabled)
-                    },
-                    onSelectIpStackPreference = { pref ->
-                        ipStackPreference = pref
-                        Prefs.setIpStackPreference(context, pref)
-                        notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "网络协议栈已切换为「${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 优先" else "IPv4 优先"}」（支持自动回退）",
-                                "Network stack: ${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 first" else "IPv4 first"} (with fallback)",
-                            ),
-                        )
-                    },
-                    onSelectDnsMode = { mode ->
-                        dnsMode = mode
-                        Prefs.setDnsMode(context, mode)
-                        notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "DNS 解析模式：${mode.shortLabel(appLanguage)}",
-                                "DNS Mode: ${mode.shortLabel(appLanguage)}",
-                            ),
-                        )
-                    },
-                    onSelectEpgOffsetMinutes = { mins ->
-                        epgOffsetMinutes = mins
-                        Prefs.setEpgOffsetMinutes(context, mins)
-                        notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "EPG 时区偏移已调整并立即生效",
-                                "EPG timezone offset updated",
-                            ),
-                        )
-                    },
-                    onSelectChannelDecoderOverride = { mode ->
-                        val ch = currentChannel ?: selectedLiveNow()
-                        val key = resolveChannelDecoderKey(ch)
-                        if (key.isNotBlank()) {
-                            Prefs.setChannelDecoderOverride(context, key, mode)
-                            channelDecoderVersion++
-                            val wantSoft = Prefs.resolveEffectiveSoftVideo(videoDecoderMode, mode)
-                            if (player != null && playerUsesSoftVideo != wantSoft && rebuildState[0] != null) {
-                                rebuildPlayer(wantSoft)
-                            }
-                            notifySettings(
-                                AppStrings.tr(appLanguage, "已保存本频道解码偏好并应用", "Saved channel decoder preference"),
-                            )
-                        }
-                    },
-                    onToggleAutoFrameRate = { enabled ->
-                        autoFrameRateEnabled = enabled
-                        Prefs.setAutoFrameRateEnabled(context, enabled)
-                    },
-                    onSelectAudioPassthroughMode = { mode ->
-                        pcmFallback = false
-                        Prefs.setAudioPassthroughMode(context, mode)
-                        audioPassthroughMode = mode
-                        syncAudioProcessorConfig()
-                        if (player != null) {
-                            rebuildPlayer(playerUsesSoftVideo)
-                        }
-                        notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "音频直通：${mode.localizedLabel(appLanguage)}",
-                                "Audio passthrough: ${mode.localizedLabel(appLanguage)}",
-                            ),
-                        )
-                    },
-                    onSelectAudioDecoderMode = { mode ->
-                        Prefs.setAudioDecoderMode(context, mode)
-                        audioDecoderMode = mode
-                        syncAudioProcessorConfig()
-                        if (player != null) {
-                            rebuildPlayer(playerUsesSoftVideo)
-                        }
-                        notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "音频解码：${mode.localizedLabel(appLanguage)}",
-                                "Audio decoder: ${mode.localizedLabel(appLanguage)}",
-                            ),
-                        )
-                    },
-                    onSelectAudioBoostPct = { pct ->
-                        val prevActive = audioProcessor.currentDelayMs() != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                        Prefs.setAudioBoostPct(context, pct)
-                        val nextActive = Prefs.getAudioDelayMs(context, audioOutputRoute) != 0 || pct != AudioPcmMath.DEFAULT_BOOST_PCT
-                        val p = player
-                        val canSeekFlush = p != null && (catchupRequest != null || p.isCurrentMediaItemSeekable)
-                        val activeToggled = prevActive != nextActive
-                        syncAudioProcessorConfig(streamWillFlush = canSeekFlush && activeToggled)
-                        if (p != null && activeToggled) {
-                            if (canSeekFlush) {
-                                runCatching {
-                                    if (catchupRequest != null) p.seekTo(p.currentPosition) else p.seekToDefaultPosition()
-                                }
-                            } else {
-                                rebuildPlayer(playerUsesSoftVideo)
-                            }
-                        }
-                        notifySettings(
-                            AppStrings.tr(appLanguage, "音量增益已调整为 $pct%", "Audio volume boost: $pct%"),
-                        )
-                    },
-                    onSelectAudioDelayMs = { delay ->
-                        val prevDelay = audioProcessor.currentDelayMs()
-                        val prevActive = prevDelay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                        Prefs.setAudioDelayMs(context, audioOutputRoute, delay)
-                        val nextActive = delay != 0 || audioProcessor.currentBoostPct() != AudioPcmMath.DEFAULT_BOOST_PCT
-                        val p = player
-                        val canSeekFlush = p != null && (catchupRequest != null || p.isCurrentMediaItemSeekable)
-                        val activeToggled = prevActive != nextActive
-                        val delayChanged = prevDelay != delay
-                        if (p != null && (activeToggled || delayChanged)) {
-                            if (canSeekFlush) {
-                                syncAudioProcessorConfig(streamWillFlush = true)
-                                runCatching {
-                                    if (catchupRequest != null) p.seekTo(p.currentPosition) else p.seekToDefaultPosition()
-                                }
-                            } else if (activeToggled) {
-                                syncAudioProcessorConfig(streamWillFlush = true)
-                                rebuildPlayer(playerUsesSoftVideo)
-                            } else {
-                                // 不可 seek 的直播流上仅按增量修补，不累加偏移且不中断画面
-                                syncAudioProcessorConfig(streamWillFlush = false)
-                            }
-                        } else {
-                            syncAudioProcessorConfig(streamWillFlush = false)
-                        }
-                        notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "${audioOutputRoute.localizedLabel(appLanguage)}延迟：$delay ms",
-                                "${audioOutputRoute.localizedLabel(appLanguage)} delay: $delay ms",
-                            ),
-                        )
-                    },
-                    onSelectEpgRetentionDays = { days ->
-                        epgRetentionDays = days
-                        Prefs.setEpgRetentionDays(context, days)
-                    },
-                    onToggleEpgOnPlaylistChange = { enabled ->
-                        epgUpdateOnPlaylistChange = enabled
-                        Prefs.setEpgUpdateOnPlaylistChange(context, enabled)
-                    },
-                    onSelectUiTransparencyPct = { pct ->
-                        uiTransparencyPct = pct
-                        Prefs.setUiTransparencyPct(context, pct)
-                    },
-                    onSelectInfoPanelTimeoutSec = { sec ->
-                        infoPanelTimeoutSec = sec
-                        Prefs.setInfoPanelTimeoutSec(context, sec)
-                    },
-                    onToggleShowInfoOnZap = { enabled ->
-                        showInfoOnZap = enabled
-                        Prefs.setShowInfoOnZap(context, enabled)
-                    },
-                    onToggleShowClock = { enabled ->
-                        showClockInPlayer = enabled
-                        Prefs.setShowClockInPlayer(context, enabled)
-                    },
-                    onToggleShowExactResolution = { enabled ->
-                        showExactResolution = enabled
-                        Prefs.setShowExactResolution(context, enabled)
-                    },
-                    onToggleShowFavoritesGroup = { enabled ->
-                        showFavoritesGroup = enabled
-                        Prefs.setShowFavoritesGroup(context, enabled)
-                    },
-                    onToggleShowAllGroup = { enabled ->
-                        showAllChannelsGroup = enabled
-                        Prefs.setShowAllChannelsGroup(context, enabled)
-                    },
-                    onSelectVideoDecoderMode = { mode ->
-                        videoDecoderMode = mode
-                        Prefs.setVideoDecoderMode(context, mode)
-                        notifySettings(AppStrings.tr(appLanguage, "解码器设置将在下次换台生效", "Decoder change applies on next zap"))
-                    },
-                    onCycleGlobalAspectMode = {
-                        val next = videoAspectMode.next()
-                        videoAspectMode = next
-                        Prefs.setVideoAspectMode(context, next)
-                        channelAspectVersion++
-                        notifySettings(
-                            AppStrings.tr(
-                                appLanguage,
-                                "全局默认画面比例：${next.localizedLabel(appLanguage)}",
-                                "Default aspect ratio: ${next.localizedLabel(appLanguage)}",
-                            )
-                        )
-                    },
-                    onTogglePerfHud = { enabled ->
-                        perfHudEnabled = enabled
-                        Prefs.setPerfHudEnabled(context, enabled)
-                    },
-                    onToggleRebuild4kZap = { enabled ->
-                        rebuildOn4kZap = enabled
-                        Prefs.setRebuildOn4kZap(context, enabled)
-                    },
-                    onToggleDefaultSubtitles = { enabled ->
-                        defaultSubtitlesEnabled = enabled
-                        Prefs.setDefaultSubtitlesEnabled(context, enabled)
-                    },
-                    onSelectSubtitlePreferredLang = { langCode ->
-                        subtitlePreferredLang = langCode
-                        Prefs.setSubtitlePreferredLang(context, langCode)
-                    },
-                    onUpdateSourceGroupConfig = { sourceId, cfg ->
-                        Prefs.saveSourceGroupConfig(context, sourceId, cfg)
-                        groupConfigsVersion++
-                    },
-                    onWebStateSynced = ::handleWebStateSynced,
-                    onResetAllSettings = {
-                        val prevVideoDec = videoDecoderMode
-                        val prevAudioPt = audioPassthroughMode
-                        val prevAudioDec = audioDecoderMode
-                        Prefs.resetPreferencesToDefaults(context)
-                        Prefs.clearAllChannelAspectOverrides(context)
-                        ZapPreconnect.cancel()
-                        MulticastPrewarm.cancel()
-                        val snap = PlayerPrefsSync.read(context)
-                        applyPrefsSnapshot(
-                            snap = snap,
-                            includeSourcesAndFavorites = false,
-                            streamWillFlush = true,
-                            forceBindingsNotify = true,
-                        )
-                        LanWebServerManager.setEnabled(context, snap.webuiBackgroundEnabled)
-                        channelAspectVersion++
-                        audioOnlyMode = false
-                        applyAudioOnlyTrackSelection(player, false)
-                        if (prevVideoDec != videoDecoderMode || prevAudioPt != audioPassthroughMode || prevAudioDec != audioDecoderMode) {
-                            rebuildPlayer(softVideo = videoDecoderMode.equals("SOFTWARE", ignoreCase = true))
-                        }
-                        notifySettings(AppStrings.tr(snap.appLanguage, "已还原全部默认设置", "Settings restored to defaults"))
-                    },
-                    onWebPushSource = ::handleWebPushSource,
-                    onWebPlayChannel = ::handleWebPlayChannel,
-                    onRefreshSingleSource = { target ->
-                        if (PlaylistSources.isLocalSourceUrl(target.url)) {
-                            notifySettings(AppStrings.tr(appLanguage, "本地上传列表不支持在线更新", "Local uploaded playlist cannot be refreshed online"))
-                        } else if (!refreshingSourceIds.add(target.id)) {
-                            notifySettings(AppStrings.tr(appLanguage, "「${target.name}」正在更新中…", "\"${target.name}\" is already updating…"))
-                        } else {
-                            notifySettings(AppStrings.tr(appLanguage, "正在更新「${target.name}」…", "Updating \"${target.name}\"…"))
-                            scope.launch {
-                                try {
-                                    val res = BackgroundSourceUpdater.refreshSingleSource(context, target)
-                                    sources = Prefs.getSources(context)
-                                    val msg = when {
-                                        res.isLocal -> AppStrings.tr(appLanguage, "本地上传列表不支持在线更新", "Local uploaded playlist cannot be refreshed online")
-                                        res.ok -> AppStrings.tr(
-                                            appLanguage,
-                                            "「${target.name}」已更新（共 ${res.channelCount} 个频道）",
-                                            "\"${target.name}\" updated (${res.channelCount} channels)",
-                                        )
-                                        else -> AppStrings.tr(
-                                            appLanguage,
-                                            "「${target.name}」更新失败：${res.error ?: "网络异常"}",
-                                            "Failed to update \"${target.name}\": ${res.error ?: "Network error"}",
-                                        )
-                                    }
-                                    notifySettings(msg)
-                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                } finally {
-                                    refreshingSourceIds.remove(target.id)
-                                }
-                            }
-                        }
-                    },
-                    onToggleWebUiBackground = { enabled ->
-                        webuiBackgroundEnabled = enabled
-                        LanWebServerManager.setEnabled(context, enabled)
-                        notifySettings(
-                            if (enabled) AppStrings.tr(appLanguage, "后台局域网控制（WebUI）已常驻开启", "Background WebUI server enabled")
-                            else AppStrings.tr(appLanguage, "后台局域网控制（WebUI）已关闭", "Background WebUI server disabled")
-                        )
-                    },
-                    onSelectSleepTimerMinutes = { minutes ->
-                        sleepTimerMinutes = minutes
-                        if (minutes <= 0) {
-                            sleepTimerEndMs = 0L
-                            sleepTimerRemainingMs = 0L
-                            notifySettings(AppStrings.tr(appLanguage, "已取消定时休眠", "Sleep timer off"))
-                        } else {
-                            val end = SystemClock.elapsedRealtime() + minutes * 60_000L
-                            sleepTimerEndMs = end
-                            sleepTimerRemainingMs = minutes * 60_000L
-                            notifySettings(
-                                AppStrings.tr(
-                                    appLanguage,
-                                    "已设置 ${minutes} 分钟后休眠关闭",
-                                    "Sleep timer set for $minutes min",
-                                )
-                            )
-                        }
-                    },
-                )
-            }
-        }
-
         // ── 进程级后台 WebUI 常驻绑定（REQ-U-04：进出设置不中断，手机随时遥控/电脑随时 /api/diag 调试） ──
-        val lanPlaybackSnapRef = remember { java.util.concurrent.atomic.AtomicReference(LanWebServerManager.PlaybackStatusSnapshot()) }
-        val activeSourceName = sources.firstOrNull { it.id == activeSourceId }?.name.orEmpty()
+        val activeSourceName = prefs.sources.firstOrNull { it.id == prefs.activeSourceId }?.name.orEmpty()
         val activeChannelTitle = playingGroup?.displayTitle ?: currentChannel?.title.orEmpty()
         val activeProgramTitle = catchupRequest?.programTitle
             ?: currentChannel?.let { nowProgramByUrl[it.url]?.title }.orEmpty()
-        lanPlaybackSnapRef.set(
-            LanWebServerManager.PlaybackStatusSnapshot(
+        PlayerLanHost(
+            context = context,
+            lifecycleOwner = lifecycleOwner,
+            lanWebOwner = lanWebOwner,
+            statusSnapshot = LanWebServerManager.PlaybackStatusSnapshot(
                 channelTitle = activeChannelTitle,
                 channelNumber = currentLive.number,
                 sourceName = activeSourceName,
@@ -4259,335 +2934,207 @@ fun VideoPlayerScreen(
                 resolution = PlaybackDiagCenter.resolution.takeIf { it != "-" }.orEmpty(),
                 fps = if (PlaybackDiagCenter.videoFps > 1f) "${Math.round(PlaybackDiagCenter.videoFps)}fps" else "",
                 decoder = PlaybackDiagCenter.decoderName.takeIf { it != "-" }.orEmpty(),
-            )
-        )
-        val latestLanPushSource = rememberUpdatedState<(String, String) -> Unit>(::handleWebPushSource)
-        val latestLanStateSynced = rememberUpdatedState<() -> Unit>(::handleWebStateSynced)
-        val latestLanPlayChannel = rememberUpdatedState<(String) -> Unit>(::handleWebPlayChannel)
-        val latestLanSwitchSource = rememberUpdatedState<(PlaylistSource) -> Unit>({ src ->
-            switchToSource(src, closeSettingsAfter = false)
-        })
-        val latestLanRemoteControl = rememberUpdatedState<(String) -> Boolean>({ action ->
-            val act = context as? Activity
-            val audioManager = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-            fun adjustMusicVolume(direction: Int): Boolean {
-                audioManager?.adjustStreamVolume(
-                    android.media.AudioManager.STREAM_MUSIC,
-                    direction,
-                    android.media.AudioManager.FLAG_SHOW_UI,
-                )
-                return audioManager != null
-            }
-            PlayerLanRemoteController.dispatch(
-                action = action,
-                actions = object : PlayerLanRemoteController.Actions {
-                    override fun channelUp(): Boolean {
-                        val gs = channelGroups
-                        if (gs.size < 2) return false
+            ),
+            uiController = uiController,
+            sidebarController = sidebarController,
+            callbacks = PlayerLanCallbacks(
+                onPushSource = ::handleWebPushSource,
+                onStateSynced = ::handleWebStateSynced,
+                onPlayChannelUrl = ::handleWebPlayChannel,
+                onSwitchSource = { src -> switchToSource(src, closeSettingsAfter = false) },
+                onChannelStep = { delta ->
+                    val gs = channelGroups
+                    if (gs.size < 2) false else {
                         uiController.closeAll()
-                        playGroupAuto((playingGroupIndex + 1) % gs.size)
-                        return true
-                    }
-                    override fun channelDown(): Boolean {
-                        val gs = channelGroups
-                        if (gs.size < 2) return false
-                        uiController.closeAll()
-                        playGroupAuto((playingGroupIndex - 1 + gs.size) % gs.size)
-                        return true
-                    }
-                    override fun togglePlayPause(): Boolean {
-                        val p = player ?: return false
-                        p.playWhenReady = !p.playWhenReady
-                        return true
-                    }
-                    override fun toggleMute(): Boolean = adjustMusicVolume(android.media.AudioManager.ADJUST_TOGGLE_MUTE)
-                    override fun volumeUp(): Boolean = adjustMusicVolume(android.media.AudioManager.ADJUST_RAISE)
-                    override fun volumeDown(): Boolean = adjustMusicVolume(android.media.AudioManager.ADJUST_LOWER)
-                    override fun backToLive(): Boolean = catchupRequest?.let { returnFromCatchupToLive(it) } ?: false
-                    override fun seekBack(): Boolean = handleCatchupSeek(-10_000L)
-                    override fun seekForward(): Boolean = handleCatchupSeek(10_000L)
-                    override fun toggleDrawer(): Boolean {
-                        if (uiController.isDrawerOpen) {
-                            sidebarController.closeDrawer()
-                            uiController.closeDrawer()
-                        } else {
-                            sidebarController.openDrawer()
-                            uiController.openDrawer()
-                        }
-                        return true
-                    }
-                    override fun toggleInfoCard(): Boolean {
-                        if (uiController.isInfoCardVisible) uiController.hideInfoCard()
-                        else uiController.showInfoCard(manual = true)
-                        return true
-                    }
-                    override fun toggleSettings(): Boolean {
-                        if (uiController.isSettingsOpen) uiController.closeSettings()
-                        else uiController.openSettings()
-                        return true
-                    }
-                    override fun toggleSearch(): Boolean {
-                        if (uiController.isSearchDialogOpen) uiController.closeSearchDialog()
-                        else uiController.openSearchDialog()
-                        return true
-                    }
-                    override fun sendKey(keyCode: Int): Boolean {
-                        act ?: return false
-                        val now = SystemClock.uptimeMillis()
-                        act.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
-                        act.dispatchKeyEvent(KeyEvent(now, now + 20L, KeyEvent.ACTION_UP, keyCode, 0))
-                        return true
+                        playGroupAuto((playingGroupIndex + delta + gs.size) % gs.size)
+                        true
                     }
                 },
-            )
-        })
-        DisposableEffect(lifecycleOwner) {
-            val callbacks = LanWebServerManager.Callbacks(
-                onPush = { live, epg -> latestLanPushSource.value(live, epg) },
-                onStateChanged = { latestLanStateSynced.value() },
-                onSwitchAndPlay = { src -> latestLanSwitchSource.value(src) },
-                onPlayChannelUrl = { channelUrl -> latestLanPlayChannel.value(channelUrl) },
-                onRemoteControl = { action -> latestLanRemoteControl.value(action) },
-                getPlaybackSnapshot = { lanPlaybackSnapRef.get() },
-            )
-            val lanObserver = LifecycleEventObserver { _, event ->
-                when (event) {
-                    Lifecycle.Event.ON_START -> LanWebServerManager.acquireForeground(context, lanWebOwner, callbacks)
-                    Lifecycle.Event.ON_STOP -> LanWebServerManager.releaseForeground(lanWebOwner)
-                    else -> Unit
-                }
-            }
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                LanWebServerManager.acquireForeground(context, lanWebOwner, callbacks)
-            }
-            lifecycleOwner.lifecycle.addObserver(lanObserver)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(lanObserver)
-                LanWebServerManager.releaseForeground(lanWebOwner)
-            }
-        }
+                onTogglePlayPause = {
+                    val p = player
+                    if (p == null) false else {
+                        p.playWhenReady = !p.playWhenReady
+                        true
+                    }
+                },
+                onBackToLive = { catchupRequest?.let { returnFromCatchupToLive(it) } ?: false },
+                onSeek = ::handleCatchupSeek,
+            ),
+        )
 
         if (audioOnlyMode && !playback.isInPipMode) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .background(ComposeColor(0xD90E131D), RoundedCornerShape(14.dp))
-                    .border(1.dp, ComposeColor.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 28.dp, vertical = 18.dp),
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = playingGroup?.displayTitle ?: currentChannel?.title.orEmpty(),
-                        style = TextStyle(
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ComposeColor(0xFFF3F6FA),
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = AppStrings.tr(appLanguage, "纯音频收听模式（视频解码已关闭）", "Audio-Only Mode (Video Decoding Disabled)"),
-                        style = TextStyle(
-                            fontSize = 13.5.sp,
-                            color = ComposeColor(0xFF9EB4CC),
-                        ),
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    Text(
-                        text = AppStrings.tr(appLanguage, "按 OK 打开底部快捷栏即可恢复画面", "Press OK and toggle Audio Only to restore video"),
-                        style = TextStyle(
-                            fontSize = 12.sp,
-                            color = ComposeColor(0xFF7D8FA8),
-                        ),
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            }
+            PlayerAudioOnlyOverlay(
+                channelTitle = activeChannelTitle,
+                appLanguage = prefs.appLanguage,
+                modifier = Modifier.align(Alignment.Center),
+            )
         }
 
-        PlayerSettingsLayer(
-            visible = settingsDrawerOpen,
-            state = settingsState,
-            actions = settingsActions,
+        PlayerSettingsHost(
+            context = context,
+            scope = scope,
+            prefs = prefs,
+            uiController = uiController,
+            remoteCbs = remoteCbs,
+            runtime = PlayerSettingsRuntime(
+                settingsOverlay = settingsOverlay,
+                captureRequest = captureRequest,
+                playingGroupIndex = playingGroupIndex,
+                playingGroup = playingGroup,
+                currentChannel = currentChannel,
+                channelGroups = channelGroups,
+                filteredChannels = filteredChannels,
+                activeGroupConfig = activeGroupConfig,
+                recentCount = recentEntries.size,
+                audioSummaryText = audioSummaryText,
+                audioTracks = audioTracks,
+                player = player,
+                hasCatchup = catchupRequest != null,
+                playerUsesSoftVideo = playerUsesSoftVideo,
+                hasRebuildTarget = rebuildState[0] != null,
+                audioProcessor = audioProcessor,
+            ),
+            callbacks = PlayerSettingsHostCallbacks(
+                resolveChannelDecoderKey = ::resolveChannelDecoderKey,
+                selectedLiveNow = ::selectedLiveNow,
+                switchToSource = ::switchToSource,
+                requestManualEpg = requestManualEpg,
+                rebuildPlayer = ::rebuildPlayer,
+                clearPcmFallback = { pcmFallback = false },
+                resetAudioOnlyAndApply = {
+                    audioOnlyMode = false
+                    applyAudioOnlyTrackSelection(player, false)
+                },
+                handleWebStateSynced = ::handleWebStateSynced,
+                handleWebPushSource = ::handleWebPushSource,
+                handleWebPlayChannel = ::handleWebPlayChannel,
+                getUpdateJob = { updateJob },
+                setUpdateJob = { updateJob = it },
+            ),
         )
 
-        AudioTrackDialog(
-            visible = audioDialogOpen,
-            items = if (audioDialogOpen) AudioTrackUi.buildItems(audioTracks, audioOverrideGroup, audioOverrideTrack, appLanguage) else emptyList(),
-            hasAudio = audioTracks.isNotEmpty(),
-            textScale = uiScale.textScale,
-            onSelect = { item ->
-                applyAudioOverride(item.groupIndex, item.trackIndex)
-                uiController.closeAudioDialog()
-                uiController.showInfoCard(focused = false, manual = true)
-            },
-            onClose = { uiController.closeAudioDialog() },
-        )
-
-        SubtitleTrackDialog(
-            visible = subtitleDialogOpen && !playback.isInPipMode,
-            items = if (subtitleDialogOpen && !playback.isInPipMode) {
-                SubtitleTrackUi.buildItems(subtitleTracks, subtitleDisabled, subtitleOverrideGroup, subtitleOverrideTrack, appLanguage)
-            } else {
-                emptyList()
-            },
-            hasSubtitles = subtitleTracks.isNotEmpty(),
-            textScale = uiScale.textScale,
-            onSelect = { item ->
-                applySubtitleOverride(item)
-                uiController.closeSubtitleDialog()
-                uiController.showInfoCard(focused = false, manual = true)
-            },
-            onClose = { uiController.closeSubtitleDialog() },
-        )
-
-        ChannelSearchDialog(
-            visible = searchDialogOpen && !playback.isInPipMode,
-            groups = channelGroups,
-            lang = appLanguage,
-            textScale = uiScale.textScale,
-            currentGroupIndex = currentGroupIndex,
-            uiTransparencyPct = uiTransparencyPct,
-            onSelect = { result ->
-                uiController.closeSearchDialog()
-                playGroupAuto(result.groupIndex)
-            },
-            onClose = { uiController.closeSearchDialog() },
-        )
-
-        RecentChannelsDialog(
-            visible = recentChannelsOpen,
-            items = recentResolved,
-            textScale = uiScale.textScale,
-            onSelect = { index ->
-                recentResolved.getOrNull(index)?.let { item ->
-                    if (switchToRecent(item)) uiController.closeRecentDialog()
-                }
-            },
-            onClear = {
-                recentWriteJob?.cancel()
-                recentWriteJob = null
-                recentEntries = recentCache.clearAll(channelGroups.getOrNull(currentGroupIndex)?.key)
-                Log.i("IQTV-RECENT", RecentDialogTags.clearedLog(recentEntries.size))
-                Toast.makeText(context, AppStrings.tr(appLanguage, "已清空最近观看", "Cleared recent history"), Toast.LENGTH_SHORT).show()
-            },
-            onClose = { uiController.closeRecentDialog() },
-        )
-
-        QualitySelectorDialog(
-            visible = qualityDialogOpen,
-            channelTitle = qualityDialogGroup?.displayTitle.orEmpty(),
-            variants = qualityVariants,
-            textScale = uiScale.textScale,
-            uiAlpha = Prefs.uiSurfaceAlpha(uiTransparencyPct),
-            onSelect = { variantIndex ->
-                qualityDialogGroup?.variants?.getOrNull(variantIndex)?.let { variant ->
-                    val line = LiveSourcePolicy.line(variant.channel)
-                    val active = playbackIntent.active
-                    val sameLine = catchupRequest == null && qualityDialogGroupIndex == currentGroupIndex &&
-                        active != null && playbackIntent.isCurrent(active) &&
-                        player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId &&
-                        LiveSourcePolicy.line(active.request.channel) == line
-                    if (sameLine || lastQualitySelection == line) {
-                        sidebarController.closeDrawer()
-                        uiController.closeQualityDialog()
-                    } else {
-                        lastQualitySelection = line
-                        playGroupVariant(qualityDialogGroupIndex, variantIndex)
+        PlayerModalDialogsHost(
+            state = PlayerModalDialogsState(
+                isInPipMode = playback.isInPipMode,
+                appLanguage = prefs.appLanguage,
+                uiScale = prefs.uiScale,
+                uiTransparencyPct = prefs.uiTransparencyPct,
+                audioDialogOpen = audioDialogOpen,
+                audioTracks = audioTracks,
+                audioOverrideGroup = audioOverrideGroup,
+                audioOverrideTrack = audioOverrideTrack,
+                subtitleDialogOpen = subtitleDialogOpen,
+                subtitleTracks = subtitleTracks,
+                subtitleDisabled = subtitleDisabled,
+                subtitleOverrideGroup = subtitleOverrideGroup,
+                subtitleOverrideTrack = subtitleOverrideTrack,
+                searchDialogOpen = searchDialogOpen,
+                channelGroups = channelGroups,
+                currentGroupIndex = currentGroupIndex,
+                recentChannelsOpen = recentChannelsOpen,
+                recentResolved = recentResolved,
+                qualityDialogOpen = qualityDialogOpen,
+                qualityChannelTitle = qualityDialogGroup?.displayTitle.orEmpty(),
+                qualityVariants = qualityVariants,
+            ),
+            actions = PlayerModalDialogsActions(
+                onSelectAudio = { item ->
+                    applyAudioOverride(item.groupIndex, item.trackIndex)
+                    uiController.closeAudioDialog()
+                    uiController.showInfoCard(focused = false, manual = true)
+                },
+                onCloseAudio = { uiController.closeAudioDialog() },
+                onSelectSubtitle = { item ->
+                    applySubtitleOverride(item)
+                    uiController.closeSubtitleDialog()
+                    uiController.showInfoCard(focused = false, manual = true)
+                },
+                onCloseSubtitle = { uiController.closeSubtitleDialog() },
+                onSelectSearchResult = { result ->
+                    uiController.closeSearchDialog()
+                    playGroupAuto(result.groupIndex)
+                },
+                onCloseSearch = { uiController.closeSearchDialog() },
+                onSelectRecent = { index ->
+                    recentResolved.getOrNull(index)?.let { item ->
+                        if (switchToRecent(item)) uiController.closeRecentDialog()
                     }
-                }
-            },
-            onClose = { uiController.closeQualityDialog() },
+                },
+                onClearRecent = {
+                    recentWriteJob?.cancel()
+                    recentWriteJob = null
+                    recentEntries = recentCache.clearAll(channelGroups.getOrNull(currentGroupIndex)?.key)
+                    Log.i("IQTV-RECENT", RecentDialogTags.clearedLog(recentEntries.size))
+                    Toast.makeText(context, AppStrings.tr(prefs.appLanguage, "已清空最近观看", "Cleared recent history"), Toast.LENGTH_SHORT).show()
+                },
+                onCloseRecent = { uiController.closeRecentDialog() },
+                onSelectQuality = { variantIndex ->
+                    qualityDialogGroup?.variants?.getOrNull(variantIndex)?.let { variant ->
+                        val line = LiveSourcePolicy.line(variant.channel)
+                        val active = playbackIntent.active
+                        val sameLine = catchupRequest == null && qualityDialogGroupIndex == currentGroupIndex &&
+                            active != null && playbackIntent.isCurrent(active) &&
+                            player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId &&
+                            LiveSourcePolicy.line(active.request.channel) == line
+                        if (sameLine || lastQualitySelection == line) {
+                            sidebarController.closeDrawer()
+                            uiController.closeQualityDialog()
+                        } else {
+                            lastQualitySelection = line
+                            playGroupVariant(qualityDialogGroupIndex, variantIndex)
+                        }
+                    }
+                },
+                onCloseQuality = { uiController.closeQualityDialog() },
+            ),
         )
 
         // 底部信息卡
-        val req = catchupRequest
         PlayerBannerLayer(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            val effectiveReqEnd = req?.let { if (it.isTimeshift) maxOf(it.endMillis, System.currentTimeMillis()) else it.endMillis }
-            val catchupConfig = req?.let {
-                CatchupConfiguration(it.startMillis, effectiveReqEnd ?: it.endMillis, catchupPositionMs)
-            }
-            val displayChannel = if (req != null) {
-                allChannels.firstOrNull { it.url == req.liveUrl }
-            } else currentChannel
-
-            val bannerChannel = displayChannel?.let { ch ->
-                val cleanTitle = channelGroups.getOrNull(playingGroupIndex)?.displayTitle
-                    ?: EpgNormalize.displayName(ch.title)
-                if (cleanTitle == ch.title) ch else ch.copy(title = cleanTitle)
-            }
-            val displayTitle = if (req != null) {
-                if (req.isTimeshift) {
-                    val behindSec = (((effectiveReqEnd ?: req.endMillis) - (req.startMillis + catchupPositionMs)).coerceAtLeast(0L)) / 1000L
-                    val behindMin = behindSec / 60L
-                    val behindRemSec = behindSec % 60L
-                    val offsetText = "-%02d:%02d".format(behindMin, behindRemSec)
-                    "${req.programTitle} ($offsetText)"
-                } else {
-                    "${req.programTitle} (${AppStrings.tr(appLanguage, "回看中", "Catchup")})"
-                }
-            } else {
-                if (currentLive.retainedOutsideList) null else displayChannel?.let { nowProgramByUrl[it.url]?.title }
-            }
-            val displayProgress = if (req != null || currentLive.retainedOutsideList) null else {
-                displayChannel?.let { nowProgramByUrl[it.url]?.progress }
-            }
-            val displayNumber = if (req != null) {
-                val idx = channelGroups.indexOfFirst { g -> g.variants.any { it.channel.url == req.liveUrl } }
-                if (idx >= 0) idx + 1 else 0
-            } else currentLive.number
-
-            val bannerProgram = if (req != null) null else bannerChannel?.let { nowProgramByUrl[it.url] }
-            val bannerGroup = if (req != null) {
-                channelGroups.firstOrNull { g -> g.variants.any { it.channel.url == req.liveUrl } }
-            } else playingGroup
-
-            // The channel badge describes the source. AFR and rendering diagnostics use output cadence.
-            val sourceFps = remember(videoFormat) {
-                videoFormat?.let { AvcFieldTiming.missingRate(it) ?: it.frameRate } ?: -1f
-            }
-            val fpsResolution = FrameRateEstimator.resolve(sourceFps, inferredFrameRate, fallback = -1f)
-
-            ChannelInfoBanner(
-                state = if (playback.isInPipMode) InfoCardPolicy.State.HIDDEN else infoCardState,
-                manual = infoCardOverlay?.manual == true,
-                seekOverlayVisible = isSeekOverlayVisible && !playback.isInPipMode,
-                channel = bannerChannel,
-                programTitle = displayTitle,
-                nextProgramTitle = bannerProgram?.nextTitle,
-                nextProgramStartMs = bannerProgram?.nextStartMillis ?: 0L,
-                programProgress = displayProgress,
-                channelNumber = displayNumber,
-                videoFormat = videoFormat,
-                frameRateFallback = fpsResolution.value,
-                audioLabel = audioSummaryText,
-                audioChannelCount = AudioTrackUi.selectedChannelCount(audioTracks, audioOverrideGroup, audioOverrideTrack),
-                catchupConfiguration = catchupConfig,
-                programStartMs = catchupConfig?.startMillis ?: (bannerProgram?.startMillis ?: 0L),
-                programEndMs = catchupConfig?.endMillis ?: (bannerProgram?.endMillis ?: 0L),
-                nowMillis = nowMillis,
-                groupLabel = bannerGroup?.let { ChannelGrouper.displayGroupName(it) },
-                recentCards = cardRecentItems,
-                quickActions = cardQuickActions,
-                focusIndex = infoCardFocusIndex,
-                onMoveFocus = { delta ->
-                    uiController.moveInfoCardFocus(delta, cardRecentItems.size + cardQuickActions.size)
-                },
-                onSwitchRecent = { index ->
-                    InfoCardPolicy.resolveRecentTarget(cardRecentItems, index)?.let { item ->
-                        uiController.noteInfoCardInteraction()
-                        if (switchToRecent(item)) uiController.focusInfoCard(0)
-                    }
-                },
-                onTriggerQuickAction = ::triggerQuickAction,
-                onExitFocus = { uiController.unfocusInfoCard() },
-                onFocusedChanged = { /* 单源状态已在 uiController，无需反向镜像 */ },
-                uiScale = uiScale,
-                uiAlpha = Prefs.uiSurfaceAlpha(uiTransparencyPct),
-                showExactResolution = showExactResolution,
-                animate = true,
-                modifier = Modifier.fillMaxWidth(),
+            PlayerInfoBannerHost(
+                state = PlayerInfoBannerState(
+                    isInPipMode = playback.isInPipMode,
+                    infoCardState = infoCardState,
+                    infoCardManual = infoCardOverlay?.manual == true,
+                    isSeekOverlayVisible = isSeekOverlayVisible,
+                    catchupRequest = catchupRequest,
+                    catchupPositionMs = catchupPositionMs,
+                    allChannels = allChannels,
+                    currentChannel = currentChannel,
+                    channelGroups = channelGroups,
+                    playingGroupIndex = playingGroupIndex,
+                    playingGroup = playingGroup,
+                    currentLiveNumber = currentLive.number,
+                    retainedOutsideList = currentLive.retainedOutsideList,
+                    nowProgramByUrl = nowProgramByUrl,
+                    videoFormat = videoFormat,
+                    inferredFrameRate = inferredFrameRate,
+                    audioSummaryText = audioSummaryText,
+                    audioTracks = audioTracks,
+                    audioOverrideGroup = audioOverrideGroup,
+                    audioOverrideTrack = audioOverrideTrack,
+                    nowMillis = nowMillis,
+                    cardRecentItems = cardRecentItems,
+                    cardQuickActions = cardQuickActions,
+                    infoCardFocusIndex = infoCardFocusIndex,
+                    appLanguage = prefs.appLanguage,
+                    uiScale = prefs.uiScale,
+                    uiTransparencyPct = prefs.uiTransparencyPct,
+                    showExactResolution = prefs.showExactResolution,
+                ),
+                actions = PlayerInfoBannerActions(
+                    onMoveFocus = { delta ->
+                        uiController.moveInfoCardFocus(delta, cardRecentItems.size + cardQuickActions.size)
+                    },
+                    onSwitchRecent = { index ->
+                        InfoCardPolicy.resolveRecentTarget(cardRecentItems, index)?.let { item ->
+                            uiController.noteInfoCardInteraction()
+                            if (switchToRecent(item)) uiController.focusInfoCard(0)
+                        }
+                    },
+                    onTriggerQuickAction = ::triggerQuickAction,
+                    onExitFocus = { uiController.unfocusInfoCard() },
+                ),
             )
         }
     }
@@ -4601,28 +3148,6 @@ private fun PlayerLayers(content: @Composable androidx.compose.foundation.layout
 @Composable
 private fun PlayerBannerLayer(modifier: Modifier, content: @Composable () -> Unit) {
     Box(modifier) { content() }
-}
-
-@Composable
-private fun PlayerSettingsLayer(
-    visible: Boolean,
-    state: @Composable () -> SettingsUiState,
-    actions: @Composable () -> SettingsActions,
-) {
-    // 稳态播放期彻底移出组合树，避免隐身态 SettingsDrawer 随切台/EPG/倒计时反复构建 state 与 actions；
-    // 关闭时保留 180ms 供 120ms 退出动画顺滑收尾后卸载释放内存。
-    var keepMountedForExit by remember { mutableStateOf(false) }
-    LaunchedEffect(visible) {
-        if (visible) {
-            keepMountedForExit = true
-        } else if (keepMountedForExit) {
-            delay(PlayerPollingPolicy.SETTINGS_EXIT_UNMOUNT_DELAY_MS)
-            keepMountedForExit = false
-        }
-    }
-    if (visible || keepMountedForExit) {
-        SettingsDrawer(state = state(), actions = actions())
-    }
 }
 
 private fun clearAudioOverride(player: Player) {

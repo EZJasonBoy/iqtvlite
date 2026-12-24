@@ -11,6 +11,8 @@ class IptvApplication : Application() {
         NetUtil.setIpStackPreference(Prefs.getIpStackPreference(this))
         NetUtil.setDnsMode(Prefs.getDnsMode(this))
         LogoLoader.setLogoLoadEnabledRuntime(Prefs.isLogoLoadEnabled(this))
+        // 第 0ms 启动冷启并行预热（Rust .so / 缓存播放列表单飞解析 / OkHttp 与首台纯 DNS），不阻塞主线程。
+        ColdStartPrewarmer.start(this)
         // AutoUpdateScheduler honours the user's playlist/EPG schedule and backoff.
         AutoUpdateScheduler.start(this)
     }

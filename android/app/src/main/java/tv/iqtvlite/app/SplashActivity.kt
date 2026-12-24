@@ -9,8 +9,8 @@ import java.io.File
 
 class SplashActivity : ComponentActivity() {
     companion object {
-        /** 开屏短时展示官方字标，同时预热磁盘/网络首选项。 */
-        const val SPLASH_VISIBLE_MS = 260L
+        /** 开屏短时展示官方字标，同时与 [ColdStartPrewarmer] 并行预热磁盘列表、Rust 核心与首台 DNS。 */
+        const val SPLASH_VISIBLE_MS = 120L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
