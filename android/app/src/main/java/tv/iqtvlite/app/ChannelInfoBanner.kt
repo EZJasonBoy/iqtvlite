@@ -256,6 +256,13 @@ fun ChannelInfoBanner(
                 .background(containerColor, TvDesignTokens.ShapeFlat)
                 .onPreviewKeyEvent { event ->
                     if (!focused) return@onPreviewKeyEvent false
+                    val isConfirm = event.key == Key.DirectionCenter ||
+                        event.key == Key.Enter ||
+                        event.key == Key.NumPadEnter
+                    // 确认键已在 KeyDown 处执行动作，成对 KeyUp 必须吞掉，防止落到底层 clickable 二次触发或穿透新弹窗。
+                    if (event.type == KeyEventType.KeyUp && isConfirm) {
+                        return@onPreviewKeyEvent true
+                    }
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                     when (event.key) {
                         Key.DirectionLeft -> { onMoveFocus(-1); true }

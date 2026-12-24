@@ -144,6 +144,8 @@ class PlayerActivity : ComponentActivity() {
     private var pendingLongPressKeyCode: Int? = null
     private var longPressFiredForKey: Int? = null
     private var longPressJob: Job? = null
+    // 记录在 ACTION_DOWN 期间引起覆盖层切换的按键，吞掉其成对 ACTION_UP，防穿透误触新弹窗首项
+    private val swallowUpKeys = HashSet<Int>(4)
 
     override fun onResume() {
         super.onResume()
@@ -153,9 +155,15 @@ class PlayerActivity : ComponentActivity() {
         remoteBindings = Prefs.getRemoteBindings(this)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) swallowUpKeys.clear()
+    }
+
     override fun onStop() {
         cancelNumberTimers()
         cancelLongPress()
+        swallowUpKeys.clear()
         uiController.clearDigits()
         super.onStop()
     }
@@ -717,6 +725,10 @@ class PlayerActivity : ComponentActivity() {
                 return true
             }
             if (keyCode == KeyEvent.KEYCODE_BACK) {
+                swallowUpKeys.remove(keyCode)
+                return true
+            }
+            if (swallowUpKeys.remove(keyCode)) {
                 return true
             }
             return super.dispatchKeyEvent(event)
@@ -725,6 +737,20 @@ class PlayerActivity : ComponentActivity() {
         if (event.action != KeyEvent.ACTION_DOWN) {
             return super.dispatchKeyEvent(event)
         }
+
+        val overlayBefore = uiController.currentOverlay
+        val handled = dispatchKeyDown(event)
+        if (OverlayKeyGuard.shouldSwallowMatchingKeyUp(overlayBefore, uiController.currentOverlay)) {
+            swallowUpKeys.add(keyCode)
+        } else if (event.repeatCount == 0) {
+            swallowUpKeys.remove(keyCode)
+        }
+        return handled
+    }
+
+    @android.annotation.SuppressLint("RestrictedApi")
+    private fun dispatchKeyDown(event: KeyEvent): Boolean {
+        val keyCode = event.keyCode
 
         // 3. 数字 OSD 激活态优先（BACK 取消、↑/↓/←/→ 选匹配台、OK 提交、其余键先清 OSD）
         if (uiController.currentDigits.digits.isNotEmpty() && !uiController.currentDigits.confirmed) {
@@ -2557,7 +2583,7 @@ fun VideoPlayerScreen(
                 favoriteUrls = Prefs.getFavoriteUrls(context)
                 uiController.noteInfoCardInteraction(promoteManual = true)
             }
-            InfoCardQuickActionId.SOURCE -> uiController.openQualityDialog(currentGroupIndex)
+            InfoCardQuickActionId.SOURCE -> uiController.openQualityDialog(playingGroupIndex)
             InfoCardQuickActionId.ASPECT -> {
                 val next = effectiveAspectMode.next()
                 val chKey = currentChannelAspectKey

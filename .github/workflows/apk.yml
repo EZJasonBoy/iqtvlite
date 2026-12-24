@@ -20,11 +20,11 @@ on:
       release_version:
         description: Production versionName (e.g. 0.1.2, 0.3.9)
         type: string
-        default: '0.3.19'
+        default: '0.3.20'
       release_version_code:
         description: Production versionCode integer (e.g. 102, 309)
         type: string
-        default: '319'
+        default: '320'
       publish_github_release:
         description: Also publish GitHub Releases (v<version> & latest; requires RELEASE_KEYSTORE_* secrets)
         type: boolean

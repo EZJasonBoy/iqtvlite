@@ -27,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -37,6 +38,9 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +60,7 @@ data class SourceVariantUi(
  * - 修复 P0-10：仅在弹窗打开瞬间（key = visible）请求初始焦点，测速结果刷新延迟不再抢回焦点；
  * - 使用 SafeInitialFocus 防止首帧未挂载崩溃，支持 BringIntoView 自动滚动。
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun QualitySelectorDialog(
     visible: Boolean,
@@ -95,6 +100,9 @@ fun QualitySelectorDialog(
                     true
                 } else false
             },
+            panelModifier = Modifier
+                .testTag("quality_dialog")
+                .semantics { testTagsAsResourceId = true },
         ) {
             Text(
                 text = tr("选择源", "Select Source"),
@@ -129,6 +137,7 @@ fun QualitySelectorDialog(
                         },
                         selected = variant.selected,
                         textScale = textScale,
+                        tag = "quality_item_$index",
                         focusRequester = itemRequesters.getOrNull(index),
                         onClick = { onSelect(index) }
                     )
@@ -147,6 +156,7 @@ private fun SourceOptionItem(
     latencyText: String,
     selected: Boolean,
     textScale: Float,
+    tag: String,
     focusRequester: FocusRequester?,
     onClick: () -> Unit,
 ) {
@@ -158,6 +168,7 @@ private fun SourceOptionItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .testTag(tag)
             .let { m -> if (focusRequester != null) m.focusRequester(focusRequester) else m }
             .bringIntoViewRequester(bringIntoView)
             .background(bg, TvDesignTokens.ShapeFlat)

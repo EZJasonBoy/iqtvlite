@@ -11,11 +11,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -135,8 +144,33 @@ fun TvModalContainer(
     panelAlpha: Float = TvDesignTokens.ALPHA_MODAL,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // 防孤立 KeyUp 穿透：只有在本弹窗挂载后真实收到过确认键 KeyDown，才放行随后的 KeyUp，
+    // 彻底杜绝打开弹窗时按键松手瞬间误触发首项 clickable 导致一闪而过。
+    var sawConfirmDown by remember { mutableStateOf(false) }
+
     Box(
-        modifier = modifier
+        modifier = Modifier
+            .onPreviewKeyEvent { event ->
+                val isConfirm = event.key == Key.DirectionCenter ||
+                    event.key == Key.Enter ||
+                    event.key == Key.NumPadEnter
+                when {
+                    isConfirm && event.type == KeyEventType.KeyDown -> {
+                        sawConfirmDown = true
+                        false
+                    }
+                    isConfirm && event.type == KeyEventType.KeyUp -> {
+                        if (!sawConfirmDown) {
+                            true
+                        } else {
+                            sawConfirmDown = false
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
+            .then(modifier)
             .fillMaxSize()
             .background(Color.Black.copy(alpha = scrimAlpha)),
         contentAlignment = Alignment.Center,
