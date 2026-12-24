@@ -1,6 +1,7 @@
 package tv.iqtvlite.app
 
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.EventListener
 import okhttp3.OkHttpClient
@@ -40,6 +41,19 @@ object NetUtil {
     private const val CONNECT_TIMEOUT_SECONDS = 3L
     private const val READ_TIMEOUT_SECONDS = 12L
     internal const val IPV6_PENALTY_MS = 5L * 60_000L
+    private const val SYSTEM_DNS_CACHE_MAX = 128
+    private const val SYSTEM_DNS_TTL_MS = 90_000L
+
+    private data class DnsCacheEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtMs: Long,
+    )
+
+    private val systemDnsCacheLock = Any()
+    private val systemDnsCache = object : LinkedHashMap<String, DnsCacheEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DnsCacheEntry>?): Boolean =
+            size > SYSTEM_DNS_CACHE_MAX
+    }
 
     @Volatile
     private var stackPreference: IpStackPreference = IpStackPreference.IPV6_FIRST
@@ -55,6 +69,40 @@ object NetUtil {
     fun setIpStackPreference(preference: IpStackPreference) {
         stackPreference = preference
         ipv6UnhealthyUntilMs = 0L
+        clearSystemDnsCache()
+    }
+
+    internal fun clearSystemDnsCache() {
+        synchronized(systemDnsCacheLock) { systemDnsCache.clear() }
+    }
+
+    internal fun evictSystemDnsHost(hostname: String?) {
+        val key = hostname?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return
+        synchronized(systemDnsCacheLock) { systemDnsCache.remove(key) }
+    }
+
+    internal fun resolveSystemCached(
+        hostname: String,
+        nowMs: Long = System.currentTimeMillis(),
+        lookup: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    ): List<InetAddress> {
+        val clean = hostname.trim().lowercase()
+        val isRawIpOrLocal = clean.isEmpty() || clean == "localhost" || clean.contains(':') ||
+            clean.all { it.isDigit() || it == '.' }
+        if (isRawIpOrLocal) return lookup(hostname)
+        synchronized(systemDnsCacheLock) {
+            val hit = systemDnsCache[clean]
+            if (hit != null && nowMs < hit.expiresAtMs && hit.addresses.isNotEmpty()) {
+                return hit.addresses
+            }
+        }
+        val resolved = lookup(hostname)
+        if (resolved.isNotEmpty()) {
+            synchronized(systemDnsCacheLock) {
+                systemDnsCache[clean] = DnsCacheEntry(resolved, nowMs + SYSTEM_DNS_TTL_MS)
+            }
+        }
+        return resolved
     }
 
     internal fun noteConnectFailed(address: InetAddress?, nowMs: Long = System.currentTimeMillis()) {
@@ -118,6 +166,7 @@ object NetUtil {
 
     fun setDnsMode(mode: DnsMode) {
         dnsMode = mode
+        clearSystemDnsCache()
     }
 
     /**
@@ -166,6 +215,7 @@ object NetUtil {
                 hostname = hostname,
                 mode = dnsMode,
                 pref = effectivePref,
+                systemLookup = { resolveSystemCached(it) },
             )
             return orderForConnect(resolved, stackPreference)
         }
@@ -188,6 +238,7 @@ object NetUtil {
         ) {
             if (call.isCanceled()) return
             noteConnectFailed(inetSocketAddress.address)
+            evictSystemDnsHost(call.request().url.host)
         }
 
         override fun connectEnd(
@@ -201,7 +252,9 @@ object NetUtil {
     }
 
     val okHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder().dns(dualStackDns)
+        OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .dns(dualStackDns)
             .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .followRedirects(true)

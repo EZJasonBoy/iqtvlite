@@ -1312,11 +1312,15 @@ fun VideoPlayerScreen(
         )
     }
 
+    val sharedAllocator = remember {
+        androidx.media3.exoplayer.upstream.DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+    }
     var pcmFallback by remember { mutableStateOf(false) }
     fun initializePlayer(softVideoOverride: Boolean = false, prepareNow: Boolean = true) {
         if (player != null) return
         val configuredBufferMin = Prefs.getPlaybackBufferMin(context)
         val loadControl = DefaultLoadControl.Builder()
+            .setAllocator(sharedAllocator)
             .setBufferDurationsMs(
                 PerfTuning.minBufferMs(context),
                 PerfTuning.maxBufferMs(context),
@@ -1394,6 +1398,7 @@ fun VideoPlayerScreen(
         player?.let { StreamPlayback.release(it) }
         player = null
         playerUsesSoftVideo = false
+        runCatching { sharedAllocator.trim() }
     }
 
     fun rebuildPlayer(softVideo: Boolean) {
@@ -1763,7 +1768,16 @@ fun VideoPlayerScreen(
             val failedLine = LiveSourcePolicy.line(failed.request.channel)
             val groupIndex = if (playbackIntent.retainsUnlistedLive) null else groupIndexForLine(failedLine)
             val group = groupIndex?.let { channelGroups[it] }
-            val action = playbackIntent.liveAttempts.onFailure(group, failedLine, failure.errorCodeName, failure.httpStatusCode)
+            val action = playbackIntent.liveAttempts.onFailure(
+                group = group,
+                failed = failedLine,
+                errorCode = failure.errorCodeName,
+                httpStatusCode = failure.httpStatusCode,
+                rankUntried = { g, candidates ->
+                    val endpoints = g.variants.map { streamDefaults.resolve(it.channel) }
+                    StreamSourceRacer.pickBestFailoverIndex(endpoints, candidates)
+                },
+            )
             if (action != LiveSourcePolicy.Recovery.LiveEdge && action != LiveSourcePolicy.Recovery.Reload) {
                 StreamSourceRacer.recordFailure(failed.endpoint)
             }

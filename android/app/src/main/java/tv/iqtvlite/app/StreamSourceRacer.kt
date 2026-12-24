@@ -112,7 +112,7 @@ object StreamSourceRacer {
         }
     }
 
-    /** 同步择优：近期健康最低首帧优先 → 首个未冷却线路 → 默认线路。 */
+    /** 同步择优：近期健康最低首帧优先 → 已测通最低延迟优先 → 首个未冷却线路 → 默认线路。 */
     fun pickFastVariantIndex(
         variants: List<StreamEndpoint>,
         defaultIndex: Int,
@@ -123,9 +123,12 @@ object StreamSourceRacer {
         return synchronized(lock) {
             var bestHealthyIdx = -1
             var bestTtff = Long.MAX_VALUE
+            var bestProbedIdx = -1
+            var bestProbedMs = Int.MAX_VALUE
             var firstNonCoolingIdx = -1
             for (i in variants.indices) {
-                val rec = records[variants[i]]
+                val ep = variants[i]
+                val rec = records[ep]
                 val cooling = rec != null && rec.cooldownUntilMs > nowMs
                 if (!cooling && firstNonCoolingIdx < 0) {
                     firstNonCoolingIdx = i
@@ -136,11 +139,65 @@ object StreamSourceRacer {
                         bestHealthyIdx = i
                     }
                 }
+                if (!cooling) {
+                    val probed = SourceLatencyProber.cachedLatencyMs(ep, nowMs)
+                    if (probed != null && probed < bestProbedMs) {
+                        bestProbedMs = probed
+                        bestProbedIdx = i
+                    }
+                }
             }
             when {
                 bestHealthyIdx >= 0 -> bestHealthyIdx
+                bestProbedIdx >= 0 -> bestProbedIdx
                 firstNonCoolingIdx >= 0 -> firstNonCoolingIdx
                 else -> safeDefault
+            }
+        }
+    }
+
+    /**
+     * 为多源自动故障转移选出最优未尝试线路：跳过冷却中的死链，优先选择近期健康或实测延迟最低的候选。
+     */
+    fun pickBestFailoverIndex(
+        variants: List<StreamEndpoint>,
+        untriedIndices: List<Int>,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Int? {
+        if (untriedIndices.isEmpty()) return null
+        if (untriedIndices.size == 1) return untriedIndices.first()
+        return synchronized(lock) {
+            var bestHealthyIdx = -1
+            var bestTtff = Long.MAX_VALUE
+            var bestProbedIdx = -1
+            var bestProbedMs = Int.MAX_VALUE
+            var firstNonCoolingIdx = -1
+            for (idx in untriedIndices) {
+                val ep = variants.getOrNull(idx) ?: continue
+                val rec = records[ep]
+                val cooling = rec != null && rec.cooldownUntilMs > nowMs
+                if (!cooling && firstNonCoolingIdx < 0) {
+                    firstNonCoolingIdx = idx
+                }
+                if (!cooling && rec != null && rec.lastSuccessMs > 0L && (nowMs - rec.lastSuccessMs) <= RECENT_HEALTHY_WINDOW_MS) {
+                    if (rec.lastTtffMs < bestTtff) {
+                        bestTtff = rec.lastTtffMs
+                        bestHealthyIdx = idx
+                    }
+                }
+                if (!cooling) {
+                    val probed = SourceLatencyProber.cachedLatencyMs(ep, nowMs)
+                    if (probed != null && probed < bestProbedMs) {
+                        bestProbedMs = probed
+                        bestProbedIdx = idx
+                    }
+                }
+            }
+            when {
+                bestHealthyIdx >= 0 -> bestHealthyIdx
+                bestProbedIdx >= 0 -> bestProbedIdx
+                firstNonCoolingIdx >= 0 -> firstNonCoolingIdx
+                else -> untriedIndices.first()
             }
         }
     }
@@ -186,8 +243,14 @@ object StreamSourceRacer {
                     val jobs = candidates.map { idx ->
                         launch {
                             val endpoint = variants[idx]
-                            if (probeSingle(endpoint)) winner.complete(idx)
-                            else if (!winner.isCompleted) recordFailure(endpoint)
+                            val startNs = System.nanoTime()
+                            if (probeSingle(endpoint)) {
+                                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)
+                                SourceLatencyProber.recordObservedLatency(endpoint, elapsedMs)
+                                winner.complete(idx)
+                            } else if (!winner.isCompleted) {
+                                recordFailure(endpoint)
+                            }
                         }
                     }
                     launch {

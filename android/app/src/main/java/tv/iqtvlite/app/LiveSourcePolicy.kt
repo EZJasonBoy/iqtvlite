@@ -33,10 +33,17 @@ internal object LiveSourcePolicy {
     fun line(channel: Channel): Line =
         Line(channel.url, channel.userAgent, channel.referrer, channel.customHeaders)
 
-    fun nextIndex(group: ChannelGroup, after: Int, tried: Set<Line>): Int? {
+    fun nextIndex(
+        group: ChannelGroup,
+        after: Int,
+        tried: Set<Line>,
+        rankUntried: ((List<Int>) -> Int?)? = null,
+    ): Int? {
         val count = group.variants.size
-        return (1..count).asSequence().map { (after + it) % count }
-            .firstOrNull { line(group.variants[it].channel) !in tried }
+        val untried = (1..count).map { (after + it) % count }
+            .filter { line(group.variants[it].channel) !in tried }
+        if (untried.isEmpty()) return null
+        return rankUntried?.invoke(untried)?.takeIf { it in untried } ?: untried.first()
     }
 
     fun preferredIndex(group: ChannelGroup, fingerprint: String?): Int? {
@@ -96,6 +103,7 @@ internal object LiveSourcePolicy {
             failed: Line,
             errorCode: String,
             httpStatusCode: Int? = null,
+            rankUntried: ((ChannelGroup, List<Int>) -> Int?)? = null,
         ): Recovery {
             if (errorCode == "ERROR_CODE_BEHIND_LIVE_WINDOW" && liveEdgeRetries < MAX_LIVE_EDGE_RETRIES) {
                 liveEdgeRetries++
@@ -106,7 +114,7 @@ internal object LiveSourcePolicy {
                 val from = group.variants.indexOfFirst { line(it.channel) == failed }
                 if (from < 0) return Recovery.Stop
                 tried.add(failed)
-                val to = nextIndex(group, from, tried)
+                val to = nextIndex(group, from, tried) { candidates -> rankUntried?.invoke(group, candidates) }
                 if (to != null) return Recovery.Switch(from, to)
                 // All backup lines failed: if they were rejected by expired auth tokens, refresh playlist once.
                 if (authOrExpired && !refreshed && errorCode != "VIDEO_EXCEEDS_CAPABILITIES") {

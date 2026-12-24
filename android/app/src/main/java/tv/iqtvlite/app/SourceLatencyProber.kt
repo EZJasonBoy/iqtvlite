@@ -38,8 +38,18 @@ object SourceLatencyProber {
             .build()
     }
 
-    fun cachedLatencyMs(endpoint: StreamEndpoint): Int? =
-        cache[endpoint]?.takeIf { System.currentTimeMillis() - it.probedAt <= CACHE_TTL_MS }?.latencyMs
+    fun cachedLatencyMs(endpoint: StreamEndpoint, nowMs: Long = System.currentTimeMillis()): Int? =
+        cache[endpoint]?.takeIf { nowMs - it.probedAt <= CACHE_TTL_MS }?.latencyMs
+
+    /** 记录并发竞速或起播实测到的连通延迟，使线路切换弹窗与静默健康度直接复用，避免重复探测。 */
+    fun recordObservedLatency(endpoint: StreamEndpoint, latencyMs: Int, nowMs: Long = System.currentTimeMillis()) {
+        if (latencyMs <= 0) return
+        cache[endpoint] = CacheEntry(latencyMs, nowMs)
+    }
+
+    internal fun clearCacheForTest() {
+        cache.clear()
+    }
 
     // Only the visible line picker triggers probes. Bound history across subscription changes.
     suspend fun probeAll(endpoints: List<StreamEndpoint>): Map<StreamEndpoint, Int?> = withContext(Dispatchers.IO) {
@@ -50,6 +60,9 @@ object SourceLatencyProber {
                 probeSemaphore.withPermit {
                     val latency = measure(endpoint)
                     cache[endpoint] = CacheEntry(latency, System.currentTimeMillis())
+                    if (latency == null) {
+                        StreamSourceRacer.recordFailure(endpoint)
+                    }
                     endpoint to latency
                 }
             }
