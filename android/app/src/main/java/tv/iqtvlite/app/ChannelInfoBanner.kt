@@ -1,11 +1,8 @@
 package tv.iqtvlite.app
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -1082,23 +1079,22 @@ fun TechSpecText(text: String) {
 
 @Composable
 private fun OkPeekCue(modifier: Modifier = Modifier) {
-    val pulse = rememberInfiniteTransition(label = "ok_peek_cue")
-    val dyFracState = pulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "ok_peek_dy",
-    )
+    val dyFracAnim = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        // 有界 2 次轻呼吸后定格，避免 7 秒展示期内以 60fps 无限重绘 Canvas 抢占弱机解码资源。
+        repeat(2) {
+            dyFracAnim.animateTo(1f, tween(durationMillis = 700, easing = FastOutSlowInEasing))
+            dyFracAnim.animateTo(0f, tween(durationMillis = 700, easing = FastOutSlowInEasing))
+        }
+        dyFracAnim.animateTo(0.45f, tween(durationMillis = 300, easing = FastOutSlowInEasing))
+    }
     val path = remember { Path() }
     Canvas(
         modifier = modifier
             .width(46.dp)
             .height(8.dp),
     ) {
-        val dyFrac = dyFracState.value
+        val dyFrac = dyFracAnim.value
         val cueAlpha = 0.42f + 0.43f * dyFrac
         val w = size.width
         val h = size.height

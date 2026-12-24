@@ -1044,12 +1044,19 @@ fun VideoPlayerScreen(
 
     var firstFrameRendered by remember { mutableStateOf(false) }
     var inferredFrameRate by remember { mutableStateOf<Float?>(null) }
-    val needsFpsPoll = infoCardOverlay != null
+    val formatKnownFps = remember(videoFormat) {
+        videoFormat?.let { AvcFieldTiming.missingRate(it) ?: it.frameRate } ?: -1f
+    }
+    val needsFpsPoll = PlayerPollingPolicy.shouldPollInferredFps(
+        infoCardVisible = infoCardOverlay != null,
+        formatFps = formatKnownFps,
+    )
     LaunchedEffect(player, needsFpsPoll, currentGroupIndex, currentVariantIndex) {
         if (!needsFpsPoll) return@LaunchedEffect
         while (true) {
-            inferredFrameRate = StreamPlayback.inferredFrameRate(player)
-            delay(400L)
+            val next = StreamPlayback.inferredFrameRate(player)
+            if (next != inferredFrameRate) inferredFrameRate = next
+            delay(PlayerPollingPolicy.fpsPollIntervalMs(next))
         }
     }
 
@@ -1274,13 +1281,19 @@ fun VideoPlayerScreen(
         }
     }
 
-    LaunchedEffect(catchupRequest, player) {
+    val needsCatchupPositionPoll = PlayerPollingPolicy.shouldPollCatchupPosition(
+        hasCatchupRequest = catchupRequest != null,
+        infoCardVisible = infoCardOverlay != null,
+        seekOverlayVisible = isSeekOverlayVisible,
+    )
+    LaunchedEffect(catchupRequest, player, needsCatchupPositionPoll) {
         val p = player
         if (catchupRequest == null || p == null) {
             catchupPositionMs = 0L
             pendingCatchupSeekPosMs = null
             return@LaunchedEffect
         }
+        if (!needsCatchupPositionPoll) return@LaunchedEffect
         while (true) {
             val req = catchupRequest ?: break
             val effectiveEnd = if (req.isTimeshift) maxOf(req.endMillis, System.currentTimeMillis()) else req.endMillis
@@ -1290,7 +1303,7 @@ fun VideoPlayerScreen(
                 val baseOffset = (req.streamStartMillis - req.startMillis).coerceAtLeast(0L)
                 catchupPositionMs = (baseOffset + p.currentPosition.coerceAtLeast(0L)).coerceIn(0L, total)
             }
-            delay(500L)
+            delay(PlayerPollingPolicy.CATCHUP_POLL_MS)
         }
     }
 
@@ -1524,6 +1537,70 @@ fun VideoPlayerScreen(
         onDispose { playbackIntent.rebuild = null }
     }
 
+    fun applyPrefsSnapshot(
+        snap: PlayerPrefsSnapshot,
+        includeSourcesAndFavorites: Boolean = true,
+        streamWillFlush: Boolean = false,
+        forceBindingsNotify: Boolean = false,
+    ) {
+        if (snap.appLanguage != appLanguage) {
+            appLanguage = snap.appLanguage
+        }
+        AppStrings.set(snap.appLanguage)
+        if (includeSourcesAndFavorites) {
+            sources = snap.sources
+            activeSourceId = snap.activeSourceId
+            favoriteUrls = snap.favoriteUrls
+        }
+        globalUserAgent = snap.globalUserAgent
+        globalCustomHeaders = snap.globalCustomHeaders
+        uiScale = snap.uiScale
+        uiTransparencyPct = snap.uiTransparencyPct
+        infoPanelTimeoutSec = snap.infoPanelTimeoutSec
+        showInfoOnZap = snap.showInfoOnZap
+        showClockInPlayer = snap.showClockInPlayer
+        showExactResolution = snap.showExactResolution
+        showFavoritesGroup = snap.showFavoritesGroup
+        showAllChannelsGroup = snap.showAllChannelsGroup
+        infoOkMode = snap.infoOkMode
+        playbackBufferMin = snap.playbackBufferMin
+        autoUpdatePlaylist = snap.autoUpdatePlaylist
+        autoUpdateEpg = snap.autoUpdateEpg
+        autoCheckUpdate = snap.autoCheckUpdate
+        logoPrefetchEnabled = snap.logoPrefetchEnabled
+        logoLoadEnabled = snap.logoLoadEnabled
+        LogoLoader.setLogoLoadEnabledRuntime(snap.logoLoadEnabled)
+        zapPreconnectEnabled = snap.zapPreconnectEnabled
+        multicastPrewarmEnabled = snap.multicastPrewarmEnabled
+        jingcaiExperiment = snap.jingcaiExperiment
+        videoAspectMode = snap.videoAspectMode
+        perfHudEnabled = snap.perfHudEnabled
+        webuiBackgroundEnabled = snap.webuiBackgroundEnabled
+        ipStackPreference = snap.ipStackPreference
+        dnsMode = snap.dnsMode
+        epgOffsetMinutes = snap.epgOffsetMinutes
+        autoFrameRateEnabled = snap.autoFrameRateEnabled
+        syncAudioProcessorConfig(streamWillFlush = streamWillFlush)
+        channelDecoderVersion++
+        autoStartOnBoot = snap.autoStartOnBoot
+        resumeLastChannel = snap.resumeLastChannel
+        homePipEnabled = snap.homePipEnabled
+        doubleBackExitEnabled = snap.doubleBackExitEnabled
+        epgRetentionDays = snap.epgRetentionDays
+        epgUpdateOnPlaylistChange = snap.epgUpdateOnPlaylistChange
+        videoDecoderMode = snap.videoDecoderMode
+        rebuildOn4kZap = snap.rebuildOn4kZap
+        defaultSubtitlesEnabled = snap.defaultSubtitlesEnabled
+        subtitlePreferredLang = snap.subtitlePreferredLang
+        epgSourceConfigured = snap.epgSourceConfigured
+        remoteHabits = snap.remoteHabits
+        remoteCbs.onRemoteSettingsChanged(snap.remoteHabits)
+        if (forceBindingsNotify || snap.remoteBindings != remoteCbs.remoteBindings) {
+            remoteCbs.onBindingsChanged(snap.remoteBindings)
+        }
+        groupConfigsVersion++
+    }
+
     DisposableEffect(lifecycleOwner) {
         val activity = context as? Activity
         val stopObserving = if (activity != null) {
@@ -1534,57 +1611,12 @@ fun VideoPlayerScreen(
                 Lifecycle.Event.ON_START -> initializePlayer()
                 Lifecycle.Event.ON_RESUME -> {
                     // 从扫码配置页或后台返回时同步所有可能被 Web 控制台修改的配置
-                    appLanguage = Prefs.getAppLanguage(context)
-                    AppStrings.set(appLanguage)
-                    sources = Prefs.getSources(context)
-                    activeSourceId = Prefs.getActiveSourceId(context)
-                    globalUserAgent = Prefs.getGlobalUserAgent(context)
-                    globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
-                    uiScale = Prefs.getUiScale(context)
-                    uiTransparencyPct = Prefs.getUiTransparencyPct(context)
-                    infoPanelTimeoutSec = Prefs.getInfoPanelTimeoutSec(context)
-                    showInfoOnZap = Prefs.isShowInfoOnZap(context)
-                    showClockInPlayer = Prefs.isShowClockInPlayer(context)
-                    showExactResolution = Prefs.isShowExactResolution(context)
-                    showFavoritesGroup = Prefs.isShowFavoritesGroup(context)
-                    showAllChannelsGroup = Prefs.isShowAllChannelsGroup(context)
-                    infoOkMode = Prefs.getInfoOkMode(context)
-                    playbackBufferMin = Prefs.getPlaybackBufferMin(context)
-                    autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
-                    autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
-                    autoCheckUpdate = Prefs.isAutoCheckUpdateEnabled(context)
-                    logoPrefetchEnabled = Prefs.isLogoPrefetchEnabled(context)
-                    logoLoadEnabled = Prefs.isLogoLoadEnabled(context)
-                    LogoLoader.setLogoLoadEnabledRuntime(logoLoadEnabled)
-                    ipStackPreference = Prefs.getIpStackPreference(context)
-                    dnsMode = Prefs.getDnsMode(context)
-                    epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
-                    autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
-                    syncAudioProcessorConfig()
-                    autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
-                    resumeLastChannel = Prefs.isResumeLastChannel(context)
-                    homePipEnabled = Prefs.isHomePipEnabled(context)
-                    doubleBackExitEnabled = Prefs.isDoubleBackExitEnabled(context)
-                    epgRetentionDays = Prefs.getEpgRetentionDays(context)
-                    epgUpdateOnPlaylistChange = Prefs.isEpgUpdateOnPlaylistChange(context)
-                    videoDecoderMode = Prefs.getVideoDecoderMode(context)
-                    rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
-                    defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
-                    subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
-                    videoAspectMode = Prefs.getVideoAspectMode(context)
-                    zapPreconnectEnabled = Prefs.getZapPreconnectEnabled(context)
-                    multicastPrewarmEnabled = Prefs.getMulticastPrewarmEnabled(context)
-                    jingcaiExperiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
-                    perfHudEnabled = Prefs.isPerfHudEnabled(context)
-                    webuiBackgroundEnabled = Prefs.isWebUiBackgroundEnabled(context)
-                    favoriteUrls = Prefs.getFavoriteUrls(context)
-                    epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
-                    remoteHabits = Prefs.getRemoteSettings(context)
-                    remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                    val storedBindings = Prefs.getRemoteBindings(context)
-                    if (storedBindings != remoteCbs.remoteBindings) {
-                        remoteCbs.onBindingsChanged(storedBindings)
-                    }
+                    applyPrefsSnapshot(
+                        snap = PlayerPrefsSync.read(context),
+                        includeSourcesAndFavorites = true,
+                        streamWillFlush = false,
+                        forceBindingsNotify = false,
+                    )
                 }
                 Lifecycle.Event.ON_STOP -> {
                     catchupServerSeekJob?.cancel()
@@ -3335,6 +3367,45 @@ fun VideoPlayerScreen(
             }
         }
 
+        fun handleWebStateSynced() {
+            val snap = PlayerPrefsSync.read(context)
+            applyPrefsSnapshot(
+                snap = snap,
+                includeSourcesAndFavorites = true,
+                streamWillFlush = false,
+                forceBindingsNotify = true,
+            )
+            notifySettings(AppStrings.tr(snap.appLanguage, "已同步手机端配置", "Synced WebUI settings"))
+        }
+
+        fun handleWebPushSource(live: String, epg: String) {
+            sources = Prefs.getSources(context)
+            activeSourceId = Prefs.getActiveSourceId(context)
+            val existingIds = sources.map { it.id }.toSet()
+            val pushed = sources.firstOrNull { it.url == live }
+                ?: sources.firstOrNull { it.id == activeSourceId }
+                ?: PlaylistSource(
+                    id = PlaylistSources.newId(live, existingIds),
+                    name = PlaylistSources.defaultNameForUrl(live),
+                    url = live,
+                    epgUrl = epg,
+                )
+            if (pushed.url.isNotBlank()) {
+                switchToSource(pushed, closeSettingsAfter = false)
+            } else {
+                AutoUpdateScheduler.refreshNow(context, playlist = true, epg = epg.isNotBlank())
+            }
+            notifySettings(AppStrings.tr(appLanguage, "已接收手机推送播放源", "Received WebUI playlist"))
+        }
+
+        fun handleWebPlayChannel(targetUrl: String) {
+            val targetGroupIdx = ChannelGrouper.findGroupIndexByUrl(channelGroups, targetUrl)
+            if (targetGroupIdx != null) {
+                playGroupAuto(targetGroupIdx)
+                uiController.closeAll()
+            }
+        }
+
         val settingsState: @Composable () -> SettingsUiState = {
             SettingsUiState(
                 visible = settingsDrawerOpen,
@@ -4054,155 +4125,33 @@ fun VideoPlayerScreen(
                         Prefs.saveSourceGroupConfig(context, sourceId, cfg)
                         groupConfigsVersion++
                     },
-                    onWebStateSynced = {
-                        val nextLang = Prefs.getAppLanguage(context)
-                        if (nextLang != appLanguage) {
-                            appLanguage = nextLang
-                            AppStrings.set(nextLang)
-                        }
-                        sources = Prefs.getSources(context)
-                        activeSourceId = Prefs.getActiveSourceId(context)
-                        globalUserAgent = Prefs.getGlobalUserAgent(context)
-                        globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
-                        uiScale = Prefs.getUiScale(context)
-                        uiTransparencyPct = Prefs.getUiTransparencyPct(context)
-                        infoPanelTimeoutSec = Prefs.getInfoPanelTimeoutSec(context)
-                        showInfoOnZap = Prefs.isShowInfoOnZap(context)
-                        showClockInPlayer = Prefs.isShowClockInPlayer(context)
-                        showExactResolution = Prefs.isShowExactResolution(context)
-                        showFavoritesGroup = Prefs.isShowFavoritesGroup(context)
-                        showAllChannelsGroup = Prefs.isShowAllChannelsGroup(context)
-                        infoOkMode = Prefs.getInfoOkMode(context)
-                        playbackBufferMin = Prefs.getPlaybackBufferMin(context)
-                        autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
-                        autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
-                        autoCheckUpdate = Prefs.isAutoCheckUpdateEnabled(context)
-                        logoPrefetchEnabled = Prefs.isLogoPrefetchEnabled(context)
-                        logoLoadEnabled = Prefs.isLogoLoadEnabled(context)
-                        LogoLoader.setLogoLoadEnabledRuntime(logoLoadEnabled)
-                        zapPreconnectEnabled = Prefs.getZapPreconnectEnabled(context)
-                        multicastPrewarmEnabled = Prefs.getMulticastPrewarmEnabled(context)
-                        jingcaiExperiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
-                        videoAspectMode = Prefs.getVideoAspectMode(context)
-                        perfHudEnabled = Prefs.isPerfHudEnabled(context)
-                        webuiBackgroundEnabled = Prefs.isWebUiBackgroundEnabled(context)
-                        favoriteUrls = Prefs.getFavoriteUrls(context)
-                        ipStackPreference = Prefs.getIpStackPreference(context)
-                        dnsMode = Prefs.getDnsMode(context)
-                        epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
-                        autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
-                        syncAudioProcessorConfig()
-                        channelDecoderVersion++
-                        autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
-                        resumeLastChannel = Prefs.isResumeLastChannel(context)
-                        homePipEnabled = Prefs.isHomePipEnabled(context)
-                        doubleBackExitEnabled = Prefs.isDoubleBackExitEnabled(context)
-                        epgRetentionDays = Prefs.getEpgRetentionDays(context)
-                        epgUpdateOnPlaylistChange = Prefs.isEpgUpdateOnPlaylistChange(context)
-                        videoDecoderMode = Prefs.getVideoDecoderMode(context)
-                        rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
-                        defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
-                        subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
-                        epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
-                        val newBindings = Prefs.getRemoteBindings(context)
-                        remoteCbs.onBindingsChanged(newBindings)
-                        val newHabits = Prefs.getRemoteSettings(context)
-                        remoteHabits = newHabits
-                        remoteCbs.onRemoteSettingsChanged(newHabits)
-                        groupConfigsVersion++
-                        notifySettings(AppStrings.tr(appLanguage, "已同步手机端配置", "Synced WebUI settings"))
-                    },
+                    onWebStateSynced = ::handleWebStateSynced,
                     onResetAllSettings = {
                         val prevVideoDec = videoDecoderMode
                         val prevAudioPt = audioPassthroughMode
                         val prevAudioDec = audioDecoderMode
                         Prefs.resetPreferencesToDefaults(context)
+                        Prefs.clearAllChannelAspectOverrides(context)
                         ZapPreconnect.cancel()
                         MulticastPrewarm.cancel()
-                        val nextLang = Prefs.getAppLanguage(context)
-                        appLanguage = nextLang
-                        AppStrings.set(nextLang)
-                        uiScale = Prefs.getUiScale(context)
-                        uiTransparencyPct = Prefs.getUiTransparencyPct(context)
-                        infoPanelTimeoutSec = Prefs.getInfoPanelTimeoutSec(context)
-                        showInfoOnZap = Prefs.isShowInfoOnZap(context)
-                        showClockInPlayer = Prefs.isShowClockInPlayer(context)
-                        showExactResolution = Prefs.isShowExactResolution(context)
-                        showFavoritesGroup = Prefs.isShowFavoritesGroup(context)
-                        showAllChannelsGroup = Prefs.isShowAllChannelsGroup(context)
-                        infoOkMode = Prefs.getInfoOkMode(context)
-                        logoPrefetchEnabled = Prefs.isLogoPrefetchEnabled(context)
-                        logoLoadEnabled = Prefs.isLogoLoadEnabled(context)
-                        LogoLoader.setLogoLoadEnabledRuntime(logoLoadEnabled)
-                        playbackBufferMin = Prefs.getPlaybackBufferMin(context)
-                        zapPreconnectEnabled = Prefs.getZapPreconnectEnabled(context)
-                        multicastPrewarmEnabled = Prefs.getMulticastPrewarmEnabled(context)
-                        jingcaiExperiment = JingcaiExperiment.parse(Prefs.getJingcaiExperiment(context))
-                        autoUpdatePlaylist = Prefs.getAutoUpdatePlaylist(context)
-                        autoUpdateEpg = Prefs.getAutoUpdateEpg(context)
-                        autoCheckUpdate = Prefs.isAutoCheckUpdateEnabled(context)
-                        globalUserAgent = Prefs.getGlobalUserAgent(context)
-                        globalCustomHeaders = Prefs.getGlobalCustomHeaders(context)
-                        Prefs.clearAllChannelAspectOverrides(context)
-                        videoAspectMode = Prefs.getVideoAspectMode(context)
-                        perfHudEnabled = Prefs.isPerfHudEnabled(context)
-                        webuiBackgroundEnabled = Prefs.isWebUiBackgroundEnabled(context)
-                        LanWebServerManager.setEnabled(context, webuiBackgroundEnabled)
+                        val snap = PlayerPrefsSync.read(context)
+                        applyPrefsSnapshot(
+                            snap = snap,
+                            includeSourcesAndFavorites = false,
+                            streamWillFlush = true,
+                            forceBindingsNotify = true,
+                        )
+                        LanWebServerManager.setEnabled(context, snap.webuiBackgroundEnabled)
                         channelAspectVersion++
-                        ipStackPreference = Prefs.getIpStackPreference(context)
-                        dnsMode = Prefs.getDnsMode(context)
-                        epgOffsetMinutes = Prefs.getEpgOffsetMinutes(context)
-                        autoFrameRateEnabled = Prefs.isAutoFrameRateEnabled(context)
                         audioOnlyMode = false
                         applyAudioOnlyTrackSelection(player, false)
-                        syncAudioProcessorConfig(streamWillFlush = true)
-                        channelDecoderVersion++
-                        autoStartOnBoot = Prefs.isAutoStartOnBoot(context)
-                        resumeLastChannel = Prefs.isResumeLastChannel(context)
-                        homePipEnabled = Prefs.isHomePipEnabled(context)
-                        doubleBackExitEnabled = Prefs.isDoubleBackExitEnabled(context)
-                        epgRetentionDays = Prefs.getEpgRetentionDays(context)
-                        epgUpdateOnPlaylistChange = Prefs.isEpgUpdateOnPlaylistChange(context)
-                        videoDecoderMode = Prefs.getVideoDecoderMode(context)
-                        rebuildOn4kZap = Prefs.isRebuildOn4kZap(context)
-                        defaultSubtitlesEnabled = Prefs.isDefaultSubtitlesEnabled(context)
-                        subtitlePreferredLang = Prefs.getSubtitlePreferredLang(context)
-                        epgSourceConfigured = Prefs.getEpgSource(context).isNotBlank()
-                        remoteHabits = Prefs.getRemoteSettings(context)
-                        remoteCbs.onRemoteSettingsChanged(remoteHabits)
-                        remoteCbs.onBindingsChanged(Prefs.getRemoteBindings(context))
-                        groupConfigsVersion++
                         if (prevVideoDec != videoDecoderMode || prevAudioPt != audioPassthroughMode || prevAudioDec != audioDecoderMode) {
                             rebuildPlayer(softVideo = videoDecoderMode.equals("SOFTWARE", ignoreCase = true))
                         }
-                        notifySettings(AppStrings.tr(nextLang, "已还原全部默认设置", "Settings restored to defaults"))
+                        notifySettings(AppStrings.tr(snap.appLanguage, "已还原全部默认设置", "Settings restored to defaults"))
                     },
-                    onWebPushSource = { live, epg ->
-                        sources = Prefs.getSources(context)
-                        activeSourceId = Prefs.getActiveSourceId(context)
-                        val existingIds = sources.map { it.id }.toSet()
-                        val pushed = sources.firstOrNull { it.url == live }
-                            ?: sources.firstOrNull { it.id == activeSourceId }
-                            ?: PlaylistSource(
-                                id = PlaylistSources.newId(live, existingIds),
-                                name = PlaylistSources.defaultNameForUrl(live),
-                                url = live,
-                                epgUrl = epg,
-                            )
-                        if (pushed.url.isNotBlank()) {
-                            switchToSource(pushed, closeSettingsAfter = false)
-                        } else {
-                            AutoUpdateScheduler.refreshNow(context, playlist = true, epg = epg.isNotBlank())
-                        }
-                        notifySettings(AppStrings.tr(appLanguage, "已接收手机推送播放源", "Received WebUI playlist"))
-                    },
-                    onWebPlayChannel = { targetUrl ->
-                        val targetGroupIdx = ChannelGrouper.findGroupIndexByUrl(channelGroups, targetUrl)
-                        if (targetGroupIdx != null) {
-                            playGroupAuto(targetGroupIdx)
-                            uiController.closeAll()
-                        }
-                    },
+                    onWebPushSource = ::handleWebPushSource,
+                    onWebPlayChannel = ::handleWebPlayChannel,
                     onRefreshSingleSource = { target ->
                         if (PlaylistSources.isLocalSourceUrl(target.url)) {
                             notifySettings(AppStrings.tr(appLanguage, "本地上传列表不支持在线更新", "Local uploaded playlist cannot be refreshed online"))
@@ -4267,7 +4216,6 @@ fun VideoPlayerScreen(
         }
 
         // ── 进程级后台 WebUI 常驻绑定（REQ-U-04：进出设置不中断，手机随时遥控/电脑随时 /api/diag 调试） ──
-        val currentSettingsActions = settingsActions()
         val lanPlaybackSnapRef = remember { java.util.concurrent.atomic.AtomicReference(LanWebServerManager.PlaybackStatusSnapshot()) }
         val activeSourceName = sources.firstOrNull { it.id == activeSourceId }?.name.orEmpty()
         val activeChannelTitle = playingGroup?.displayTitle ?: currentChannel?.title.orEmpty()
@@ -4287,7 +4235,9 @@ fun VideoPlayerScreen(
                 decoder = PlaybackDiagCenter.decoderName.takeIf { it != "-" }.orEmpty(),
             )
         )
-        val latestLanActions = rememberUpdatedState(currentSettingsActions)
+        val latestLanPushSource = rememberUpdatedState<(String, String) -> Unit>(::handleWebPushSource)
+        val latestLanStateSynced = rememberUpdatedState<() -> Unit>(::handleWebStateSynced)
+        val latestLanPlayChannel = rememberUpdatedState<(String) -> Unit>(::handleWebPlayChannel)
         val latestLanSwitchSource = rememberUpdatedState<(PlaylistSource) -> Unit>({ src ->
             switchToSource(src, closeSettingsAfter = false)
         })
@@ -4393,10 +4343,10 @@ fun VideoPlayerScreen(
         })
         DisposableEffect(lifecycleOwner) {
             val callbacks = LanWebServerManager.Callbacks(
-                onPush = { live, epg -> latestLanActions.value.onWebPushSource(live, epg) },
-                onStateChanged = { latestLanActions.value.onWebStateSynced() },
+                onPush = { live, epg -> latestLanPushSource.value(live, epg) },
+                onStateChanged = { latestLanStateSynced.value() },
                 onSwitchAndPlay = { src -> latestLanSwitchSource.value(src) },
-                onPlayChannelUrl = { channelUrl -> latestLanActions.value.onWebPlayChannel(channelUrl) },
+                onPlayChannelUrl = { channelUrl -> latestLanPlayChannel.value(channelUrl) },
                 onRemoteControl = { action -> latestLanRemoteControl.value(action) },
                 getPlaybackSnapshot = { lanPlaybackSnapRef.get() },
             )
@@ -4456,11 +4406,15 @@ fun VideoPlayerScreen(
             }
         }
 
-        PlayerSettingsLayer(settingsState) { currentSettingsActions }
+        PlayerSettingsLayer(
+            visible = settingsDrawerOpen,
+            state = settingsState,
+            actions = settingsActions,
+        )
 
         AudioTrackDialog(
             visible = audioDialogOpen,
-            items = AudioTrackUi.buildItems(audioTracks, audioOverrideGroup, audioOverrideTrack, appLanguage),
+            items = if (audioDialogOpen) AudioTrackUi.buildItems(audioTracks, audioOverrideGroup, audioOverrideTrack, appLanguage) else emptyList(),
             hasAudio = audioTracks.isNotEmpty(),
             textScale = uiScale.textScale,
             onSelect = { item ->
@@ -4473,7 +4427,11 @@ fun VideoPlayerScreen(
 
         SubtitleTrackDialog(
             visible = subtitleDialogOpen && !playback.isInPipMode,
-            items = SubtitleTrackUi.buildItems(subtitleTracks, subtitleDisabled, subtitleOverrideGroup, subtitleOverrideTrack, appLanguage),
+            items = if (subtitleDialogOpen && !playback.isInPipMode) {
+                SubtitleTrackUi.buildItems(subtitleTracks, subtitleDisabled, subtitleOverrideGroup, subtitleOverrideTrack, appLanguage)
+            } else {
+                emptyList()
+            },
             hasSubtitles = subtitleTracks.isNotEmpty(),
             textScale = uiScale.textScale,
             onSelect = { item ->
@@ -4647,10 +4605,24 @@ private fun PlayerBannerLayer(modifier: Modifier, content: @Composable () -> Uni
 
 @Composable
 private fun PlayerSettingsLayer(
+    visible: Boolean,
     state: @Composable () -> SettingsUiState,
     actions: @Composable () -> SettingsActions,
 ) {
-    SettingsDrawer(state = state(), actions = actions())
+    // 稳态播放期彻底移出组合树，避免隐身态 SettingsDrawer 随切台/EPG/倒计时反复构建 state 与 actions；
+    // 关闭时保留 180ms 供 120ms 退出动画顺滑收尾后卸载释放内存。
+    var keepMountedForExit by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            keepMountedForExit = true
+        } else if (keepMountedForExit) {
+            delay(PlayerPollingPolicy.SETTINGS_EXIT_UNMOUNT_DELAY_MS)
+            keepMountedForExit = false
+        }
+    }
+    if (visible || keepMountedForExit) {
+        SettingsDrawer(state = state(), actions = actions())
+    }
 }
 
 private fun buildPrefetchLogoUrls(channels: List<Channel>, currentIndex: Int): List<String> {
