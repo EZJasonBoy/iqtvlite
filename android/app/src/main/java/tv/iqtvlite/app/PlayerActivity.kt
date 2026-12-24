@@ -4243,103 +4243,77 @@ fun VideoPlayerScreen(
         })
         val latestLanRemoteControl = rememberUpdatedState<(String) -> Boolean>({ action ->
             val act = context as? Activity
-            fun sendSyntheticKey(code: Int): Boolean {
-                act ?: return false
-                val now = SystemClock.uptimeMillis()
-                act.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0))
-                act.dispatchKeyEvent(KeyEvent(now, now + 20L, KeyEvent.ACTION_UP, code, 0))
-                return true
+            val audioManager = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+            fun adjustMusicVolume(direction: Int): Boolean {
+                audioManager?.adjustStreamVolume(
+                    android.media.AudioManager.STREAM_MUSIC,
+                    direction,
+                    android.media.AudioManager.FLAG_SHOW_UI,
+                )
+                return audioManager != null
             }
-            when (action) {
-                "ch_up" -> {
-                    val gs = channelGroups
-                    if (gs.size >= 2) {
+            PlayerLanRemoteController.dispatch(
+                action = action,
+                actions = object : PlayerLanRemoteController.Actions {
+                    override fun channelUp(): Boolean {
+                        val gs = channelGroups
+                        if (gs.size < 2) return false
                         uiController.closeAll()
                         playGroupAuto((playingGroupIndex + 1) % gs.size)
-                        true
-                    } else false
-                }
-                "ch_down" -> {
-                    val gs = channelGroups
-                    if (gs.size >= 2) {
+                        return true
+                    }
+                    override fun channelDown(): Boolean {
+                        val gs = channelGroups
+                        if (gs.size < 2) return false
                         uiController.closeAll()
                         playGroupAuto((playingGroupIndex - 1 + gs.size) % gs.size)
-                        true
-                    } else false
-                }
-                "play_pause" -> {
-                    val p = player
-                    if (p != null) {
-                        p.playWhenReady = !p.playWhenReady
-                        true
-                    } else false
-                }
-                "toggle_mute" -> {
-                    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                    am?.adjustStreamVolume(
-                        android.media.AudioManager.STREAM_MUSIC,
-                        android.media.AudioManager.ADJUST_TOGGLE_MUTE,
-                        android.media.AudioManager.FLAG_SHOW_UI,
-                    )
-                    am != null
-                }
-                "vol_up" -> {
-                    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                    am?.adjustStreamVolume(
-                        android.media.AudioManager.STREAM_MUSIC,
-                        android.media.AudioManager.ADJUST_RAISE,
-                        android.media.AudioManager.FLAG_SHOW_UI,
-                    )
-                    am != null
-                }
-                "vol_down" -> {
-                    val am = context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
-                    am?.adjustStreamVolume(
-                        android.media.AudioManager.STREAM_MUSIC,
-                        android.media.AudioManager.ADJUST_LOWER,
-                        android.media.AudioManager.FLAG_SHOW_UI,
-                    )
-                    am != null
-                }
-                "back_live" -> {
-                    catchupRequest?.let { returnFromCatchupToLive(it) } ?: false
-                }
-                "seek_back" -> handleCatchupSeek(-10_000L)
-                "seek_forward" -> handleCatchupSeek(10_000L)
-                "open_drawer" -> {
-                    if (uiController.isDrawerOpen) {
-                        sidebarController.closeDrawer()
-                        uiController.closeDrawer()
-                    } else {
-                        sidebarController.openDrawer()
-                        uiController.openDrawer()
+                        return true
                     }
-                    true
-                }
-                "open_info" -> {
-                    if (uiController.isInfoCardVisible) uiController.hideInfoCard()
-                    else uiController.showInfoCard(manual = true)
-                    true
-                }
-                "open_settings" -> {
-                    if (uiController.isSettingsOpen) uiController.closeSettings()
-                    else uiController.openSettings()
-                    true
-                }
-                "open_search" -> {
-                    if (uiController.isSearchDialogOpen) uiController.closeSearchDialog()
-                    else uiController.openSearchDialog()
-                    true
-                }
-                "key_up" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_UP)
-                "key_down" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_DOWN)
-                "key_left" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_LEFT)
-                "key_right" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_RIGHT)
-                "key_ok" -> sendSyntheticKey(KeyEvent.KEYCODE_DPAD_CENTER)
-                "key_back" -> sendSyntheticKey(KeyEvent.KEYCODE_BACK)
-                "key_menu" -> sendSyntheticKey(KeyEvent.KEYCODE_MENU)
-                else -> false
-            }
+                    override fun togglePlayPause(): Boolean {
+                        val p = player ?: return false
+                        p.playWhenReady = !p.playWhenReady
+                        return true
+                    }
+                    override fun toggleMute(): Boolean = adjustMusicVolume(android.media.AudioManager.ADJUST_TOGGLE_MUTE)
+                    override fun volumeUp(): Boolean = adjustMusicVolume(android.media.AudioManager.ADJUST_RAISE)
+                    override fun volumeDown(): Boolean = adjustMusicVolume(android.media.AudioManager.ADJUST_LOWER)
+                    override fun backToLive(): Boolean = catchupRequest?.let { returnFromCatchupToLive(it) } ?: false
+                    override fun seekBack(): Boolean = handleCatchupSeek(-10_000L)
+                    override fun seekForward(): Boolean = handleCatchupSeek(10_000L)
+                    override fun toggleDrawer(): Boolean {
+                        if (uiController.isDrawerOpen) {
+                            sidebarController.closeDrawer()
+                            uiController.closeDrawer()
+                        } else {
+                            sidebarController.openDrawer()
+                            uiController.openDrawer()
+                        }
+                        return true
+                    }
+                    override fun toggleInfoCard(): Boolean {
+                        if (uiController.isInfoCardVisible) uiController.hideInfoCard()
+                        else uiController.showInfoCard(manual = true)
+                        return true
+                    }
+                    override fun toggleSettings(): Boolean {
+                        if (uiController.isSettingsOpen) uiController.closeSettings()
+                        else uiController.openSettings()
+                        return true
+                    }
+                    override fun toggleSearch(): Boolean {
+                        if (uiController.isSearchDialogOpen) uiController.closeSearchDialog()
+                        else uiController.openSearchDialog()
+                        return true
+                    }
+                    override fun sendKey(keyCode: Int): Boolean {
+                        act ?: return false
+                        val now = SystemClock.uptimeMillis()
+                        act.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+                        act.dispatchKeyEvent(KeyEvent(now, now + 20L, KeyEvent.ACTION_UP, keyCode, 0))
+                        return true
+                    }
+                },
+            )
         })
         DisposableEffect(lifecycleOwner) {
             val callbacks = LanWebServerManager.Callbacks(
@@ -4623,25 +4597,6 @@ private fun PlayerSettingsLayer(
     if (visible || keepMountedForExit) {
         SettingsDrawer(state = state(), actions = actions())
     }
-}
-
-private fun buildPrefetchLogoUrls(channels: List<Channel>, currentIndex: Int): List<String> {
-    if (channels.isEmpty()) return emptyList()
-    val maxUrls = 120
-    val out = ArrayList<String>(minOf(maxUrls, channels.size))
-    val seen = HashSet<String>(minOf(maxUrls, channels.size))
-    fun addAt(index: Int) {
-        if (out.size >= maxUrls) return
-        val url = channels.getOrNull(index)?.logoUrl?.trim().orEmpty()
-        if (url.isNotBlank() && seen.add(url)) out.add(url)
-    }
-    addAt(currentIndex)
-    for (delta in 1..8) {
-        addAt(currentIndex - delta)
-        addAt(currentIndex + delta)
-    }
-    for (i in 0 until minOf(60, channels.size)) addAt(i)
-    return out
 }
 
 private fun clearAudioOverride(player: Player) {

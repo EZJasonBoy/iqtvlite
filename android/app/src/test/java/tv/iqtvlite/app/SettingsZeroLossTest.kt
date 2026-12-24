@@ -75,9 +75,16 @@ class SettingsZeroLossTest {
         assertEquals(2, SettingsIA.RETIRED_TAGS.size)
     }
 
+    private fun settingsUiCode(): String =
+        sourceDir().listFiles()
+            ?.filter { it.isFile && it.name.startsWith("Settings") && it.name.endsWith(".kt") && it.name != "SettingsIA.kt" }
+            ?.sortedBy { it.name }
+            ?.joinToString("\n") { code(it.name) }
+            .orEmpty()
+
     @Test
     fun drawerReallyRendersEveryNonRetiredRow() {
-        val drawer = code("SettingsDrawer.kt")
+        val drawer = settingsUiCode()
         SettingsPage.entries.flatMap { SettingsIA.itemTags(it) }
             .filterNot { it in SettingsIA.RETIRED_TAGS }
             .forEach { tag ->
@@ -93,7 +100,7 @@ class SettingsZeroLossTest {
 
     @Test
     fun retiredEpgSourceTagIsGoneFromTheUi() {
-        val drawer = code("SettingsDrawer.kt")
+        val drawer = settingsUiCode()
         assertTrue(
             "退役 tag settings_epg_source 不得再出现在抽屉 UI 里",
             !drawer.contains("\"settings_epg_source\""),
@@ -122,7 +129,7 @@ class SettingsZeroLossTest {
 
     @Test
     fun noLazyColumnWasIntroduced() {
-        val drawer = code("SettingsDrawer.kt")
+        val drawer = settingsUiCode()
         assertTrue("设置列表必须继续用 verticalScroll（不引入 LazyColumn）", !drawer.contains("LazyColumn"))
         assertTrue(drawer.contains("verticalScroll("))
         assertTrue(drawer.contains("bringIntoViewRequester("))
@@ -131,8 +138,8 @@ class SettingsZeroLossTest {
 
     @Test
     fun groupHeaderStaysALabel() {
-        val drawer = code("SettingsDrawer.kt")
-        val idx = drawer.indexOf("private fun SettingsGroupHeader(")
+        val drawer = settingsUiCode()
+        val idx = drawer.indexOf("fun SettingsGroupHeader(")
         assertTrue("SettingsGroupHeader 必须保留（check_settings_scroll.py 依赖）", idx >= 0)
         val block = drawer.substring(idx, minOf(drawer.length, idx + 600))
         assertTrue("分区标题不可聚焦", !block.contains("focusable()") && !block.contains("clickable {"))
@@ -140,7 +147,7 @@ class SettingsZeroLossTest {
 
     @Test
     fun settingsListTagIsALiteralSoTheStaticGateKeepsWorking() {
-        val drawer = code("SettingsDrawer.kt")
+        val drawer = settingsUiCode()
         assertTrue(
             "check_settings_scroll.py 按字面量查找 settings_list，抽屉里必须保留该字面量",
             drawer.contains("\"settings_list\""),

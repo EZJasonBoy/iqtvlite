@@ -34,29 +34,30 @@ REQUIRED_TAGS = [
 
 
 def main() -> int:
-    text = DRAWER.read_text(encoding="utf-8")
+    settings_files = sorted(SRC.glob("Settings*.kt"))
+    text = "\n".join(p.read_text(encoding="utf-8") for p in settings_files)
     problems = []
 
     if "verticalScroll(" not in text and "LazyColumn" not in text:
-        problems.append("SettingsDrawer.kt: the settings list is not scrollable")
+        problems.append("Settings*.kt: the settings list is not scrollable")
 
     for tag in REQUIRED_TAGS:
         if f'"{tag}"' not in text:
-            problems.append(f"SettingsDrawer.kt: missing testTag {tag}")
+            problems.append(f"Settings*.kt: missing testTag {tag}")
 
     if "bringIntoViewRequester(" not in text:
-        problems.append("SettingsDrawer.kt: rows do not request bring-into-view")
+        problems.append("Settings*.kt: rows do not request bring-into-view")
     if "bringIntoView()" not in text:
-        problems.append("SettingsDrawer.kt: bringIntoView() is never called")
+        problems.append("Settings*.kt: bringIntoView() is never called")
 
     # the group header must stay a plain label (no focusable/clickable)
-    idx = text.find("private fun SettingsGroupHeader(")
+    idx = text.find("fun SettingsGroupHeader(")
     if idx == -1:
-        problems.append("SettingsDrawer.kt: SettingsGroupHeader not found")
+        problems.append("Settings*.kt: SettingsGroupHeader not found")
     else:
         block = text[idx: idx + 600]
         if "focusable()" in block or "clickable {" in block:
-            problems.append("SettingsDrawer.kt: the group header can take focus")
+            problems.append("Settings*.kt: the group header can take focus")
 
     if problems:
         for p in problems:

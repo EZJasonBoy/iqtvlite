@@ -56,7 +56,7 @@ def main() -> int:
 
     policy = POLICY.read_text(encoding="utf-8")
     native_drawer_code = strip_comments(NATIVE_DRAWER.read_text(encoding="utf-8"))
-    settings = SETTINGS.read_text(encoding="utf-8")
+    settings = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SRC.glob("Settings*.kt")))
     player_files = sorted(SRC.glob("Player*.kt"))
     activity_code = "\n".join(strip_comments(p.read_text(encoding="utf-8")) for p in player_files)
 

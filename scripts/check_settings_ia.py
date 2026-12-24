@@ -65,8 +65,9 @@ def main() -> int:
         return 1
 
     model = MODEL.read_text(encoding="utf-8")
-    drawer = DRAWER.read_text(encoding="utf-8")
-    drawer_code = strip_comments(drawer)
+    settings_files = [p for p in sorted(SRC.glob("Settings*.kt")) if p.name != "SettingsIA.kt"]
+    drawer = "\n".join(p.read_text(encoding="utf-8") for p in settings_files)
+    drawer_code = "\n".join(strip_comments(p.read_text(encoding="utf-8")) for p in settings_files)
     player_files = sorted(SRC.glob("Player*.kt"))
     activity = "\n".join(p.read_text(encoding="utf-8") for p in player_files)
     activity_code = "\n".join(strip_comments(p.read_text(encoding="utf-8")) for p in player_files)
