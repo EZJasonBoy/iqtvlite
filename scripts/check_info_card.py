@@ -61,7 +61,8 @@ def main() -> int:
 
     policy = POLICY.read_text(encoding="utf-8")
     banner = BANNER.read_text(encoding="utf-8")
-    activity = ACTIVITY.read_text(encoding="utf-8")
+    player_files = sorted(SRC.glob("Player*.kt"))
+    activity = "\n".join(p.read_text(encoding="utf-8") for p in player_files)
     controller = CONTROLLER.read_text(encoding="utf-8")
     habits = HABITS.read_text(encoding="utf-8")
 

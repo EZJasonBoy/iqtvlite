@@ -45,7 +45,8 @@ def main() -> int:
                 problems.append(f"{kt.name}:{lineno}: legacy helper still defined (dead code)")
 
     scheduler = SCHEDULER.read_text(encoding="utf-8")
-    player = PLAYER.read_text(encoding="utf-8")
+    player_files = sorted(SRC.glob("Player*.kt"))
+    player = "\n".join(p.read_text(encoding="utf-8") for p in player_files)
 
     # 2) single manual entry point
     if "fun requestManualEpg(" not in scheduler:
@@ -53,21 +54,24 @@ def main() -> int:
     if "replay = 1" not in scheduler:
         problems.append("AutoUpdateScheduler.kt: events flow lost replay=1 (new Activity would miss the Toast)")
 
-    # 3) the player must not bypass it
-    for lineno, line in enumerate(player.splitlines(), 1):
-        stripped = line.strip()
-        if stripped.startswith("//"):
+    # 3) no UI/player source may bypass requestManualEpg with direct refreshNow(..., epg = true)
+    for kt in sorted(SRC.glob("*.kt")):
+        if kt.name == "AutoUpdateScheduler.kt":
             continue
-        if "refreshNow(" in stripped and "epg = true" in stripped:
-            problems.append(f"PlayerActivity.kt:{lineno}: direct refreshNow(epg = true) bypasses requestManualEpg")
+        for lineno, line in enumerate(kt.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.strip()
+            if stripped.startswith("//"):
+                continue
+            if "refreshNow(" in stripped and "epg = true" in stripped:
+                problems.append(f"{kt.name}:{lineno}: direct refreshNow(epg = true) bypasses requestManualEpg")
     if "requestManualEpg()" not in player:
-        problems.append("PlayerActivity.kt: requestManualEpg() is never used")
+        problems.append("Player*.kt: requestManualEpg() is never used")
 
     # 4) the pump consumes a flow and consults the policy
     if "manualEpgRequests.collect" not in player:
-        problems.append("PlayerActivity.kt: the manual EPG pump does not consume a SharedFlow")
+        problems.append("Player*.kt: the manual EPG pump does not consume a SharedFlow")
     if "ManualRefreshPolicy.actionFor(" not in player:
-        problems.append("PlayerActivity.kt: the pump does not consult ManualRefreshPolicy.actionFor")
+        problems.append("Player*.kt: the pump does not consult ManualRefreshPolicy.actionFor")
 
     if problems:
         for p in problems:

@@ -112,10 +112,18 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     }
     private var loadedEpgChannelUrl: String? = null
     private var loadedEpgAllPrograms: List<EpgProgram> = emptyList()
+    private var loadedEpgByDate: Map<LocalDate, List<EpgProgram>> = emptyMap()
     private var availableDates: List<LocalDate> = emptyList()
     private var selectedDate: LocalDate? = null
     private var visibleDatePrograms: List<EpgProgram> = emptyList()
     private var epgLoading = false
+
+    // 增量刷新脏标记：未展开列与关闭态不触发全量 notifyDataSetChanged()，避免弱机重绑与台标闪烁。
+    private var sourcesDirty = true
+    private var groupsDirty = true
+    private var channelsDirty = true
+    private var channelsMetaDirty = false
+    private var datesDirty = true
 
     private var epgLoadJob: Job? = null
     private var epgPrefetchJob: Job? = null
@@ -479,6 +487,11 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         channelsRecycler.adapter = channelsAdapter
         programsRecycler.adapter = programsAdapter
         datesRecycler.adapter = datesAdapter
+        sourcesDirty = !isOpen
+        groupsDirty = !isOpen
+        channelsDirty = !isOpen
+        channelsMetaDirty = false
+        datesDirty = !isOpen
         alignRecyclerToRowHeight(sourcesRecycler, groupRowHeightPx)
         alignRecyclerToRowHeight(groupsRecycler, groupRowHeightPx)
         alignRecyclerToRowHeight(channelsRecycler, channelRowHeightPx)
@@ -561,12 +574,15 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
 
         val langChanged = prev.lang != newSnapshot.lang
-        val sourcesChanged = prev.sources != newSnapshot.sources ||
+        val sourcesListChanged = prev.sources != newSnapshot.sources
+        val sourcesChanged = sourcesListChanged ||
             prev.activeSourceId != newSnapshot.activeSourceId ||
             prev.browsingSourceId != newSnapshot.browsingSourceId
         val sourceLoadingChanged = prev.sourceLoading != newSnapshot.sourceLoading
-        val groupsChanged = prev.groups != newSnapshot.groups || prev.selectedGroup != newSnapshot.selectedGroup
-        val channelsChanged = prev.channels !== newSnapshot.channels && prev.channels != newSnapshot.channels
+        val groupsListChanged = prev.groups != newSnapshot.groups
+        val groupsChanged = groupsListChanged || prev.selectedGroup != newSnapshot.selectedGroup
+        val channelsChanged = (prev.channels !== newSnapshot.channels && prev.channels != newSnapshot.channels) ||
+            (prev.channelNumbers !== newSnapshot.channelNumbers && prev.channelNumbers != newSnapshot.channelNumbers)
         val playingChanged = prev.selectedChannelKey != newSnapshot.selectedChannelKey ||
             prev.selectedChannelUrl != newSnapshot.selectedChannelUrl
         val nowProgramsChanged = prev.nowProgramByChannelUrl !== newSnapshot.nowProgramByChannelUrl
@@ -575,36 +591,80 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         applyLocalizedStaticHeaders()
 
         if (sourcesChanged) {
+            val prevFocusSource = focusedSourceIndex
             val shownSourceId = newSnapshot.browsingSourceId ?: newSnapshot.activeSourceId
             if (activeColumn != DrawerColumn.Sources) {
                 focusedSourceIndex = newSnapshot.sources.indexOfFirst { it.id == shownSourceId }.coerceAtLeast(0)
             } else {
                 focusedSourceIndex = focusedSourceIndex.coerceIn(0, (newSnapshot.sources.size - 1).coerceAtLeast(0))
             }
-            if (isOpen) {
+            if (!isOpen || sourcesPanel.visibility != VISIBLE) {
+                if (sourcesListChanged) sourcesDirty = true
+                if (isOpen && activeColumn == DrawerColumn.Sources && newSnapshot.sources.size < 2) {
+                    sourcesPanel.visibility = GONE
+                    setActiveColumnInternal(DrawerColumn.Groups)
+                }
+            } else {
                 if (activeColumn == DrawerColumn.Sources && newSnapshot.sources.size < 2) {
                     sourcesPanel.visibility = GONE
                     setActiveColumnInternal(DrawerColumn.Groups)
                 } else if (activeColumn != DrawerColumn.Sources) {
                     sourcesPanel.visibility = GONE
                 }
-                sourcesAdapter.notifyDataSetChanged()
+                if (sourcesListChanged || sourcesDirty) {
+                    sourcesDirty = false
+                    sourcesAdapter.notifyDataSetChanged()
+                } else {
+                    val affected = LinkedHashSet<Int>(4)
+                    if (prevFocusSource in newSnapshot.sources.indices) affected.add(prevFocusSource)
+                    if (focusedSourceIndex in newSnapshot.sources.indices) affected.add(focusedSourceIndex)
+                    newSnapshot.sources.indexOfFirst { it.id == prev.activeSourceId }.takeIf { it >= 0 }?.let { affected.add(it) }
+                    newSnapshot.sources.indexOfFirst { it.id == newSnapshot.activeSourceId }.takeIf { it >= 0 }?.let { affected.add(it) }
+                    for (idx in affected) sourcesAdapter.notifyItemChanged(idx, PAYLOAD_FOCUS)
+                }
             }
         }
 
         if (groupsChanged) {
-            if (!(activeColumn == DrawerColumn.Groups && prev.groups == newSnapshot.groups)) {
+            if (!(activeColumn == DrawerColumn.Groups && !groupsListChanged)) {
+                val prevFocusGroup = focusedGroupIndex
                 focusedGroupIndex = newSnapshot.groups.indexOf(newSnapshot.selectedGroup).coerceAtLeast(0)
-                if (isOpen) groupsAdapter.notifyDataSetChanged()
+                if (!isOpen || groupsPanel.visibility != VISIBLE) {
+                    if (groupsListChanged) groupsDirty = true
+                } else if (groupsListChanged || groupsDirty) {
+                    groupsDirty = false
+                    groupsAdapter.notifyDataSetChanged()
+                } else {
+                    val affected = LinkedHashSet<Int>(4)
+                    if (prevFocusGroup in newSnapshot.groups.indices) affected.add(prevFocusGroup)
+                    if (focusedGroupIndex in newSnapshot.groups.indices) affected.add(focusedGroupIndex)
+                    newSnapshot.groups.indexOf(prev.selectedGroup).takeIf { it >= 0 }?.let { affected.add(it) }
+                    for (idx in affected) groupsAdapter.notifyItemChanged(idx, PAYLOAD_FOCUS)
+                }
             }
         }
 
-        if (langChanged && isOpen) {
-            groupsAdapter.notifyDataSetChanged()
-            programsAdapter.notifyDataSetChanged()
-            datesAdapter.notifyDataSetChanged()
-            selectedDate?.let { d ->
-                programsSubtitleView.text = formatLocalDateLabel(d, ZoneId.systemDefault())
+        if (langChanged) {
+            if (isOpen) {
+                if (groupsPanel.visibility == VISIBLE) {
+                    groupsDirty = false
+                    groupsAdapter.notifyDataSetChanged()
+                } else {
+                    groupsDirty = true
+                }
+                programsAdapter.notifyDataSetChanged()
+                if (datesPanel.visibility == VISIBLE) {
+                    datesDirty = false
+                    datesAdapter.notifyDataSetChanged()
+                } else {
+                    datesDirty = true
+                }
+                selectedDate?.let { d ->
+                    programsSubtitleView.text = formatLocalDateLabel(d, ZoneId.systemDefault())
+                }
+            } else {
+                groupsDirty = true
+                datesDirty = true
             }
         }
 
@@ -618,13 +678,33 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 newSnapshot.channels.indexOfFirst { it.url == anchorUrl }.coerceAtLeast(0)
             } else 0
             if (isOpen) {
+                channelsDirty = false
+                channelsMetaDirty = false
                 channelsAdapter.notifyDataSetChanged()
                 scrollChannelBounded(focusedChannelIndex)
                 updateChannelCounter()
                 if (!showGroups) scheduleEpgLoad(immediate = true)
+            } else {
+                channelsDirty = true
+                channelsMetaDirty = false
             }
-        } else if (isOpen && (playingChanged || nowProgramsChanged || favoritesChanged)) {
-            channelsAdapter.notifyItemRangeChanged(0, newSnapshot.channels.size, PAYLOAD_NOW_OR_PLAYING)
+        } else if (playingChanged || nowProgramsChanged || favoritesChanged) {
+            if (isOpen) {
+                val changedIndices = computeChangedChannelIndices(
+                    channels = newSnapshot.channels,
+                    prevSelectedKey = prev.selectedChannelKey,
+                    prevSelectedUrl = prev.selectedChannelUrl,
+                    prevFavorites = prev.favoriteUrls,
+                    prevNowPrograms = prev.nowProgramByChannelUrl,
+                    newSelectedKey = newSnapshot.selectedChannelKey,
+                    newSelectedUrl = newSnapshot.selectedChannelUrl,
+                    newFavorites = newSnapshot.favoriteUrls,
+                    newNowPrograms = newSnapshot.nowProgramByChannelUrl,
+                )
+                notifyChangedChannelRows(changedIndices)
+            } else {
+                channelsMetaDirty = true
+            }
         }
         if (isOpen && sourceLoadingChanged) {
             updateChannelCounter()
@@ -685,14 +765,26 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             knownUrls = knownUrls,
         ) ?: channels.firstOrNull()?.url
 
+        val prevFocusedChannel = focusedChannelIndex
         focusedChannelIndex = if (targetUrl != null) {
             channels.indexOfFirst { it.url == targetUrl }.coerceAtLeast(0)
         } else 0
 
         visibility = VISIBLE
-        sourcesAdapter.notifyDataSetChanged()
-        groupsAdapter.notifyDataSetChanged()
-        channelsAdapter.notifyDataSetChanged()
+        when {
+            channelsDirty -> {
+                channelsDirty = false
+                channelsMetaDirty = false
+                channelsAdapter.notifyDataSetChanged()
+            }
+            channelsMetaDirty -> {
+                channelsMetaDirty = false
+                channelsAdapter.notifyItemRangeChanged(0, channels.size, PAYLOAD_NOW_OR_PLAYING)
+            }
+            else -> {
+                notifyFocusMove(channelsAdapter, prevFocusedChannel, focusedChannelIndex)
+            }
+        }
         updateChannelCounter()
         // 首次冷开在首次 layout 前即写入目标位置与居中偏移，确保第 1 帧直接落位，零闪跳到第 1 台
         scrollChannelBounded(focusedChannelIndex)
@@ -902,7 +994,12 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                     val shownId = snapshot.browsingSourceId ?: snapshot.activeSourceId
                     focusedSourceIndex = snapshot.sources.indexOfFirst { it.id == shownId }.coerceAtLeast(0)
                     setActiveColumnInternal(DrawerColumn.Sources)
-                    sourcesAdapter.notifyDataSetChanged()
+                    if (sourcesDirty) {
+                        sourcesDirty = false
+                        sourcesAdapter.notifyDataSetChanged()
+                    } else {
+                        sourcesAdapter.notifyItemRangeChanged(0, snapshot.sources.size, PAYLOAD_FOCUS)
+                    }
                     scrollSourceBounded(focusedSourceIndex)
                     refreshColumnHighlights()
                 } else {
@@ -947,7 +1044,12 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                     focusedGroupIndex = snapshot.groups.indexOf(snapshot.selectedGroup).coerceAtLeast(0)
                     updateGroupsRightHint()
                     setActiveColumnInternal(DrawerColumn.Groups)
-                    groupsAdapter.notifyDataSetChanged()
+                    if (groupsDirty) {
+                        groupsDirty = false
+                        groupsAdapter.notifyDataSetChanged()
+                    } else {
+                        groupsAdapter.notifyItemRangeChanged(0, snapshot.groups.size, PAYLOAD_FOCUS)
+                    }
                     scrollGroupBounded(focusedGroupIndex)
                     refreshColumnHighlights()
                 }
@@ -1012,7 +1114,12 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                     datesPanel.visibility = VISIBLE
                     focusedDateIndex = selectedDate?.let { availableDates.indexOf(it).coerceAtLeast(0) } ?: 0
                     setActiveColumnInternal(DrawerColumn.Dates)
-                    datesAdapter.notifyDataSetChanged()
+                    if (datesDirty) {
+                        datesDirty = false
+                        datesAdapter.notifyDataSetChanged()
+                    } else {
+                        datesAdapter.notifyItemRangeChanged(0, availableDates.size, PAYLOAD_FOCUS)
+                    }
                     datesLm.scrollToPositionWithOffset(focusedDateIndex, (datesRecycler.height / 3).coerceAtLeast(0))
                     refreshColumnHighlights()
                 }
@@ -1130,7 +1237,20 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
     private fun notifyFocusMove(adapter: RecyclerView.Adapter<*>, prev: Int, next: Int) {
         if (prev >= 0 && prev < adapter.itemCount) adapter.notifyItemChanged(prev, PAYLOAD_FOCUS)
-        if (next >= 0 && next < adapter.itemCount) adapter.notifyItemChanged(next, PAYLOAD_FOCUS)
+        if (next >= 0 && next < adapter.itemCount && next != prev) adapter.notifyItemChanged(next, PAYLOAD_FOCUS)
+    }
+
+    private fun notifyChangedChannelRows(changedIndices: IntArray) {
+        if (changedIndices.isEmpty()) return
+        if (changedIndices.size <= MAX_INDIVIDUAL_ROW_NOTIFICATIONS) {
+            for (idx in changedIndices) {
+                channelsAdapter.notifyItemChanged(idx, PAYLOAD_NOW_OR_PLAYING)
+            }
+        } else {
+            val first = changedIndices.first()
+            val last = changedIndices.last()
+            channelsAdapter.notifyItemRangeChanged(first, last - first + 1, PAYLOAD_NOW_OR_PLAYING)
+        }
     }
 
     private fun moveChannelFocus(newIndex: Int) {
@@ -1351,12 +1471,17 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
         val localZone = ZoneId.systemDefault()
         val today = LocalDate.now(localZone)
-        val dates = effectivePrograms
-            .map { Instant.ofEpochMilli(it.startMillis).atZone(localZone).toLocalDate() }
-            .distinct()
-            .sorted()
+        val groupedByDate = groupProgramsByLocalDate(effectivePrograms, localZone)
+        loadedEpgByDate = groupedByDate
+        val dates = groupedByDate.keys.toList()
 
         availableDates = dates
+        if (datesPanel.visibility == VISIBLE) {
+            datesDirty = false
+            datesAdapter.notifyDataSetChanged()
+        } else {
+            datesDirty = true
+        }
         val defaultDate = prevSelectedDate?.takeIf { it in dates }
             ?: dates.firstOrNull { it == today }
             ?: dates.lastOrNull { it.isBefore(today) }
@@ -1369,9 +1494,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         selectedDate = date
         focusedDateIndex = availableDates.indexOf(date).coerceAtLeast(0)
         val localZone = ZoneId.systemDefault()
-        val dayPrograms = loadedEpgAllPrograms.filter {
-            Instant.ofEpochMilli(it.startMillis).atZone(localZone).toLocalDate() == date
-        }
+        val prevVisiblePrograms = visibleDatePrograms
+        val prevFocusedProgram = focusedProgramIndex
+        val dayPrograms = loadedEpgByDate[date].orEmpty()
         visibleDatePrograms = dayPrograms
 
         val isHourlyFallback = loadedEpgAllPrograms.firstOrNull()?.channelId == CatchupHelper.FALLBACK_HOURLY_CHANNEL_ID
@@ -1384,7 +1509,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
         if (dayPrograms.isEmpty()) {
             focusedProgramIndex = 0
-            programsAdapter.notifyDataSetChanged()
+            if (prevVisiblePrograms.isNotEmpty()) programsAdapter.notifyDataSetChanged()
             programsEmptyView.text = t("当日暂无节目", "No programs today")
             programsEmptyView.visibility = VISIBLE
             programsRecycler.visibility = GONE
@@ -1405,18 +1530,29 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             ?: dayPrograms.indexOfFirst { it.startMillis > now }.takeIf { it >= 0 }
             ?: dayPrograms.lastIndex.coerceAtLeast(0)
 
-        programsAdapter.notifyDataSetChanged()
+        if (dayPrograms == prevVisiblePrograms) {
+            notifyFocusMove(programsAdapter, prevFocusedProgram, focusedProgramIndex)
+        } else {
+            programsAdapter.notifyDataSetChanged()
+        }
         scrollProgramBounded(focusedProgramIndex)
     }
 
     private fun renderEpgEmpty(message: String) {
+        val hadPrograms = visibleDatePrograms.isNotEmpty()
         loadedEpgAllPrograms = emptyList()
+        loadedEpgByDate = emptyMap()
         availableDates = emptyList()
         selectedDate = null
         visibleDatePrograms = emptyList()
         focusedProgramIndex = 0
-        programsAdapter.notifyDataSetChanged()
-        datesAdapter.notifyDataSetChanged()
+        if (hadPrograms) programsAdapter.notifyDataSetChanged()
+        if (datesPanel.visibility == VISIBLE) {
+            datesDirty = false
+            datesAdapter.notifyDataSetChanged()
+        } else {
+            datesDirty = true
+        }
         programsSubtitleView.text = ""
         programsEmptyView.text = message
         programsEmptyView.visibility = VISIBLE
@@ -1766,7 +1902,10 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             val ch = snapshot.channels[position]
             if (payloads.contains(PAYLOAD_NOW_OR_PLAYING)) {
                 val fav = ch.url in snapshot.favoriteUrls
-                holder.titleTv.text = if (fav) "★ ${ch.title}" else ch.title
+                val nextTitle = if (fav) "★ ${ch.title}" else ch.title
+                if (holder.titleTv.text?.toString() != nextTitle) {
+                    holder.titleTv.text = nextTitle
+                }
                 bindNowProgram(holder, ch)
             }
             bindFocusAndPlaying(holder, position, ch)
@@ -1776,17 +1915,19 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             val nowUi = snapshot.nowProgramByChannelUrl[ch.url]
             val progTitle = nowUi?.title
             if (progTitle.isNullOrBlank()) {
-                holder.programTv.visibility = GONE
-                holder.progressTrack.visibility = GONE
+                if (holder.programTv.visibility != GONE) holder.programTv.visibility = GONE
+                if (holder.progressTrack.visibility != GONE) holder.progressTrack.visibility = GONE
             } else {
-                holder.programTv.visibility = VISIBLE
-                holder.programTv.text = progTitle
+                if (holder.programTv.visibility != VISIBLE) holder.programTv.visibility = VISIBLE
+                if (holder.programTv.text?.toString() != progTitle) {
+                    holder.programTv.text = progTitle
+                }
                 val p = nowUi.progress
                 if (p != null) {
-                    holder.progressTrack.visibility = VISIBLE
+                    if (holder.progressTrack.visibility != VISIBLE) holder.progressTrack.visibility = VISIBLE
                     holder.progressFill.pivotX = 0f
                     holder.progressFill.scaleX = p.coerceIn(0.02f, 1f)
-                } else {
+                } else if (holder.progressTrack.visibility != GONE) {
                     holder.progressTrack.visibility = GONE
                 }
             }
@@ -2095,6 +2236,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     companion object {
         private const val PAYLOAD_FOCUS = "focus"
         private const val PAYLOAD_NOW_OR_PLAYING = "now_or_playing"
+        private const val MAX_INDIVIDUAL_ROW_NOTIFICATIONS = 32
         private const val EPG_DEBOUNCE_MS = 150L
 
         private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
@@ -2139,6 +2281,55 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             val maxScrollY = (totalH - viewportHeightPx).coerceAtLeast(0)
             val targetScrollY = (clamped * rowHeightPx - idealY).coerceIn(0, maxScrollY)
             return clamped * rowHeightPx - targetScrollY
+        }
+
+        /**
+         * 计算同一频道列表下在播状态、收藏星标或当前节目发生变化的精确下标，
+         * 避免切台/收藏/EPG 刷新时对全量列表广播 `notifyItemRangeChanged(0, N)`。
+         */
+        internal fun computeChangedChannelIndices(
+            channels: List<Channel>,
+            prevSelectedKey: String?,
+            prevSelectedUrl: String?,
+            prevFavorites: Set<String>,
+            prevNowPrograms: Map<String, NowProgramUi>,
+            newSelectedKey: String?,
+            newSelectedUrl: String?,
+            newFavorites: Set<String>,
+            newNowPrograms: Map<String, NowProgramUi>,
+        ): IntArray {
+            if (channels.isEmpty()) return IntArray(0)
+            val needIdentityKey = prevSelectedKey != null || newSelectedKey != null
+            val out = ArrayList<Int>(8)
+            for (i in channels.indices) {
+                val ch = channels[i]
+                val key = if (needIdentityKey) ChannelGrouper.channelIdentityKey(ch) else null
+                val wasPlaying = if (prevSelectedKey != null) key == prevSelectedKey else ch.url == prevSelectedUrl
+                val isPlaying = if (newSelectedKey != null) key == newSelectedKey else ch.url == newSelectedUrl
+                if (wasPlaying != isPlaying ||
+                    (ch.url in prevFavorites) != (ch.url in newFavorites) ||
+                    prevNowPrograms[ch.url] != newNowPrograms[ch.url]
+                ) {
+                    out.add(i)
+                }
+            }
+            return IntArray(out.size) { out[it] }
+        }
+
+        /** 单次遍历按本地日期升序分组节目单，避免切换日期时重复做 `Instant -> LocalDate` 转换。 */
+        internal fun groupProgramsByLocalDate(
+            programs: List<EpgProgram>,
+            zone: ZoneId,
+        ): LinkedHashMap<LocalDate, List<EpgProgram>> {
+            if (programs.isEmpty()) return LinkedHashMap(0)
+            val buckets = java.util.TreeMap<LocalDate, ArrayList<EpgProgram>>()
+            for (p in programs) {
+                val d = Instant.ofEpochMilli(p.startMillis).atZone(zone).toLocalDate()
+                buckets.getOrPut(d) { ArrayList() }.add(p)
+            }
+            val ordered = LinkedHashMap<LocalDate, List<EpgProgram>>(buckets.size * 2)
+            for ((d, list) in buckets) ordered[d] = list
+            return ordered
         }
     }
 }

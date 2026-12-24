@@ -57,7 +57,8 @@ def main() -> int:
     policy = POLICY.read_text(encoding="utf-8")
     native_drawer_code = strip_comments(NATIVE_DRAWER.read_text(encoding="utf-8"))
     settings = SETTINGS.read_text(encoding="utf-8")
-    activity_code = strip_comments(ACTIVITY.read_text(encoding="utf-8"))
+    player_files = sorted(SRC.glob("Player*.kt"))
+    activity_code = "\n".join(strip_comments(p.read_text(encoding="utf-8")) for p in player_files)
 
     # 1) Bounded marquee (never Int.MAX_VALUE)
     m = re.search(r"const val MARQUEE_ITERATIONS = (\d+)", policy)
@@ -93,8 +94,9 @@ def main() -> int:
         problems.append("PlayerActivity.kt: EPG cache load trace missing")
 
     # 5) Zero-wait zap (no blocking SourceLatencyProber.probe inside playGroupAuto) + hardware recovery
-    if "SourceLatencyProber.probe(" in activity_code:
-        problems.append("PlayerActivity.kt: blocking SourceLatencyProber.probe must not sit on zap hot path")
+    for p in player_files:
+        if "SourceLatencyProber.probe(" in strip_comments(p.read_text(encoding="utf-8")):
+            problems.append(f"{p.name}: blocking SourceLatencyProber.probe must not sit on zap hot path")
     if "ensureHardwarePlayerForNewZap" not in activity_code:
         problems.append("PlayerActivity.kt: must recover hardware MediaCodec on zap after soft-video fallback")
 

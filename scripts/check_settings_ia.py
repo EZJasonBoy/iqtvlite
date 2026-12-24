@@ -67,8 +67,9 @@ def main() -> int:
     model = MODEL.read_text(encoding="utf-8")
     drawer = DRAWER.read_text(encoding="utf-8")
     drawer_code = strip_comments(drawer)
-    activity = ACTIVITY.read_text(encoding="utf-8")
-    activity_code = strip_comments(activity)
+    player_files = sorted(SRC.glob("Player*.kt"))
+    activity = "\n".join(p.read_text(encoding="utf-8") for p in player_files)
+    activity_code = "\n".join(strip_comments(p.read_text(encoding="utf-8")) for p in player_files)
     controller_code = strip_comments(CONTROLLER.read_text(encoding="utf-8"))
     tokens_code = strip_comments(TOKENS.read_text(encoding="utf-8"))
 
@@ -125,11 +126,12 @@ def main() -> int:
         if tag not in drawer_code:
             problems.append(f"SettingsDrawer.kt: missing binding tag {tag}")
 
-    # 6) Unified visual tokens (neutral frosted FocusBgColor, no blue BgColor focus)
-    for fn in ("SettingsDrawer.kt", "ChannelInfoBanner.kt", "RecentChannelsDialog.kt",
-               "QualitySelectorDialog.kt", "AudioTrackDialog.kt", "MainActivity.kt", "PlayerActivity.kt"):
-        if "BrandFocus.BgColor" in (SRC / fn).read_text(encoding="utf-8"):
-            problems.append(f"{fn}: focus background must not use blue BgColor")
+    # 6) Unified visual tokens (neutral frosted FocusBgColor, no blue BgColor focus across all UI files)
+    for kt in sorted(SRC.glob("*.kt")):
+        if kt.name == "BrandFocus.kt":
+            continue
+        if "BrandFocus.BgColor" in strip_comments(kt.read_text(encoding="utf-8")):
+            problems.append(f"{kt.name}: focus background must not use blue BgColor")
     if "surfaceVariant = FocusSurface" not in tokens_code or "TvDesignTokens.colorScheme()" not in activity_code:
         problems.append("TvDesignTokens / PlayerActivity: must use unified TvDesignTokens.colorScheme()")
 
