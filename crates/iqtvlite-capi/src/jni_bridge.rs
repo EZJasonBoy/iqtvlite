@@ -148,3 +148,38 @@ pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_stableId<'local>(
     });
     finish_i64(outcome)
 }
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_xtreamToM3u<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    server_url: JString<'local>,
+    username: JString<'local>,
+    password: JString<'local>,
+    preferred_ext: JString<'local>,
+    profile_json: JString<'local>,
+    categories_json: JString<'local>,
+    streams_json: JString<'local>,
+) -> jstring {
+    let outcome: jni::EnvOutcome<'local, jstring, JniError> = env.with_env(|env| {
+        let json = match (
+            server_url.try_to_string(env),
+            username.try_to_string(env),
+            password.try_to_string(env),
+            preferred_ext.try_to_string(env),
+            profile_json.try_to_string(env),
+            categories_json.try_to_string(env),
+            streams_json.try_to_string(env),
+        ) {
+            (Ok(url), Ok(user), Ok(pass), Ok(ext), Ok(prof), Ok(cats), Ok(streams)) => {
+                crate::xtream_bridge::xtream_to_m3u_json(
+                    &url, &user, &pass, &ext, &prof, &cats, &streams,
+                )
+            }
+            _ => JNI_ERR_JSON.to_string(),
+        };
+        Ok(env.new_string(json)?.into_raw())
+    });
+    finish_jstring(outcome)
+}

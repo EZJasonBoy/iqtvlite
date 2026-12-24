@@ -79,6 +79,9 @@ internal object PlaylistDownload {
     }
 
     suspend fun fetch(url: String, sourceUa: String, globalUa: String, customHeaders: String): String {
+        if (XtreamSource.isXtreamUrl(url)) {
+            return XtreamClient.fetchAsM3u(url, sourceUa, globalUa, customHeaders)
+        }
         val call = NetUtil.okHttpClient.newCall(request(url, sourceUa, globalUa, customHeaders))
         call.timeout().timeout(30, TimeUnit.SECONDS)
         return suspendCancellableCoroutine { result ->

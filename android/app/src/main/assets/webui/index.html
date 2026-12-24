@@ -532,6 +532,18 @@
       border-color: rgba(255,120,130,0.7);
       color: #FFD5D8;
     }
+    .badge-err {
+      background: rgba(255, 107, 118, 0.22);
+      color: #FFADB4;
+      border: 1px solid rgba(255, 120, 130, 0.45);
+    }
+    .probe-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 6px;
+    }
     @media (max-width: 520px) {
       .topbar-inner { padding: 12px 12px 10px; }
       .wrap { padding: 12px; }
@@ -588,7 +600,10 @@
             <h2 class="card-title" id="secSourcesTitle">已配置播放源</h2>
             <p class="card-hint" id="secSourcesHint">支持多播放源切换，可独立控制是否在电视选台列表显示。</p>
           </div>
-          <span class="badge badge-blue" id="srcCountBadge">0 个源</span>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-secondary btn-sm" id="btnProbeAllSources">一键体检全部源</button>
+            <span class="badge badge-blue" id="srcCountBadge">0 个源</span>
+          </div>
         </div>
         <div id="srcList" class="src-list"></div>
       </div>
@@ -621,6 +636,42 @@
         <div class="btn-row">
           <button class="btn btn-secondary" id="btnSaveSource">保存播放源</button>
           <button class="btn" id="btnSaveAndPlay">保存并切换播放</button>
+        </div>
+      </div>
+
+      <div class="card" id="xtreamCard">
+        <div class="card-hd">
+          <div>
+            <h2 class="card-title" id="xtreamTitle">Xtream Codes 账号导入</h2>
+            <p class="card-hint" id="xtreamHint">原生对接 Xtream 面板 API，自动拉取直播分类、XMLTV 节目单与回看模板。</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="xtreamName" id="lblXtreamName">播放源名称（可选，留空默认面板域名）</label>
+          <input id="xtreamName" type="text" placeholder="例如：家庭 Xtream 源" />
+        </div>
+        <div class="field">
+          <label for="xtreamServer" id="lblXtreamServer">服务器地址 (Server URL)</label>
+          <input id="xtreamServer" type="url" placeholder="http://panel.example.com:8080" />
+        </div>
+        <div class="field">
+          <label for="xtreamUser" id="lblXtreamUser">用户名 (Username)</label>
+          <input id="xtreamUser" type="text" autocomplete="username" placeholder="username" />
+        </div>
+        <div class="field">
+          <label for="xtreamPass" id="lblXtreamPass">密码 (Password)</label>
+          <input id="xtreamPass" type="password" autocomplete="current-password" placeholder="password" />
+        </div>
+        <div class="field">
+          <label for="xtreamOutput" id="lblXtreamOutput">直播流格式偏好</label>
+          <select id="xtreamOutput">
+            <option value="ts">MPEG-TS (.ts · 换台最快)</option>
+            <option value="m3u8">HLS (.m3u8 · 兼容性强)</option>
+          </select>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-secondary" id="btnSaveXtream">保存 Xtream 源</button>
+          <button class="btn" id="btnSaveXtreamPlay">保存并切换播放</button>
         </div>
       </div>
 
@@ -979,6 +1030,7 @@
     var selectedBuffer = 500;
     var editingSource = false;
     var editingSourceName = "";
+    var probeResults = {};
     var toastTimer = null;
 
     var I18N = {
@@ -1030,6 +1082,27 @@
         phSrcUa: "例如：VLC/3.0.20 LibVLC/3.0.20 或 aliplayer",
         btnSaveSource: "保存播放源",
         btnSaveAndPlay: "保存并切换播放",
+        btnProbeAll: "一键体检全部源",
+        btnProbingAll: "体检中…",
+        tProbeDone: "播放源体检完成",
+        probeOkLocal: "离线就绪",
+        probeChannels: function(n) { return n + " 台"; },
+        xtreamTitle: "Xtream Codes 账号导入",
+        xtreamHint: "原生对接 Xtream 面板 API，自动拉取直播分类、XMLTV 节目单与回看模板。",
+        lblXtreamName: "播放源名称（可选，留空默认面板域名）",
+        phXtreamName: "例如：家庭 Xtream 源",
+        lblXtreamServer: "服务器地址 (Server URL)",
+        phXtreamServer: "http://panel.example.com:8080",
+        lblXtreamUser: "用户名 (Username)",
+        lblXtreamPass: "密码 (Password)",
+        lblXtreamOutput: "直播流格式偏好",
+        optXtTs: "MPEG-TS (.ts · 换台最快)",
+        optXtHls: "HLS (.m3u8 · 兼容性强)",
+        btnSaveXtream: "保存 Xtream 源",
+        btnSaveXtreamPlay: "保存并切换播放",
+        tNeedXtream: "请完整填写 Xtream 服务器、用户名和密码",
+        tSavedXtream: "Xtream 播放源已保存",
+        tSavedXtreamPlay: "Xtream 已保存并在电视端切换播放",
         uploadTitle: "上传本地 M3U / TXT 文件",
         uploadHint: "无需搭设链接，直接选手机本地文件推送至电视离线保存并开播。",
         lblUploadName: "自定义名称（可选，默认文件名）",
@@ -1178,6 +1251,27 @@
         phSrcUa: "e.g. VLC/3.0.20 LibVLC/3.0.20 or aliplayer",
         btnSaveSource: "Save Source",
         btnSaveAndPlay: "Save & Play",
+        btnProbeAll: "Check All Sources",
+        btnProbingAll: "Checking…",
+        tProbeDone: "Source health check complete",
+        probeOkLocal: "Offline Ready",
+        probeChannels: function(n) { return n + " ch"; },
+        xtreamTitle: "Import Xtream Codes Account",
+        xtreamHint: "Connect directly to Xtream Codes API with auto categories, XMLTV EPG, and catchup templates.",
+        lblXtreamName: "Source Name (optional, defaults to host)",
+        phXtreamName: "e.g. Home Xtream",
+        lblXtreamServer: "Server URL",
+        phXtreamServer: "http://panel.example.com:8080",
+        lblXtreamUser: "Username",
+        lblXtreamPass: "Password",
+        lblXtreamOutput: "Preferred Stream Format",
+        optXtTs: "MPEG-TS (.ts · Fastest Zap)",
+        optXtHls: "HLS (.m3u8 · Broad Compat)",
+        btnSaveXtream: "Save Xtream Source",
+        btnSaveXtreamPlay: "Save & Play",
+        tNeedXtream: "Please enter Xtream server URL, username, and password",
+        tSavedXtream: "Xtream source saved",
+        tSavedXtreamPlay: "Xtream saved and playing on TV",
         uploadTitle: "Upload Local M3U / TXT File",
         uploadHint: "Push a local playlist file straight to TV offline storage without hosting a URL.",
         lblUploadName: "Custom Name (optional, defaults to filename)",
@@ -1321,6 +1415,20 @@
       byId("srcUa").placeholder = L.phSrcUa;
       byId("btnSaveSource").textContent = L.btnSaveSource;
       byId("btnSaveAndPlay").textContent = L.btnSaveAndPlay;
+      byId("btnProbeAllSources").textContent = L.btnProbeAll;
+      byId("xtreamTitle").textContent = L.xtreamTitle;
+      byId("xtreamHint").textContent = L.xtreamHint;
+      byId("lblXtreamName").textContent = L.lblXtreamName;
+      byId("xtreamName").placeholder = L.phXtreamName;
+      byId("lblXtreamServer").textContent = L.lblXtreamServer;
+      byId("xtreamServer").placeholder = L.phXtreamServer;
+      byId("lblXtreamUser").textContent = L.lblXtreamUser;
+      byId("lblXtreamPass").textContent = L.lblXtreamPass;
+      byId("lblXtreamOutput").textContent = L.lblXtreamOutput;
+      byId("xtreamOutput").options[0].textContent = L.optXtTs;
+      byId("xtreamOutput").options[1].textContent = L.optXtHls;
+      byId("btnSaveXtream").textContent = L.btnSaveXtream;
+      byId("btnSaveXtreamPlay").textContent = L.btnSaveXtreamPlay;
       byId("uploadTitle").textContent = L.uploadTitle;
       byId("uploadHint").textContent = L.uploadHint;
       byId("lblUploadName").textContent = L.lblUploadName;
@@ -1529,15 +1637,39 @@
           ? '<span class="badge badge-ok">' + esc(L.badgeVisible) + '</span>'
           : '<span class="badge badge-muted">' + esc(L.badgeHidden) + '</span>';
         var actBadge = isAct ? '<span class="badge badge-blue">' + esc(L.badgeActive) + '</span>' : '';
-        var epgLine = s.epgUrl ? ('EPG: ' + esc(s.epgUrl)) : esc(L.epgAuto);
+        var xtBadge = s.isXtream ? '<span class="badge badge-blue">Xtream</span>' : '';
+        var p = probeResults[s.id];
+        var probeHtml = '';
+        if (p) {
+          if (p.ok) {
+            var parts = [];
+            if (p.kind === "local") {
+              parts.push("✓ " + L.probeOkLocal);
+            } else if (p.kind === "xtream") {
+              parts.push("✓ " + (p.status || "Active"));
+              if (p.latencyMs) parts.push(p.latencyMs + "ms");
+              if (p.maxConnections) parts.push((p.activeCons || "0") + "/" + p.maxConnections);
+            } else {
+              parts.push("✓ " + (p.latencyMs ? (p.latencyMs + "ms") : "OK"));
+            }
+            if (p.cachedChannels > 0) parts.push(L.probeChannels(p.cachedChannels));
+            probeHtml = '<div class="probe-row"><span class="badge badge-ok">' + esc(parts.join(" · ")) + '</span></div>';
+          } else {
+            var errTxt = p.error || (p.httpCode ? ("HTTP " + p.httpCode) : "Error");
+            if (p.cachedChannels > 0) errTxt += " · " + L.probeChannels(p.cachedChannels);
+            probeHtml = '<div class="probe-row"><span class="badge badge-err">✕ ' + esc(errTxt) + '</span></div>';
+          }
+        }
+        var epgLine = s.epgUrl ? ('EPG: ' + esc(s.isXtream ? s.epgUrl.replace(/password=[^&]+/i, "password=***") : s.epgUrl)) : esc(L.epgAuto);
         var uaLine = s.userAgent ? (' · UA: ' + esc(s.userAgent)) : '';
         return '<div class="src-item' + (isAct ? ' is-active' : '') + '">'
           + '<div class="src-top">'
-          +   '<div class="src-name">' + esc(s.name) + ' ' + actBadge + ' ' + visBadge + '</div>'
+          +   '<div class="src-name">' + esc(s.name) + ' ' + actBadge + ' ' + xtBadge + ' ' + visBadge + '</div>'
           +   '<label class="switch" title="' + esc(L.visTitle) + '"><input type="checkbox" class="src-vis-toggle" data-id="' + esc(s.id) + '"' + (s.enabled ? ' checked' : '') + '/><span class="slider"></span></label>'
           + '</div>'
-          + '<div class="src-url">' + esc(s.url) + '</div>'
+          + '<div class="src-url">' + esc(s.displayUrl || s.url) + '</div>'
           + '<div class="src-meta">' + epgLine + uaLine + '</div>'
+          + probeHtml
           + '<div class="src-actions">'
           +   '<button class="btn btn-sm src-play-btn" data-id="' + esc(s.id) + '">' + esc(isAct ? L.btnReload : L.btnPlaySwitch) + '</button>'
           +   (String(s.url || "").indexOf("local://") !== 0 ? '<button class="btn btn-secondary btn-sm src-refresh-btn" data-id="' + esc(s.id) + '">' + esc(L.btnRefreshSrc) + '</button>' : '')
@@ -1653,6 +1785,54 @@
     }
     byId("btnSaveSource").addEventListener("click", function() { submitSource(false); });
     byId("btnSaveAndPlay").addEventListener("click", function() { submitSource(true); });
+
+    byId("btnProbeAllSources").addEventListener("click", async function() {
+      var btn = byId("btnProbeAllSources");
+      btn.disabled = true;
+      btn.textContent = tr().btnProbingAll;
+      try {
+        var res = await api("/api/sources/probe", {});
+        var rows = (res && res.results) || [];
+        probeResults = {};
+        rows.forEach(function(r) { if (r && r.id) probeResults[r.id] = r; });
+        renderSources();
+        var okCount = rows.filter(function(r) { return r && r.ok; }).length;
+        toast(tr().tProbeDone + " (" + okCount + "/" + rows.length + ")");
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = tr().btnProbeAll;
+      }
+    });
+
+    async function submitXtream(playNow) {
+      var serverUrl = byId("xtreamServer").value.trim();
+      var username = byId("xtreamUser").value.trim();
+      var password = byId("xtreamPass").value;
+      if (!serverUrl || !username || !password) {
+        toast(tr().tNeedXtream, true);
+        return;
+      }
+      try {
+        var res = await api("/api/sources/xtream", {
+          name: byId("xtreamName").value.trim(),
+          serverUrl: serverUrl,
+          username: username,
+          password: password,
+          output: byId("xtreamOutput").value,
+          playNow: playNow
+        });
+        renderAll(res.state);
+        byId("xtreamName").value = "";
+        byId("xtreamServer").value = "";
+        byId("xtreamUser").value = "";
+        byId("xtreamPass").value = "";
+        toast(playNow ? tr().tSavedXtreamPlay : tr().tSavedXtream);
+      } catch (e) { toast(e.message, true); }
+    }
+    byId("btnSaveXtream").addEventListener("click", function() { submitXtream(false); });
+    byId("btnSaveXtreamPlay").addEventListener("click", function() { submitXtream(true); });
 
     byId("btnUploadLocal").addEventListener("click", function() {
       var input = byId("localFileInput");

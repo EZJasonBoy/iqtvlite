@@ -26,4 +26,13 @@ object RustBridge {
     external fun parseXmltvFileSince(path: String, minEndMs: Long): String
     external fun parseXmltvFileBin(path: String, minEndMs: Long): ByteArray
     external fun stableId(sourceId: Long, providerKey: String): Long
+    external fun xtreamToM3u(
+        serverUrl: String,
+        username: String,
+        password: String,
+        preferredExt: String,
+        profileJson: String,
+        categoriesJson: String,
+        streamsJson: String,
+    ): String
 }

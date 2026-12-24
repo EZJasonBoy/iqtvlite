@@ -114,6 +114,7 @@
 }
 -keep class tv.iqtvlite.app.AudioDiagnosticFields { *; }
 -keep class tv.iqtvlite.app.AvcTsTrackOutput { *; }
+-keep class tv.iqtvlite.app.CatchupHelper { *; }
 -keep class tv.iqtvlite.app.CatchupPlayRequest { *; }
 -keep class tv.iqtvlite.app.Channel { *; }
 -keep class tv.iqtvlite.app.ChannelGrouper { *; }
@@ -130,14 +131,20 @@
 -keep class tv.iqtvlite.app.PlaybackIntent$Companion { *; }
 -keep class tv.iqtvlite.app.PlaybackIntent { *; }
 -keep class tv.iqtvlite.app.PlaylistApplication { *; }
+-keep class tv.iqtvlite.app.PlaylistCache { *; }
 -keep class tv.iqtvlite.app.PlaylistCommit { *; }
+-keep class tv.iqtvlite.app.PlaylistDownload { *; }
 -keep class tv.iqtvlite.app.PlaylistSelection { *; }
+-keep class tv.iqtvlite.app.PlaylistSnapshotCache { *; }
+-keep class tv.iqtvlite.app.PlaylistSnapshotCache$Snapshot { *; }
 -keep class tv.iqtvlite.app.Prefs { *; }
 -keep class tv.iqtvlite.app.PreparedPlayback { *; }
 -keep class tv.iqtvlite.app.ReturnToLive { *; }
 -keep class tv.iqtvlite.app.SourceConfigLanServer$Info { *; }
 -keep class tv.iqtvlite.app.SourceConfigLanServer { *; }
 -keep class tv.iqtvlite.app.StreamPlayback { *; }
+-keep class tv.iqtvlite.app.XtreamClient { *; }
+-keep class tv.iqtvlite.app.XtreamSource { *; }
 -keep class com.google.common.util.concurrent.ListenableFuture
 -keepclassmembers class com.google.common.util.concurrent.ListenableFuture {
     androidx.concurrent.futures.ResolvableFuture create();

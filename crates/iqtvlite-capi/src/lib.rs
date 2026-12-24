@@ -13,6 +13,8 @@ mod bin_codec;
 mod guide;
 #[cfg(target_os = "android")]
 mod jni_bridge;
+#[cfg(any(target_os = "android", test))]
+mod xtream_bridge;
 
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;

@@ -29,9 +29,11 @@ object PlaylistSources {
         val clean = url.trim()
         if (clean.isEmpty()) return "播放源 $fallbackIndex"
         if (isLocalSourceUrl(clean)) return "本地上传"
+        XtreamSource.defaultDisplayName(clean)?.let { return it }
         val host = clean
             .removePrefix("https://")
             .removePrefix("http://")
+            .substringAfterLast('@')
             .substringBefore('/')
             .substringBefore(':')
             .trim()

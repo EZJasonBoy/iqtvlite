@@ -3,13 +3,21 @@ package tv.iqtvlite.app
 import android.content.Context
 import android.os.Build
 import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class SourceConfigLanServer(
     private val appContext: Context,
@@ -191,6 +199,14 @@ class SourceConfigLanServer(
 
                 session.method == Method.POST && path == "/api/sources/refresh" -> {
                     handleSourceRefresh(parsePayload(session))
+                }
+
+                session.method == Method.POST && path == "/api/sources/xtream" -> {
+                    handleSourceXtream(parsePayload(session))
+                }
+
+                session.method == Method.POST && path == "/api/sources/probe" -> {
+                    handleSourcesProbe(parsePayload(session))
                 }
 
                 session.method == Method.POST && path == "/api/control" -> {
@@ -577,6 +593,188 @@ class SourceConfigLanServer(
             )
         }
 
+        private fun handleSourceXtream(payload: JSONObject): Response {
+            val serverUrl = payload.optString("serverUrl", "").trim()
+            val username = payload.optString("username", "").trim()
+            val password = payload.optString("password", "")
+            val output = XtreamSource.normalizeOutput(payload.optString("output", "ts"))
+            val customName = payload.optString("name", "").trim()
+            val customEpg = payload.optString("epgUrl", "").trim()
+            val userAgent = payload.optString("userAgent", "").trim()
+            val playNow = payload.optBoolean("playNow", false)
+            val activate = payload.optBoolean("activate", false) || playNow
+
+            if (serverUrl.isBlank() || username.isBlank() || password.isEmpty()) {
+                return jsonError("请完整填写 Xtream 服务器地址、用户名和密码")
+            }
+            val xtreamUrl = XtreamSource.buildUrl(serverUrl, username, password, output)
+                ?: return jsonError("Xtream 服务器地址格式无效")
+            val effectiveEpg = customEpg.ifBlank { XtreamSource.xmltvUrl(xtreamUrl).orEmpty() }
+
+            var savedItem: PlaylistSource? = null
+            runBlocking {
+                SourceStore.withCatalogLock(appContext) {
+                    val current = Prefs.getSources(appContext)
+                    val existing = current.firstOrNull { it.url == xtreamUrl }
+                    val usedIds = current.mapTo(HashSet()) { it.id }
+                    val item = PlaylistSource(
+                        id = existing?.id ?: PlaylistSources.newId(xtreamUrl, usedIds),
+                        name = customName.ifBlank { existing?.name ?: PlaylistSources.defaultNameForUrl(xtreamUrl) },
+                        url = xtreamUrl,
+                        epgUrl = effectiveEpg,
+                        enabled = true,
+                        userAgent = userAgent.ifBlank { existing?.userAgent.orEmpty() },
+                    )
+                    val updated = PlaylistSources.upsert(current, item)
+                    Prefs.saveCatalog(appContext, updated)
+                    savedItem = item
+                }
+            }
+            val item = savedItem ?: return jsonError("保存 Xtream 播放源失败")
+            onStateChanged()
+            if (activate) {
+                if (onSwitchAndPlay != null) {
+                    onSwitchAndPlay.invoke(item)
+                } else {
+                    onPush(item.url, item.epgUrl)
+                }
+            }
+            return jsonOk(
+                JSONObject()
+                    .put("ok", true)
+                    .put("id", item.id)
+                    .put("displayUrl", XtreamSource.redactUrl(item.url))
+                    .put("state", buildStateJson())
+                    .toString()
+            )
+        }
+
+        private fun handleSourcesProbe(payload: JSONObject): Response {
+            val targetId = payload.optString("id", "").trim()
+            val all = Prefs.getSources(appContext)
+            val targets = if (targetId.isBlank()) all else all.filter { it.id == targetId }
+            val globalUa = Prefs.getGlobalUserAgent(appContext)
+            val globalHeaders = Prefs.getGlobalCustomHeaders(appContext)
+
+            val results = runBlocking(Dispatchers.IO) {
+                val semaphore = Semaphore(4)
+                coroutineScope {
+                    targets.map { src ->
+                        async {
+                            semaphore.withPermit {
+                                probeSingleSource(src, globalUa, globalHeaders)
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            val arr = JSONArray()
+            results.forEach { arr.put(it) }
+            return jsonOk(JSONObject().put("ok", true).put("results", arr).toString())
+        }
+
+        private suspend fun probeSingleSource(
+            src: PlaylistSource,
+            globalUa: String,
+            globalHeaders: String,
+        ): JSONObject {
+            val cachedChannels = cachedChannelCount(src.url)
+            if (PlaylistSources.isLocalSourceUrl(src.url)) {
+                val exists = PlaylistCache.fileStamp(appContext, PlaylistCache.fileNameForSource(src.url)) != null
+                return JSONObject().apply {
+                    put("id", src.id)
+                    put("ok", exists)
+                    put("kind", "local")
+                    put("latencyMs", 0L)
+                    put("cachedChannels", cachedChannels)
+                    if (!exists) put("error", "本地缓存文件缺失")
+                }
+            }
+            if (XtreamSource.isXtreamUrl(src.url)) {
+                val probe = withTimeoutOrNull(6_000L) {
+                    XtreamClient.probeAccount(src.url, src.userAgent, globalUa, globalHeaders, timeoutSec = 5)
+                } ?: XtreamClient.ProbeResult(ok = false, latencyMs = 6_000L, error = "连接超时")
+                return JSONObject().apply {
+                    put("id", src.id)
+                    put("ok", probe.ok)
+                    put("kind", "xtream")
+                    put("latencyMs", probe.latencyMs)
+                    put("cachedChannels", cachedChannels)
+                    put("status", probe.status)
+                    put("activeCons", probe.activeCons)
+                    put("maxConnections", probe.maxConnections)
+                    put("expDate", probe.expDate)
+                    if (!probe.error.isNullOrBlank()) put("error", probe.error)
+                }
+            }
+            return withTimeoutOrNull(6_000L) {
+                probeHttpSource(src, globalUa, globalHeaders, cachedChannels)
+            } ?: JSONObject().apply {
+                put("id", src.id)
+                put("ok", false)
+                put("kind", "http")
+                put("latencyMs", 6_000L)
+                put("cachedChannels", cachedChannels)
+                put("error", "探测超时")
+            }
+        }
+
+        private fun cachedChannelCount(sourceUrl: String): Int {
+            SourcePlaylistCache.getIfFresh(appContext, sourceUrl)?.groups?.size?.let { if (it > 0) return it }
+            val fileName = PlaylistCache.fileNameForSource(sourceUrl)
+            val stamp = PlaylistCache.fileStamp(appContext, fileName) ?: return 0
+            return PlaylistSnapshotCache.readIfFresh(appContext, fileName, sourceUrl, stamp)?.groups?.size ?: 0
+        }
+
+        private fun probeHttpSource(
+            src: PlaylistSource,
+            globalUa: String,
+            globalHeaders: String,
+            cachedChannels: Int,
+        ): JSONObject {
+            val startNs = System.nanoTime()
+            return try {
+                val baseReq = PlaylistDownload.request(src.url, src.userAgent, globalUa, globalHeaders)
+                var code = -1
+                var ok = false
+                val headCall = NetUtil.okHttpClient.newCall(baseReq.newBuilder().head().build())
+                headCall.timeout().timeout(5, TimeUnit.SECONDS)
+                headCall.execute().use { resp ->
+                    code = resp.code
+                    ok = resp.isSuccessful
+                }
+                if (!ok && code in setOf(400, 403, 405, 501)) {
+                    val getReq = baseReq.newBuilder().get().header("Range", "bytes=0-1023").build()
+                    val getCall = NetUtil.okHttpClient.newCall(getReq)
+                    getCall.timeout().timeout(5, TimeUnit.SECONDS)
+                    getCall.execute().use { resp ->
+                        code = resp.code
+                        ok = resp.isSuccessful || resp.code == 206
+                    }
+                }
+                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                JSONObject().apply {
+                    put("id", src.id)
+                    put("ok", ok)
+                    put("kind", "http")
+                    put("httpCode", code)
+                    put("latencyMs", elapsedMs)
+                    put("cachedChannels", cachedChannels)
+                    if (!ok) put("error", "HTTP $code")
+                }
+            } catch (e: Exception) {
+                val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+                JSONObject().apply {
+                    put("id", src.id)
+                    put("ok", false)
+                    put("kind", "http")
+                    put("latencyMs", elapsedMs)
+                    put("cachedChannels", cachedChannels)
+                    put("error", e.message?.take(64)?.ifBlank { "连接失败" } ?: "连接失败")
+                }
+            }
+        }
+
         private fun handleSourceUpload(payload: JSONObject): Response {
             val content = payload.optString("content", "")
             if (content.isBlank()) return jsonError("上传文件内容为空")
@@ -690,6 +888,8 @@ class SourceConfigLanServer(
                             put("id", s.id)
                             put("name", s.name)
                             put("url", s.url)
+                            put("displayUrl", XtreamSource.redactUrl(s.url))
+                            put("isXtream", XtreamSource.isXtreamUrl(s.url))
                             put("epgUrl", s.epgUrl)
                             put("enabled", s.enabled)
                             put("userAgent", s.userAgent)

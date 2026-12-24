@@ -23,53 +23,53 @@ pub struct ProfileResponse {
 
 /// `user_info`。
 ///
-/// ⚠️ **数字字段在 JSON 里都是字符串**。
+/// ⚠️ **数字字段在 JSON 里常为字符串或 null**，因此统一做容错反序列化。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UserInfo {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub username: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_i32")]
     pub auth: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub status: String,
     /// 到期时间（Unix 秒，字符串）
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub exp_date: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub is_trial: String,
     /// 当前占用连接数
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub active_cons: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub max_connections: String,
     /// 允许的输出格式，如 `["m3u8","ts","rtmp"]`
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string_vec")]
     pub allowed_output_formats: Vec<String>,
 }
 
 /// `server_info`。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ServerInfo {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub port: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub https_port: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub server_protocol: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub rtmp_port: String,
     /// **时移 URL 换算必需** —— 时移起点是供应商本地墙钟时间
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub timezone: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_i64")]
     pub timestamp_now: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub time_now: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_bool")]
     pub xui: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub version: String,
 }
 
@@ -81,9 +81,11 @@ pub struct ServerInfo {
 #[serde(untagged)]
 pub enum Category {
     Object {
+        #[serde(default, deserialize_with = "flexible_string")]
         category_id: String,
+        #[serde(default, deserialize_with = "flexible_string")]
         category_name: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "flexible_i64")]
         parent_id: i64,
     },
     Legacy(Vec<serde_json::Value>),
@@ -116,33 +118,36 @@ impl Category {
 /// 直播频道。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct LiveStream {
+    #[serde(default, deserialize_with = "flexible_i64")]
     pub num: i64,
+    #[serde(default, deserialize_with = "flexible_string")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub stream_type: String,
+    #[serde(default, deserialize_with = "flexible_i64")]
     pub stream_id: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub stream_icon: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub epg_channel_id: String,
     /// Unix 秒（字符串）
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub added: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub category_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string_vec")]
     pub category_ids: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub custom_sid: String,
     /// 是否有归档
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_i64")]
     pub tv_archive: i64,
     /// 归档天数
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_i64")]
     pub tv_archive_duration: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_string")]
     pub direct_source: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flexible_i64")]
     pub is_adult: i64,
 }
 
@@ -315,7 +320,7 @@ where
 }
 
 /// 容错反序列化：数字或字符串 → i64。
-fn flexible_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
+fn flexible_i64<'de, D>(deserializer: D) -> std::result::Result<i64, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -323,8 +328,51 @@ where
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Number(n) => Ok(n.as_i64().unwrap_or_default()),
         serde_json::Value::String(s) => Ok(s.trim().parse().unwrap_or_default()),
+        serde_json::Value::Bool(b) => Ok(if b { 1 } else { 0 }),
         serde_json::Value::Null => Ok(0),
         other => Err(D::Error::custom(format!("期望数字或字符串，实际: {other}"))),
+    }
+}
+
+/// 容错反序列化：数字/字符串/布尔/null → i32。
+fn flexible_i32<'de, D>(deserializer: D) -> std::result::Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(flexible_i64(deserializer)? as i32)
+}
+
+/// 容错反序列化：布尔/数字/字符串/null → bool。
+fn flexible_bool<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Bool(b) => Ok(b),
+        serde_json::Value::Number(n) => Ok(n.as_i64().unwrap_or(0) != 0),
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            Ok(t == "1" || t.eq_ignore_ascii_case("true"))
+        }
+        _ => Ok(false),
+    }
+}
+
+/// 容错反序列化：字符串/数字数组或 null → Vec<String>。
+fn flexible_string_vec<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Array(items) => Ok(items
+            .into_iter()
+            .filter_map(|v| match v {
+                serde_json::Value::String(s) => Some(s),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect()),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -660,5 +708,54 @@ mod tests {
             "m3u8",
             "偏好值不在列表 → 用第一个"
         );
+    }
+
+    #[test]
+    fn tolerates_real_world_null_and_mixed_types() {
+        let profile_raw = r#"{
+            "user_info": {
+                "username": "u1",
+                "auth": "1",
+                "status": "Active",
+                "exp_date": null,
+                "active_cons": 0,
+                "max_connections": 2,
+                "allowed_output_formats": ["ts", "m3u8"]
+            },
+            "server_info": {
+                "url": "panel.example",
+                "port": 8080,
+                "timestamp_now": "1755551248",
+                "xui": "1"
+            }
+        }"#;
+        let p: ProfileResponse = serde_json::from_str(profile_raw).unwrap();
+        assert_eq!(p.user_info.auth, 1);
+        assert_eq!(p.user_info.exp_date, "");
+        assert_eq!(p.user_info.max_connections, "2");
+        assert!(p.server_info.xui);
+        assert_eq!(p.server_info.timestamp_now, 1755551248);
+
+        let streams_raw = r#"[{
+            "num": "1",
+            "name": "CCTV-1",
+            "stream_type": "live",
+            "stream_id": "1001",
+            "stream_icon": null,
+            "epg_channel_id": null,
+            "category_id": 5,
+            "category_ids": [5, 8],
+            "tv_archive": "1",
+            "tv_archive_duration": "3",
+            "direct_source": null,
+            "is_adult": "0"
+        }]"#;
+        let list = parse_live_streams(streams_raw).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].stream_id, 1001);
+        assert_eq!(list[0].category_id, "5");
+        assert_eq!(list[0].category_ids, vec!["5", "8"]);
+        assert_eq!(list[0].tv_archive, 1);
+        assert_eq!(list[0].tv_archive_duration, 3);
     }
 }

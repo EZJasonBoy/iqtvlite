@@ -408,4 +408,45 @@ class NativeBoundaryTest {
             gzFile.delete()
         }
     }
+
+    @Test fun xtreamMockPanelConvertsViaRustJniAndParsesCatchupEndToEnd() = runBlocking {
+        MockWebServer().use { server ->
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    val path = request.path ?: ""
+                    return when {
+                        path.indexOf("action=get_live_categories") >= 0 -> MockResponse().setBody(
+                            """[{"category_id":"10","category_name":"央视频道"}]"""
+                        )
+                        path.indexOf("action=get_live_streams") >= 0 -> MockResponse().setBody(
+                            """[{"num":1,"name":"CCTV-1 综合","stream_id":777,"stream_icon":"http://logo.test/1.png","epg_channel_id":"cctv1","category_id":"10","tv_archive":1,"tv_archive_duration":5,"direct_source":null}]"""
+                        )
+                        path.startsWith("/player_api.php") -> MockResponse().setBody(
+                            """{"user_info":{"username":"u1","auth":"1","status":"Active","active_cons":"0","max_connections":"2","allowed_output_formats":["m3u8","ts"]}}"""
+                        )
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start()
+            val rawBase = server.url("").toString()
+            val base = if (rawBase.endsWith("/")) rawBase.substring(0, rawBase.length - 1) else rawBase
+            val xtreamUrl = XtreamSource.buildUrl(base, "u1", "p@ss1", "ts")!!
+            val m3u = PlaylistDownload.fetch(xtreamUrl, "", "", "")
+            val playlist = M3uParser.parsePlaylist(m3u, xtreamUrl)
+            assertEquals("$base/xmltv.php?username=u1&password=p%40ss1", playlist.headerEpgUrl)
+            assertEquals(1, playlist.channels.size)
+            val ch = playlist.channels[0]
+            assertEquals("CCTV-1 综合", ch.title)
+            assertEquals("央视频道", ch.group)
+            assertEquals("cctv1", ch.tvgId)
+            assertEquals("$base/live/u1/p%40ss1/777.ts", ch.url)
+            assertEquals("default", ch.catchupMode)
+            assertEquals(5, ch.catchupDays)
+            assertEquals(
+                "$base/timeshift/u1/p%40ss1/{duration:60}/{utc:yyyy-MM-dd:HH-mm}/777.ts",
+                ch.catchupSource,
+            )
+        }
+    }
 }
