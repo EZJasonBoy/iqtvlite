@@ -1,10 +1,7 @@
-//! 时间处理工具：XMLTV 时间解析、供应商时区换算、格式化。
+//! 时间处理工具：XMLTV 时间解析、固定时区偏移换算、格式化。
 //!
-//! 用 `jiff` 而非 `time`：`time` 0.3 没有 IANA 时区支持，
-//! 而 Xtream 的时移 URL 需要**供应商本地墙钟时间**（来自 `server_info.timezone`）。
-//! `jiff` 自带 tzdb，且对 DST 边界（重复/缺失的本地时间）处理正确。
-
-use jiff::{civil, fmt::strtime, tz::TimeZone, Timestamp};
+//! 零外部依赖，采用 Howard Hinnant 的公历算法（`civil_from_days` / `days_from_civil`），
+//! 避免在 Android 动态库里拖入未打包 tzdb 的大型日期/过程宏依赖。
 
 /// 一个「带偏移量的民用时间」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,55 +14,154 @@ pub struct LocalDateTime {
     pub second: i8,
 }
 
-/// 把 Unix 秒 + 固定偏移量转成民用时间。
-pub fn from_unix(ts: i64, offset_secs: i32) -> LocalDateTime {
-    let total = ts + i64::from(offset_secs);
-    match Timestamp::from_second(total)
-        .ok()
-        .map(|t| t.to_zoned(TimeZone::UTC))
-    {
-        Some(zoned) => {
-            let d = zoned.datetime();
-            LocalDateTime {
-                year: d.year(),
-                month: d.month(),
-                day: d.day(),
-                hour: d.hour(),
-                minute: d.minute(),
-                second: d.second(),
+/// Howard Hinnant 算法：自 1970-01-01 起的整天数 → `(year, month, day)`。
+fn civil_from_days(days: i64) -> (i64, u8, u8) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (y, m as u8, d as u8)
+}
+
+/// Howard Hinnant 算法：`(year, month, day)` → 自 1970-01-01 起的整天数。
+fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64; // [0, 399]
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
             }
         }
-        None => LocalDateTime {
+        _ => 0,
+    }
+}
+
+/// 把 Unix 秒 + 固定偏移量转成民用时间。
+pub fn from_unix(ts: i64, offset_secs: i32) -> LocalDateTime {
+    let Some(total) = ts.checked_add(i64::from(offset_secs)) else {
+        return LocalDateTime {
             year: 1970,
             month: 1,
             day: 1,
             hour: 0,
             minute: 0,
             second: 0,
-        },
+        };
+    };
+    let days = total.div_euclid(86_400);
+    let secs = total.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    let Ok(year) = i16::try_from(y) else {
+        return LocalDateTime {
+            year: 1970,
+            month: 1,
+            day: 1,
+            hour: 0,
+            minute: 0,
+            second: 0,
+        };
+    };
+    LocalDateTime {
+        year,
+        month: m as i8,
+        day: d as i8,
+        hour: (secs / 3600) as i8,
+        minute: ((secs % 3600) / 60) as i8,
+        second: (secs % 60) as i8,
     }
 }
 
-/// 查询某个 IANA 时区在给定时刻的 UTC 偏移（秒）。
+/// 查询固定时区偏移（秒）。
 ///
-/// 时区名无效或数据库缺失时返回 `None`（调用方应退回 UTC）。
-pub fn offset_for_zone(zone: &str, ts: i64) -> Option<i32> {
-    let tz = TimeZone::get(zone).ok()?;
-    let timestamp = Timestamp::from_second(ts).ok()?;
-    let zoned = timestamp.to_zoned(tz);
-    Some(zoned.offset().seconds())
+/// 支持 `UTC`/`GMT`/`Z`、`+0800`/`+08:00`/`-0500`、`UTC+8`/`GMT+08:00` 及常见固定偏移名；
+/// 未知或需动态 DST 数据库的 IANA 时区名返回 `None`（调用方退回 UTC）。
+pub fn offset_for_zone(zone: &str, _ts: i64) -> Option<i32> {
+    let trimmed = zone.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    match upper.as_str() {
+        "UTC" | "GMT" | "Z" => return Some(0),
+        "ASIA/SHANGHAI" | "ASIA/CHONGQING" | "ASIA/HARBIN" | "ASIA/HONG_KONG" | "ASIA/TAIPEI"
+        | "ASIA/SINGAPORE" | "PRC" | "CST" => return Some(8 * 3600),
+        "ASIA/TOKYO" | "ASIA/SEOUL" => return Some(9 * 3600),
+        _ => {}
+    }
+    let rest = upper
+        .strip_prefix("UTC")
+        .or_else(|| upper.strip_prefix("GMT"))
+        .unwrap_or(&upper);
+    let (offset, unknown) = parse_zone(rest)?;
+    if unknown {
+        None
+    } else {
+        Some(offset)
+    }
 }
 
 /// 按 strftime 风格格式化。
 ///
-/// 支持 `%Y %y %m %d %H %M %S` 等常见指令。
-pub fn format(dt: LocalDateTime, format: &str) -> String {
-    let Ok(civil) =
-        civil::DateTime::new(dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second, 0)
-    else {
+/// 支持 `%Y %y %m %d %H %M %S %F %T %%` 等常见指令。
+pub fn format(dt: LocalDateTime, fmt: &str) -> String {
+    if !(1..=12).contains(&dt.month)
+        || !(1..=31).contains(&dt.day)
+        || !(0..=23).contains(&dt.hour)
+        || !(0..=59).contains(&dt.minute)
+        || !(0..=59).contains(&dt.second)
+    {
         return String::new();
-    };
-    strtime::format(format, civil).unwrap_or_default()
+    }
+    let mut out = String::with_capacity(fmt.len() + 8);
+    let mut chars = fmt.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('Y') => out.push_str(&format!("{:04}", dt.year)),
+            Some('y') => out.push_str(&format!("{:02}", dt.year.rem_euclid(100))),
+            Some('m') => out.push_str(&format!("{:02}", dt.month)),
+            Some('d') => out.push_str(&format!("{:02}", dt.day)),
+            Some('H') => out.push_str(&format!("{:02}", dt.hour)),
+            Some('M') => out.push_str(&format!("{:02}", dt.minute)),
+            Some('S') => out.push_str(&format!("{:02}", dt.second)),
+            Some('F') => out.push_str(&format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day)),
+            Some('T') => out.push_str(&format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second)),
+            Some('%') => out.push('%'),
+            Some(other) => {
+                out.push('%');
+                out.push(other);
+            }
+            None => out.push('%'),
+        }
+    }
+    out
 }
 
 /// ISO-8601（UTC）。
@@ -78,7 +174,7 @@ pub fn iso8601(ts: i64) -> String {
 pub fn component(dt: LocalDateTime, name: &str) -> String {
     match name {
         "Y" | "EY" | "year" | "start-year" => format!("{:04}", dt.year),
-        "y" | "start-yr" => format!("{:02}", dt.year % 100),
+        "y" | "start-yr" => format!("{:02}", dt.year.rem_euclid(100)),
         "m" | "Em" | "month" | "start-month" => format!("{:02}", dt.month),
         "d" | "Ed" | "day" | "start-day" => format!("{:02}", dt.day),
         "H" | "EH" | "hour" | "start-hour" => format!("{:02}", dt.hour),
@@ -167,7 +263,8 @@ pub fn parse_xmltv_time(raw: &str) -> Option<ParsedTime> {
     if !(1..=12).contains(&month) {
         return None;
     }
-    if !(1..=31).contains(&day) {
+    let max_day = days_in_month(i32::from(year), month);
+    if day < 1 || day > max_day {
         return None;
     }
     if minute > 59 || second > 59 {
@@ -178,36 +275,20 @@ pub fn parse_xmltv_time(raw: &str) -> Option<ParsedTime> {
         if minute != 0 || second != 0 {
             return None;
         }
-        1
+        1i64
     } else if hour > 23 {
         return None;
     } else {
-        0
+        0i64
     };
     let hour = if day_rollover == 1 { 0 } else { hour };
 
     // 时区
     let (offset_secs, timezone_unknown) = parse_zone(zone_token)?;
 
-    let date = civil::Date::new(year, month as i8, day as i8).ok()?;
-    let date = if day_rollover == 1 {
-        date.checked_add(std::time::Duration::from_secs(86_400))
-            .ok()?
-    } else {
-        date
-    };
-    let dt = civil::DateTime::new(
-        date.year(),
-        date.month(),
-        date.day(),
-        hour as i8,
-        minute as i8,
-        second as i8,
-        0,
-    )
-    .ok()?;
-
-    let unix = dt.to_zoned(TimeZone::UTC).ok()?.timestamp().as_second() - i64::from(offset_secs);
+    let days = days_from_civil(i64::from(year), month, day) + day_rollover;
+    let unix = days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
+        - i64::from(offset_secs);
 
     Some(ParsedTime {
         unix,
@@ -308,11 +389,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_lengths() {
+    fn rejects_invalid_lengths_and_calendar_dates() {
         assert!(parse_xmltv_time("200").is_none());
         assert!(parse_xmltv_time("2000010100000000").is_none());
         assert!(parse_xmltv_time("abc").is_none());
         assert!(parse_xmltv_time("").is_none());
+        assert!(parse_xmltv_time("20230229000000").is_none());
+        assert!(parse_xmltv_time("20240229000000").is_some());
     }
 
     #[test]
@@ -348,6 +431,14 @@ mod tests {
     fn offset_beyond_24h_is_unknown() {
         let t = parse_xmltv_time("20240101000000 +2500").unwrap();
         assert!(t.timezone_unknown);
+    }
+
+    #[test]
+    fn offset_for_zone_handles_common_fixed_zones() {
+        assert_eq!(offset_for_zone("UTC", 0), Some(0));
+        assert_eq!(offset_for_zone("Asia/Shanghai", 0), Some(28_800));
+        assert_eq!(offset_for_zone("UTC+08:00", 0), Some(28_800));
+        assert_eq!(offset_for_zone("-0500", 0), Some(-18_000));
     }
 
     #[test]

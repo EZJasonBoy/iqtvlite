@@ -75,6 +75,79 @@ class NativeBoundaryTest {
         assertEquals(ids(a + b), ids(b + a))
     }
 
+    @Test fun tvboxTxtSameNameRowsMergeIntoMultiSourceChannelAndKeepM3uSeparate() {
+        val txt = """
+            央视频道,#genre#
+            CCTV5+,http://8.138.7.223/so/tool/live/20261201111447_00004.m3u8
+            CCTV5+,http://219.147.245.238:25480/newlive/live/hls/6/live.m3u8
+            CCTV5+,http://223.112.114.228:50080/newlive/live/hls/180/live.m3u8
+            IPV6央视频道,#genre#
+            CCTV5+,http://ipv6.example/cctv5p.m3u8
+        """.trimIndent()
+        val txtGroups = ChannelGrouper.group(M3uParser.parse(txt, "tvbox-source"))
+        assertEquals(2, txtGroups.size)
+        assertEquals("CCTV5+", txtGroups[0].displayTitle)
+        assertEquals("央视频道", txtGroups[0].group)
+        assertEquals(3, txtGroups[0].variants.size)
+        assertEquals(1, txtGroups[1].variants.size)
+        assertEquals("IPV6央视频道", txtGroups[1].group)
+        assertNotEquals(txtGroups[0].key, txtGroups[1].key)
+
+        val reordered = """
+            央视频道,#genre#
+            CCTV5+,http://223.112.114.228:50080/newlive/live/hls/180/live.m3u8
+            CCTV5+,http://new.example/cctv5p.m3u8
+        """.trimIndent()
+        val reorderedGroups = ChannelGrouper.group(M3uParser.parse(reordered, "tvbox-source"))
+        assertEquals(txtGroups[0].key, reorderedGroups[0].key)
+
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="央视频道",CCTV5+
+            http://m3u.example/1.m3u8
+            #EXTINF:-1 group-title="央视频道",CCTV5+
+            http://m3u.example/2.m3u8
+        """.trimIndent()
+        val m3uGroups = ChannelGrouper.group(M3uParser.parse(m3u, "m3u-source"))
+        assertEquals(2, m3uGroups.size)
+    }
+
+    @Test fun singleTrackRustM3uParsesExtendedHeadersHeaderCatchupAndEmbeddedNul() {
+        val m3u = "#EXTM3U x-tvg-url=\"https://epg.aptv.app/pp.xml.gz\" catchup=\"append\" catchup-source=\"?playseek=\${(b)yyyyMMddHHmmss}-\${(e)yyyyMMddHHmmss}\"\n" +
+            "#EXTINF:-1 tvg-id=\"wxty\" http-user-agent=\"iPhone\" http-referer=\"https://ref1.example/\" http-origin=\"https://ori1.example\" http-cookie=\"sid=1\" http-header=\"X-Custom=foo+bar%20baz\" group-title=\"体育\",五星体育\n" +
+            "http://101.35.240.114:88/live.php?id=1\n" +
+            "#EXTINF:-1,KodiChannel\n" +
+            "#EXTVLCOPT:http-origin=https://vlc-ori.example\n" +
+            "#KODIPROP:inputstream.adaptive.stream_headers=User-Agent=KodiUA%2F2.0&Referer=https%3A%2F%2Fkodi-ref.example%2F&X-Token=a+b\n" +
+            "http://example.test/kodi.m3u8\n" +
+            "#EXTINF:-1,JsonHeaders\n" +
+            "#EXTHTTP:{\"User-Agent\":\"JsonUA/1\",\"Referer\":\"https://json.example/\",\"Origin\":\"https://json.example\",\"Cookie\":\"c=2\"}\n" +
+            "http://example.test/json.m3u8\n" +
+            "\u0000#EXTINF:-1,AfterNul\n" +
+            "http://example.test/after.m3u8\n"
+        val playlist = M3uParser.parsePlaylist(m3u, "single-track-test")
+        assertEquals("https://epg.aptv.app/pp.xml.gz", playlist.headerEpgUrl)
+        assertTrue(playlist.channels.size >= 3)
+        val ch0 = playlist.channels[0]
+        assertEquals("iPhone", ch0.userAgent)
+        assertEquals("https://ref1.example/", ch0.referrer)
+        assertEquals("https://ori1.example", ch0.customHeaders["Origin"])
+        assertEquals("sid=1", ch0.customHeaders["Cookie"])
+        assertEquals("foo+bar baz", ch0.customHeaders["X-Custom"])
+        assertEquals("append", ch0.catchupMode)
+        assertEquals("?playseek=\${(b)yyyyMMddHHmmss}-\${(e)yyyyMMddHHmmss}", ch0.catchupSource)
+        val ch1 = playlist.channels[1]
+        assertEquals("KodiUA/2.0", ch1.userAgent)
+        assertEquals("https://kodi-ref.example/", ch1.referrer)
+        assertEquals("https://vlc-ori.example", ch1.customHeaders["Origin"])
+        assertEquals("a+b", ch1.customHeaders["X-Token"])
+        val ch2 = playlist.channels[2]
+        assertEquals("JsonUA/1", ch2.userAgent)
+        assertEquals("https://json.example/", ch2.referrer)
+        assertEquals("https://json.example", ch2.customHeaders["Origin"])
+        assertEquals("c=2", ch2.customHeaders["Cookie"])
+    }
+
     @Test fun alternateGuideHistoryIsNotMergedWithPrimary() {
         val source = "https://primary.test/epg"
         Prefs.setEpgSource(context, source)

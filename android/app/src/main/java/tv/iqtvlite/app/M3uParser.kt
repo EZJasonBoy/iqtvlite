@@ -4,7 +4,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 import org.json.JSONObject
 
-/** Production parser: Rust owns M3U syntax and stable source/channel IDs. */
+/** Production parser: Rust owns M3U/TXT syntax, HTTP headers, and stable source/channel IDs. */
 object M3uParser {
     internal data class Playlist(val channels: List<Channel>, val headerEpgUrl: String?)
 
@@ -15,8 +15,12 @@ object M3uParser {
         val result = JSONObject(RustBridge.parseM3u(content, sourceId))
         require(result.optBoolean("ok")) { result.optString("error", "播放列表解析失败") }
         val rows = result.getJSONArray("channels")
-        val m3uExtras = HttpStreamAddress.extractM3uExtras(content)
-        var rawStreamIdx = 0
+        val headerEpgUrl = result.optJSONArray("epgUrls")?.let { arr ->
+            (0 until arr.length())
+                .asSequence()
+                .map { arr.optString(it).trim() }
+                .firstOrNull { it.isNotEmpty() }
+        }
         // Rust IDs already include the source. Disambiguate every occurrence of a repeated
         // provider ID (including the first), so moving a row never transfers its identity.
         val counts = HashMap<Long, Int>(rows.length())
@@ -34,38 +38,52 @@ object M3uParser {
                 val urls = mutableListOf<String>()
                 text("url")?.let { urls.add(it) }
                 row.optJSONArray("altUrls")?.let { alts -> for (j in 0 until alts.length()) urls.add(alts.getString(j)) }
+                val fromTxt = row.optBoolean("fromTxt", false)
+                val extHints: Map<String, String> = row.optJSONObject("headers")?.let { hdrObj ->
+                    if (hdrObj.length() == 0) emptyMap() else {
+                        val map = LinkedHashMap<String, String>(hdrObj.length())
+                        val keys = hdrObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = hdrObj.optString(k).trim()
+                            if (k.isNotBlank() && v.isNotEmpty()) map[k] = v
+                        }
+                        map
+                    }
+                } ?: emptyMap()
                 val baseId = row.getLong("id")
                 val uniqueChannelId = if (baseId != 0L && counts[baseId] == 1) baseId else {
-                    val key = listOf(text("name"), text("group"), text("tvgName"), ua, text("referrer"),
-                        m3uExtras.perEntryHeaders.getOrNull(rawStreamIdx)?.toSortedMap()?.toString(),
-                        urls.sorted().joinToString("\n")).joinToString("\u0001") { it.orEmpty() }
+                    val key = listOf(
+                        text("name"),
+                        text("group"),
+                        text("tvgName"),
+                        ua,
+                        text("referrer"),
+                        if (fromTxt || extHints.isEmpty()) null else extHints.toSortedMap().toString(),
+                        urls.sorted().joinToString("\n"),
+                    ).joinToString("\u0001") { it.orEmpty() }
                     val distinct = RustBridge.stableId(baseId, key)
                     val copy = copies[distinct] ?: 0
                     copies[distinct] = copy + 1
                     if (copy == 0) distinct else RustBridge.stableId(distinct, "copy:$copy")
                 }
-                for (url in urls) {
-                    val idx = rawStreamIdx++
-                    if (!url.startsWith("http://", true) && !url.startsWith("https://", true) && !url.startsWith("rtsp://", true) && !url.startsWith("rtsps://", true) && !url.startsWith("rtp://", true) && !url.startsWith("udp://", true)) continue
-                    val extHints = m3uExtras.perEntryHeaders.getOrNull(idx)
-                        ?: m3uExtras.perRawUrlHeaders[url]
-                        ?: m3uExtras.perRawUrlHeaders[url.substringBefore('|').trim()]
-                        ?: emptyMap()
-                    val resolvedGroup = text("group") ?: m3uExtras.perEntryExtGrp.getOrNull(idx)
-                    val parsedGroups = buildList {
-                        row.optJSONArray("groups")?.let { arr ->
-                            for (gIdx in 0 until arr.length()) {
-                                val g = arr.optString(gIdx).trim()
-                                if (g.isNotEmpty() && g !in this) add(g)
-                            }
-                        }
-                        if (isEmpty() && !resolvedGroup.isNullOrBlank()) {
-                            for (part in resolvedGroup.split(';')) {
-                                val g = part.trim()
-                                if (g.isNotEmpty() && g !in this) add(g)
-                            }
+                val resolvedGroup = text("group")
+                val parsedGroups = buildList {
+                    row.optJSONArray("groups")?.let { arr ->
+                        for (gIdx in 0 until arr.length()) {
+                            val g = arr.optString(gIdx).trim()
+                            if (g.isNotEmpty() && g !in this) add(g)
                         }
                     }
+                    if (isEmpty() && !resolvedGroup.isNullOrBlank()) {
+                        for (part in resolvedGroup.split(';')) {
+                            val g = part.trim()
+                            if (g.isNotEmpty() && g !in this) add(g)
+                        }
+                    }
+                }
+                for (url in urls) {
+                    if (!url.startsWith("http://", true) && !url.startsWith("https://", true) && !url.startsWith("rtsp://", true) && !url.startsWith("rtsps://", true) && !url.startsWith("rtp://", true) && !url.startsWith("udp://", true)) continue
                     val address = HttpStreamAddress.resolve(
                         url = url,
                         extinfUserAgent = ua ?: extHints["User-Agent"],
@@ -80,8 +98,8 @@ object M3uParser {
                         logoUrl = text("logo"),
                         tvgId = text("tvgId"),
                         tvgName = text("tvgName"),
-                        catchupMode = text("catchupMode") ?: m3uExtras.headerCatchupMode,
-                        catchupSource = text("catchupSource") ?: m3uExtras.headerCatchupSource,
+                        catchupMode = text("catchupMode"),
+                        catchupSource = text("catchupSource"),
                         responseTimeMs = parseResponseTimeMs(text("responseTime")),
                         id = uniqueChannelId,
                         userAgent = address.userAgent,
@@ -97,7 +115,8 @@ object M3uParser {
                 }
             }
         }
-        return Playlist(channels, m3uExtras.headerEpgUrl)
+        return Playlist(channels, headerEpgUrl)
     }
+
     internal fun parseResponseTimeMs(raw: String?): Int? = raw?.trim()?.lowercase()?.removeSuffix("ms")?.trim()?.toIntOrNull()?.takeIf { it >= 0 }
 }

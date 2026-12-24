@@ -26,9 +26,6 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2"
 quick-xml = "0.42"
-# jiff 而不是 time：time 0.3 没有 IANA 时区支持，而 Xtream 时移换算必需
-# （server_info.timezone → 本地墙钟时间），且 jiff 对 DST 边界的处理是正确的
-jiff = { version = "0.2", default-features = false, features = ["std", "static-tz", "serde"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 base64 = "0.23"
 percent-encoding = "2"

@@ -1,0 +1,7 @@
+# Release profile already uses panic = "abort"; omit unwind tables on Android targets
+# to save ~200 KiB of unused .eh_frame/.gcc_except_table per ABI.
+[target.aarch64-linux-android]
+rustflags = ["-C", "force-unwind-tables=no"]
+
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "force-unwind-tables=no"]

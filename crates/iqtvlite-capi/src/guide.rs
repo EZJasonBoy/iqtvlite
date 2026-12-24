@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read};
 
 const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
+const DEFAULT_MISSING_STOP_SECS: i64 = 1800;
+const MAX_INFERRED_DURATION_SECS: i64 = 12 * 3600;
+
 struct Budget<R> {
     inner: R,
     remaining: usize,
@@ -35,6 +38,14 @@ use serde_json::{json, Value};
 
 const MAX_RETAINED_PROGRAMMES: usize = 250_000;
 
+struct RawProg {
+    start_ts: i64,
+    stop_ts: i64,
+    missing_stop: bool,
+    title: String,
+    source_offset_seconds: Option<i32>,
+}
+
 #[cfg(test)]
 pub fn parse_guide<R: BufRead>(reader: R) -> Value {
     parse_guide_since(reader, None)
@@ -42,8 +53,9 @@ pub fn parse_guide<R: BufRead>(reader: R) -> Value {
 
 pub fn parse_guide_since<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Value {
     let mut channels = Vec::new();
-    let mut programmes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut retained = 0usize;
+    let mut raw_programmes: BTreeMap<String, Vec<RawProg>> = BTreeMap::new();
+    let mut collected = 0usize;
+    let mut truncated = false;
     let result = parse_reader(
         Budget {
             inner: reader,
@@ -58,39 +70,90 @@ pub fn parse_guide_since<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Valu
         },
         |p| {
             if let Some(title) = p.title.filter(|t| !t.trim().is_empty()) {
+                let missing_stop = p.stop_ts == p.start_ts;
                 let stop = if p.stop_ts < p.start_ts {
                     p.stop_ts + 86400
                 } else {
                     p.stop_ts
                 };
-                if stop > p.start_ts {
+                if !missing_stop {
                     if let Some(cutoff) = min_end_ts {
                         if stop < cutoff {
                             return Ok(());
                         }
                     }
-                    if retained < MAX_RETAINED_PROGRAMMES {
-                        retained += 1;
-                        programmes.entry(p.channel).or_default().push(json!([
-                            p.start_ts * 1000,
-                            stop * 1000,
-                            title,
-                            p.source_offset_seconds
-                        ]));
+                } else if let Some(cutoff) = min_end_ts {
+                    // 即使按最大 12 小时推断仍早于 cutoff 的缺 stop 节目可直接剪枝
+                    if p.start_ts + MAX_INFERRED_DURATION_SECS < cutoff {
+                        return Ok(());
                     }
+                }
+                if collected < MAX_RETAINED_PROGRAMMES {
+                    collected += 1;
+                    raw_programmes.entry(p.channel).or_default().push(RawProg {
+                        start_ts: p.start_ts,
+                        stop_ts: stop,
+                        missing_stop,
+                        title,
+                        source_offset_seconds: p.source_offset_seconds,
+                    });
+                } else {
+                    truncated = true;
                 }
             }
             Ok(())
         },
     );
     match result {
-        Ok(_stats) if !programmes.is_empty() => {
-            for rows in programmes.values_mut() {
-                rows.sort_by_key(|row| row[0].as_i64().unwrap_or(0));
+        Ok(_stats) => {
+            let mut programmes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+            let mut retained = 0usize;
+            for (ch_id, mut list) in raw_programmes {
+                list.sort_by_key(|item| item.start_ts);
+                let len = list.len();
+                let mut out_rows = Vec::with_capacity(len);
+                for i in 0..len {
+                    let item = &list[i];
+                    let stop = if item.missing_stop {
+                        let next_start = list.get(i + 1).map(|n| n.start_ts).filter(|&ns| {
+                            ns > item.start_ts && ns - item.start_ts <= MAX_INFERRED_DURATION_SECS
+                        });
+                        next_start.unwrap_or(item.start_ts + DEFAULT_MISSING_STOP_SECS)
+                    } else {
+                        item.stop_ts
+                    };
+                    if stop <= item.start_ts {
+                        continue;
+                    }
+                    if let Some(cutoff) = min_end_ts {
+                        if stop < cutoff {
+                            continue;
+                        }
+                    }
+                    retained += 1;
+                    out_rows.push(json!([
+                        item.start_ts * 1000,
+                        stop * 1000,
+                        item.title,
+                        item.source_offset_seconds
+                    ]));
+                }
+                if !out_rows.is_empty() {
+                    programmes.insert(ch_id, out_rows);
+                }
             }
-            json!({"ok": true, "channels": channels, "programmes": programmes, "count": retained})
+            if !programmes.is_empty() {
+                json!({
+                    "ok": true,
+                    "channels": channels,
+                    "programmes": programmes,
+                    "count": retained,
+                    "truncated": truncated
+                })
+            } else {
+                json!({"ok": false, "error": "XMLTV has no valid programmes"})
+            }
         }
-        Ok(_) => json!({"ok": false, "error": "XMLTV has no valid programmes"}),
         Err(e) => json!({"ok": false, "error": e.to_string()}),
     }
 }
@@ -140,6 +203,30 @@ mod tests {
     }
 
     #[test]
+    fn guide_infers_missing_stop_from_next_programme_and_fallback() {
+        let xml = r#"<tv>
+            <channel id="c1"><display-name>CCTV1</display-name></channel>
+            <programme channel="c1" start="20261218080000 +0800"><title>第一档</title></programme>
+            <programme channel="c1" start="20261218090000 +0800"><title>第二档</title></programme>
+        </tv>"#;
+        let value = parse_guide(xml.as_bytes());
+        assert_eq!(value["ok"], true);
+        assert_eq!(value["count"].as_u64(), Some(2));
+        let rows = value["programmes"]["c1"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        // 第一档由第二档起播时间推断出 1 小时
+        assert_eq!(
+            rows[0][1].as_i64().unwrap() - rows[0][0].as_i64().unwrap(),
+            3_600_000
+        );
+        // 末档按默认 30 分钟兜底
+        assert_eq!(
+            rows[1][1].as_i64().unwrap() - rows[1][0].as_i64().unwrap(),
+            1_800_000
+        );
+    }
+
+    #[test]
     fn budget_rejects_expanded_input_and_closes_reader() {
         let mut reader = Budget {
             inner: b"abc".as_slice(),
@@ -185,6 +272,7 @@ mod tests {
         let value = parse_guide_since(xml.as_bytes(), Some(1_797_552_000));
         assert_eq!(value["ok"], true);
         assert_eq!(value["count"].as_u64(), Some(2));
+        assert_eq!(value["truncated"], false);
         assert_eq!(value["programmes"]["c1"].as_array().unwrap().len(), 2);
         assert_eq!(value["programmes"]["c1"][0][2], "Fresh1");
     }

@@ -189,6 +189,7 @@ object HttpStreamAddress {
         val pending = LinkedHashMap<String, String>()
         var currentExtGrp: String? = null
         var pendingExtinf = false
+        var inTxtMode = false
 
         for (rawLine in content.removePrefix("\uFEFF").lineSequence()) {
             val line = rawLine.trim()
@@ -214,6 +215,7 @@ object HttpStreamAddress {
                 line.startsWith("#EXTINF", ignoreCase = true) -> {
                     pending.clear()
                     pendingExtinf = true
+                    inTxtMode = false
                     val headerPart = line.substringBeforeLast(',')
                     for (m in extinfAttrRegex.findAll(headerPart)) {
                         val k = m.groupValues[1].trim().lowercase()
@@ -261,15 +263,27 @@ object HttpStreamAddress {
                     }
                 }
                 !line.startsWith("#") -> {
-                    val snapshot = if (pending.isNotEmpty()) HashMap(pending) else emptyMap()
-                    perEntry.add(snapshot)
-                    perExtGrp.add(currentExtGrp)
-                    if (snapshot.isNotEmpty()) {
-                        val cleanKey = line.substringBefore('|').trim()
-                        perUrl.putIfAbsent(line, snapshot)
-                        if (cleanKey != line) perUrl.putIfAbsent(cleanKey, snapshot)
+                    if (isTxtGenreLine(line)) {
+                        pending.clear()
+                        pendingExtinf = false
+                        inTxtMode = true
+                        currentExtGrp = line.substringBeforeLast(',').trim().takeIf { it.isNotEmpty() }
+                    } else if (!pendingExtinf && isTxtChannelLine(line)) {
+                        pending.clear()
+                        inTxtMode = true
+                    } else if (!pendingExtinf && inTxtMode && !startsWithStreamScheme(line)) {
+                        pending.clear()
+                    } else {
+                        val snapshot = if (pending.isNotEmpty()) HashMap(pending) else emptyMap()
+                        perEntry.add(snapshot)
+                        perExtGrp.add(currentExtGrp)
+                        if (snapshot.isNotEmpty()) {
+                            val cleanKey = line.substringBefore('|').trim()
+                            perUrl.putIfAbsent(line, snapshot)
+                            if (cleanKey != line) perUrl.putIfAbsent(cleanKey, snapshot)
+                        }
+                        if (!pendingExtinf) pending.clear()
                     }
-                    if (!pendingExtinf) pending.clear()
                 }
             }
         }
@@ -281,5 +295,32 @@ object HttpStreamAddress {
             headerCatchupMode = headerCatchupMode,
             headerCatchupSource = headerCatchupSource,
         )
+    }
+
+    private fun startsWithStreamScheme(s: String): Boolean =
+        s.startsWith("http://", ignoreCase = true) ||
+            s.startsWith("https://", ignoreCase = true) ||
+            s.startsWith("rtsp://", ignoreCase = true) ||
+            s.startsWith("rtsps://", ignoreCase = true) ||
+            s.startsWith("rtp://", ignoreCase = true) ||
+            s.startsWith("udp://", ignoreCase = true)
+
+    private fun isTxtGenreLine(line: String): Boolean {
+        val comma = line.lastIndexOf(',')
+        if (comma < 0) return false
+        return line.substring(comma + 1).trim().equals("#genre#", ignoreCase = true)
+    }
+
+    private fun isTxtChannelLine(line: String): Boolean {
+        if (startsWithStreamScheme(line)) return false
+        var idx = line.indexOf(',')
+        while (idx > 0) {
+            val rhs = line.substring(idx + 1).trim()
+            if (startsWithStreamScheme(rhs) && line.substring(0, idx).trim().isNotEmpty()) {
+                return true
+            }
+            idx = line.indexOf(',', idx + 1)
+        }
+        return false
     }
 }

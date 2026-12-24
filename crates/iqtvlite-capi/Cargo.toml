@@ -4,18 +4,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "iqtvlite C-ABI 桥：把 Rust core 的解析/EPG/回退决策暴露给 Kotlin (JNI)。"
+description = "iqtvlite C-ABI / JNI 桥：把 Rust core 的 M3U/XMLTV 解析与稳定 ID 暴露给 Kotlin (JNI)。"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 iqtvlite-core = { workspace = true }
-iqtvlite-epg = { workspace = true }
 serde_json = { workspace = true }
 flate2 = "1"
 
+[dev-dependencies]
+iqtvlite-epg = { workspace = true }
+
 [target.'cfg(target_os = "android")'.dependencies]
-# 只需要 JNI 桥 —— 不需要 android-activity（那是 Slint 才用的，且需要 feature flag 才能编过）
+# 仅需最小 JNI 桥，绝不引入 tracing / iqtvlite-epg / android-activity
 jni = "0.22"
-tracing = { workspace = true }

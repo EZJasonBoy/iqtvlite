@@ -33,6 +33,8 @@ pub struct M3uHeader {
     pub epg_urls: Vec<String>,
     /// 头部的默认 catch-up 配置（频道可覆盖）
     pub catchup_type: Option<CatchupType>,
+    /// 头部原始 `catchup` 属性值（无损透传给播放器侧自定义策略）
+    pub catchup_raw: Option<String>,
     pub catchup_source: Option<String>,
     pub catchup_days: Option<u32>,
     pub catchup_time: Option<u32>,
@@ -77,16 +79,24 @@ pub struct M3uEntry {
     pub audio_track: Option<String>,
     /// 归档配置
     pub catchup: Option<CatchupConfig>,
+    /// 条目/头部继承的原始 `catchup` 字符串
+    pub catchup_raw: Option<String>,
     /// `user-agent` / `http-user-agent`
     pub user_agent: Option<String>,
-    /// `referrer` / `http-referrer`
+    /// `referrer` / `referer` / `http-referrer` / `http-referer`
     pub referrer: Option<String>,
+    /// 统一归一化后的附加 HTTP 请求头（`Origin`、`Cookie`、APTV `http-header`、`#KODIPROP`、`#EXTHTTP` 等）
+    pub http_headers: HashMap<String, String>,
     /// `#KODIPROP:` 属性
     pub kodi_props: HashMap<String, String>,
     /// `#EXTVLCOPT:` 属性
     pub vlc_options: HashMap<String, String>,
     /// 未识别的属性 —— **必须保留**
     pub extras: HashMap<String, String>,
+    /// 该条目是否来自 DIYP / TVBox `.txt` 格式（`频道名,URL`）。
+    ///
+    /// 与 M3U `#EXTINF`（每个条目独立成台）区分：`.txt` 格式下同分组内完全同名的多行会聚合为同一频道的多条线路。
+    pub from_txt: bool,
 }
 
 impl M3uEntry {
@@ -145,8 +155,13 @@ where
     let mut pending: Option<(M3uEntry, Option<String>)> = None;
     // 当前条目是否来自 `#EXTINF` —— 决定后续的裸 URL 是「备用线路」还是「独立条目」
     let mut pending_from_extinf = false;
-    // `#EXTGRP:` 指令设置的默认分组
+    // `#EXTGRP:` / `.txt` `#genre#` 指令设置的默认分组
     let mut extgrp_group: Option<String> = None;
+    // DIYP / TVBox `.txt` 同分组完全同名频道聚合缓冲（仅处理 `.txt` 行；纯 M3U 路径零额外内存开销）
+    let mut txt_pending: Vec<M3uEntry> = Vec::new();
+    let mut txt_index: HashMap<(Option<String>, String), usize> = HashMap::new();
+    let mut seen_txt_genre = false;
+    let mut is_first_line = true;
 
     let mut line = String::new();
     let mut reader = reader;
@@ -156,7 +171,13 @@ where
         if n == 0 {
             break;
         }
-        let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+        let raw_line = if is_first_line {
+            is_first_line = false;
+            line.strip_prefix('\u{feff}').unwrap_or(line.as_str())
+        } else {
+            line.as_str()
+        };
+        let trimmed = raw_line.trim_end_matches(['\r', '\n']).trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -168,6 +189,7 @@ where
             }
         }
         if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTINF:") {
+            flush_txt_entries(&mut txt_pending, &mut txt_index, &mut stats, &mut on_entry)?;
             let (duration, attrs, name) = parse_extinf(rest);
             let mut entry = M3uEntry {
                 duration,
@@ -204,21 +226,25 @@ where
         if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTVLCOPT:") {
             if let Some((k, v)) = rest.split_once('=') {
                 let key = k.trim().to_ascii_lowercase();
-                let value = v.trim().to_string();
-                match key.as_str() {
-                    "http-user-agent" | "user-agent" => {
-                        if let Some((entry, _)) = pending.as_mut() {
-                            entry.user_agent = Some(value.clone());
-                        }
-                    }
-                    "http-referrer" | "http-referer" | "referrer" | "referer" => {
-                        if let Some((entry, _)) = pending.as_mut() {
-                            entry.referrer = Some(value.clone());
-                        }
-                    }
-                    _ => {
-                        if let Some((entry, _)) = pending.as_mut() {
-                            entry.vlc_options.insert(key, value);
+                let value = strip_outer_quotes(v.trim()).to_string();
+                if !value.is_empty() {
+                    if let Some((entry, _)) = pending.as_mut() {
+                        match key.as_str() {
+                            "http-user-agent" | "user-agent" => {
+                                entry.user_agent = Some(value);
+                            }
+                            "http-referrer" | "http-referer" | "referrer" | "referer" => {
+                                entry.referrer = Some(value);
+                            }
+                            "http-origin" | "origin" => {
+                                entry.http_headers.insert("Origin".to_string(), value);
+                            }
+                            "http-cookie" | "cookie" => {
+                                entry.http_headers.insert("Cookie".to_string(), value);
+                            }
+                            _ => {
+                                entry.vlc_options.insert(key, value);
+                            }
                         }
                     }
                 }
@@ -226,15 +252,36 @@ where
             continue;
         }
         if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#EXTHTTP:") {
-            if let Some((k, v)) = rest.split_once('=') {
-                let key = k.trim().to_ascii_lowercase();
-                let value = v.trim().to_string();
-                if let Some((entry, _)) = pending.as_mut() {
-                    match key.as_str() {
-                        "user-agent" => entry.user_agent = Some(value),
-                        "referrer" | "referer" => entry.referrer = Some(value),
-                        _ => {
-                            entry.vlc_options.insert(key, value);
+            let body = rest.trim();
+            if let Some((entry, _)) = pending.as_mut() {
+                if body.starts_with('{') {
+                    if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(body) {
+                        for (k, v) in map {
+                            let val = match v {
+                                serde_json::Value::String(s) => s,
+                                other => other.to_string(),
+                            };
+                            apply_single_http_header(entry, &k, &val, false);
+                        }
+                    }
+                } else if let Some((k, v)) = body.split_once('=') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let value = strip_outer_quotes(v.trim()).to_string();
+                    if !value.is_empty() {
+                        match key.as_str() {
+                            "user-agent" | "http-user-agent" => entry.user_agent = Some(value),
+                            "referrer" | "referer" | "http-referrer" | "http-referer" => {
+                                entry.referrer = Some(value)
+                            }
+                            "origin" | "http-origin" => {
+                                entry.http_headers.insert("Origin".to_string(), value);
+                            }
+                            "cookie" | "http-cookie" => {
+                                entry.http_headers.insert("Cookie".to_string(), value);
+                            }
+                            _ => {
+                                entry.vlc_options.insert(key, value);
+                            }
                         }
                     }
                 }
@@ -244,9 +291,12 @@ where
         if let Some(rest) = strip_ascii_prefix_ci(trimmed, "#KODIPROP:") {
             if let Some((k, v)) = rest.split_once('=') {
                 if let Some((entry, _)) = pending.as_mut() {
-                    entry
-                        .kodi_props
-                        .insert(k.trim().to_string(), v.trim().to_string());
+                    let key = k.trim();
+                    let val = v.trim();
+                    entry.kodi_props.insert(key.to_string(), val.to_string());
+                    if key.eq_ignore_ascii_case("inputstream.adaptive.stream_headers") {
+                        parse_http_header_blob(entry, val);
+                    }
                 }
             }
             continue;
@@ -256,17 +306,20 @@ where
             continue;
         }
 
-        // ---- 这是一个 URL 行（或 DIYP/TVBox .txt 分组/频道行） ----
-        if pending_from_extinf {
-            // 来自 #EXTINF 的条目：连续的 URL 是**同一频道的备用线路**
-            if let Some((entry, _)) = pending.as_mut() {
-                entry.urls.push(trimmed.to_string());
-            }
-            continue;
-        }
-
-        // DIYP / TVBox `.txt` 分组行：`央视,#genre#`
+        // DIYP / TVBox `.txt` 分组行：`央视,#genre#`（无有效流地址会以 `,#genre#` 结尾，
+        // 放在 `pending_from_extinf` 之前以便混排列表可从 `#EXTINF` 干净切回 `.txt` 模式）
         if let Some(genre_name) = parse_txt_genre(trimmed) {
+            if let Some((mut prev, prev_extgrp)) = pending.take() {
+                if prev.urls.is_empty() {
+                    stats.skipped += 1;
+                } else {
+                    finalize_entry(&mut prev, &header, prev_extgrp.as_deref());
+                    stats.entries += 1;
+                    on_entry(prev)?;
+                }
+            }
+            pending_from_extinf = false;
+            seen_txt_genre = true;
             extgrp_group = if genre_name.is_empty() {
                 None
             } else {
@@ -275,25 +328,55 @@ where
             continue;
         }
 
+        // ---- 这是一个 URL 行（或 DIYP/TVBox .txt 频道行） ----
+        if pending_from_extinf {
+            // 来自 #EXTINF 的条目：连续的 URL 是**同一频道的备用线路**
+            if let Some((entry, _)) = pending.as_mut() {
+                entry.urls.push(trimmed.to_string());
+            }
+            continue;
+        }
+
         // DIYP / TVBox `.txt` 频道行：`CCTV-1,http://a.m3u8#http://b.m3u8`
+        // 同分组内完全同名的多行（如多行 `CCTV5+,http://...`）聚合为一个频道的多条备用线路，
+        // 按首次出现顺序保留频道与线路，并去除同频道内的完全重复 URL。
         if let Some((name, urls)) = parse_txt_channel(trimmed) {
             if let Some((mut prev, prev_extgrp)) = pending.take() {
                 finalize_entry(&mut prev, &header, prev_extgrp.as_deref());
                 stats.entries += 1;
                 on_entry(prev)?;
             }
-            let mut entry = M3uEntry {
-                name: Some(name),
-                urls,
-                ..Default::default()
-            };
-            finalize_entry(&mut entry, &header, extgrp_group.as_deref());
-            stats.entries += 1;
-            on_entry(entry)?;
+            let key = (extgrp_group.clone(), name.clone());
+            if let Some(&idx) = txt_index.get(&key) {
+                let existing = &mut txt_pending[idx];
+                for url in urls {
+                    if !existing.urls.iter().any(|u| u == &url) {
+                        existing.urls.push(url);
+                    }
+                }
+            } else {
+                let mut entry = M3uEntry {
+                    name: Some(name),
+                    urls,
+                    from_txt: true,
+                    ..Default::default()
+                };
+                finalize_entry(&mut entry, &header, extgrp_group.as_deref());
+                let idx = txt_pending.len();
+                txt_pending.push(entry);
+                txt_index.insert(key, idx);
+            }
+            continue;
+        }
+
+        // `.txt` 播放列表中的非流媒体说明/公告/空地址行：记为 malformed 并忽略，不打断同名多源聚合
+        if !starts_with_stream_scheme(trimmed) && (seen_txt_genre || !txt_pending.is_empty()) {
+            stats.malformed += 1;
             continue;
         }
 
         // 裸 URL 列表（无 #EXTINF）→ 每行一个独立条目
+        flush_txt_entries(&mut txt_pending, &mut txt_index, &mut stats, &mut on_entry)?;
         if let Some((mut prev, prev_extgrp)) = pending.take() {
             finalize_entry(&mut prev, &header, prev_extgrp.as_deref());
             stats.entries += 1;
@@ -307,6 +390,9 @@ where
         stats.entries += 1;
         on_entry(entry)?;
     }
+
+    // 末尾残留的 `.txt` 聚合条目
+    flush_txt_entries(&mut txt_pending, &mut txt_index, &mut stats, &mut on_entry)?;
 
     // 末尾残留的条目
     if let Some((mut entry, entry_extgrp)) = pending.take() {
@@ -347,6 +433,9 @@ fn parse_header_attrs(rest: &str, header: &mut M3uHeader) {
                 }
             }
             "catchup" | "catchup-type" => {
+                if !value.is_empty() && header.catchup_raw.is_none() {
+                    header.catchup_raw = Some(value.clone());
+                }
                 header.catchup_type = CatchupType::from_attr(&value).or(header.catchup_type)
             }
             "catchup-source" => header.catchup_source = Some(value),
@@ -405,6 +494,9 @@ fn apply_entry_attrs(attrs: &[(String, String)], entry: &mut M3uEntry) {
             "adult" | "parent-code" => entry.adult = parse_bool(value).unwrap_or(false),
             "audio-track" => entry.audio_track = Some(value.clone()),
             "catchup" | "catchup-type" | "catchup-mode" => {
+                if !value.is_empty() {
+                    entry.catchup_raw = Some(value.clone());
+                }
                 let cfg = entry.catchup.get_or_insert_with(Default::default);
                 cfg.catchup_type = CatchupType::from_attr(value).unwrap_or_default();
             }
@@ -436,8 +528,37 @@ fn apply_entry_attrs(attrs: &[(String, String)], entry: &mut M3uEntry) {
                 let cfg = entry.catchup.get_or_insert_with(Default::default);
                 cfg.tvg_rec = value.parse().ok();
             }
-            "user-agent" | "http-user-agent" => entry.user_agent = Some(value.clone()),
-            "referrer" | "http-referrer" => entry.referrer = Some(value.clone()),
+            "user-agent" | "http-user-agent" => {
+                let v = strip_outer_quotes(value.trim());
+                if !v.is_empty() {
+                    entry.user_agent = Some(v.to_string());
+                }
+            }
+            "referrer" | "http-referrer" | "referer" | "http-referer" => {
+                let v = strip_outer_quotes(value.trim());
+                if !v.is_empty() {
+                    entry.referrer = Some(v.to_string());
+                }
+            }
+            "http-origin" | "origin" => {
+                let v = strip_outer_quotes(value.trim());
+                if !v.is_empty() {
+                    entry
+                        .http_headers
+                        .insert("Origin".to_string(), v.to_string());
+                }
+            }
+            "http-cookie" | "cookie" => {
+                let v = strip_outer_quotes(value.trim());
+                if !v.is_empty() {
+                    entry
+                        .http_headers
+                        .insert("Cookie".to_string(), v.to_string());
+                }
+            }
+            "http-header" | "http-headers" => {
+                parse_http_header_blob(entry, value);
+            }
             _ => {
                 entry.extras.insert(key.clone(), value.clone());
             }
@@ -462,6 +583,9 @@ fn finalize_entry(entry: &mut M3uEntry, header: &M3uHeader, extgrp_group: Option
     }
 
     // catch-up 继承头部配置
+    if entry.catchup_raw.is_none() {
+        entry.catchup_raw = header.catchup_raw.clone();
+    }
     if entry.catchup.is_none() {
         if header.catchup_type.is_some()
             || header.catchup_source.is_some()
@@ -636,27 +760,54 @@ fn parse_txt_genre(trimmed: &str) -> Option<&str> {
     }
 }
 
+fn flush_txt_entries<F>(
+    txt_pending: &mut Vec<M3uEntry>,
+    txt_index: &mut HashMap<(Option<String>, String), usize>,
+    stats: &mut M3uStats,
+    on_entry: &mut F,
+) -> Result<()>
+where
+    F: FnMut(M3uEntry) -> Result<()>,
+{
+    if txt_pending.is_empty() {
+        return Ok(());
+    }
+    txt_index.clear();
+    for entry in txt_pending.drain(..) {
+        stats.entries += 1;
+        on_entry(entry)?;
+    }
+    Ok(())
+}
+
 fn parse_txt_channel(trimmed: &str) -> Option<(String, Vec<String>)> {
-    let (name_raw, rhs_raw) = trimmed.split_once(',')?;
-    let name = name_raw.trim();
-    let rhs = rhs_raw.trim();
-    if name.is_empty() || !starts_with_stream_scheme(rhs) {
+    if starts_with_stream_scheme(trimmed) {
         return None;
     }
-    let mut urls = Vec::new();
+    let (name, rhs) = trimmed.match_indices(',').find_map(|(idx, _)| {
+        let candidate_rhs = trimmed[idx + 1..].trim();
+        if starts_with_stream_scheme(candidate_rhs) {
+            let candidate_name = trimmed[..idx].trim();
+            if !candidate_name.is_empty() {
+                return Some((candidate_name, candidate_rhs));
+            }
+        }
+        None
+    })?;
+    let mut urls: Vec<String> = Vec::new();
     let mut start = 0usize;
     for (idx, _) in rhs.match_indices('#') {
         let after = rhs[idx + 1..].trim_start();
         if starts_with_stream_scheme(after) {
             let chunk = clean_txt_url(rhs[start..idx].trim());
-            if !chunk.is_empty() {
+            if !chunk.is_empty() && !urls.iter().any(|u| u == &chunk) {
                 urls.push(chunk);
             }
             start = idx + 1;
         }
     }
     let tail = clean_txt_url(rhs[start..].trim());
-    if !tail.is_empty() {
+    if !tail.is_empty() && !urls.iter().any(|u| u == &tail) {
         urls.push(tail);
     }
     if urls.is_empty() {
@@ -675,6 +826,113 @@ fn clean_txt_url(raw: &str) -> String {
         }
     }
     s.to_string()
+}
+
+fn strip_outer_quotes(raw: &str) -> &str {
+    let s = raw.trim();
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s[1..s.len() - 1].trim()
+    } else {
+        s
+    }
+}
+
+fn canonical_header_name(raw: &str) -> String {
+    let k = raw.trim();
+    match k.to_ascii_lowercase().as_str() {
+        "user-agent" | "http-user-agent" | "ua" => "User-Agent".to_string(),
+        "referer" | "referrer" | "http-referer" | "http-referrer" => "Referer".to_string(),
+        "origin" | "http-origin" => "Origin".to_string(),
+        "cookie" | "http-cookie" => "Cookie".to_string(),
+        "authorization" => "Authorization".to_string(),
+        "accept" => "Accept".to_string(),
+        "accept-language" => "Accept-Language".to_string(),
+        "x-forwarded-for" => "X-Forwarded-For".to_string(),
+        _ => k.to_string(),
+    }
+}
+
+/// RFC 3986 仅百分号 UTF-8 解码（不把 `+` 转空格）。
+fn decode_percent(raw: &str) -> String {
+    if !raw.contains('%') {
+        return raw.to_string();
+    }
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn apply_single_http_header(entry: &mut M3uEntry, raw_key: &str, raw_val: &str, percent: bool) {
+    let canonical = canonical_header_name(raw_key);
+    if canonical.is_empty() {
+        return;
+    }
+    let decoded = if percent {
+        decode_percent(raw_val)
+    } else {
+        raw_val.to_string()
+    };
+    let clean = strip_outer_quotes(&decoded);
+    if clean.is_empty() {
+        return;
+    }
+    match canonical.as_str() {
+        "User-Agent" => entry.user_agent = Some(clean.to_string()),
+        "Referer" => entry.referrer = Some(clean.to_string()),
+        _ => {
+            entry.http_headers.insert(canonical, clean.to_string());
+        }
+    }
+}
+
+/// 解析 APTV `http-header="Referer=...&Origin=..."` 或 `#KODIPROP:inputstream.adaptive.stream_headers=...`。
+fn parse_http_header_blob(entry: &mut M3uEntry, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    for segment in trimmed.split(['&', '\n']) {
+        let part = segment.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let eq_idx = part.find('=');
+        let colon_idx = part.find(':');
+        let sep_idx = match (eq_idx, colon_idx) {
+            (Some(e), Some(c)) if e > 0 && (c == 0 || e < c) => Some(e),
+            (Some(e), None) if e > 0 => Some(e),
+            (_, Some(c)) if c > 0 => Some(c),
+            _ => None,
+        };
+        if let Some(sep) = sep_idx {
+            let k = &part[..sep];
+            let v = &part[sep + 1..];
+            apply_single_http_header(entry, k, v, true);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -947,12 +1205,199 @@ mod tests {
                      rtsp://61.135.88.136/PLTV/88888892/224/3221225880/10000100000000060000000000025506_0.smil\n";
         let p = parse(input).unwrap();
         assert_eq!(p.entries.len(), 1);
+        assert!(!p.entries[0].from_txt);
         assert_eq!(p.entries[0].tvg_id.as_deref(), Some("cctv1"));
         assert_eq!(p.entries[0].groups, vec!["央视".to_string()]);
         assert_eq!(p.entries[0].name.as_deref(), Some("CCTV-1高清"));
         assert_eq!(
             p.entries[0].referrer.as_deref(),
             Some("https://ref.example/")
+        );
+    }
+
+    #[test]
+    fn merges_tvbox_txt_same_name_rows_within_group_into_multi_source_channel() {
+        let input = "\u{feff}央视频道,#genre#\n\
+                     CCTV5+,http://8.138.7.223/so/tool/live/20261201111447_00004.m3u8\n\
+                     CCTV5+,http://219.147.245.238:25480/newlive/live/hls/6/live.m3u8\n\
+                     CCTV5+,http://223.112.114.228:50080/newlive/live/hls/180/live.m3u8\n\
+                     CCTV5+,http://173.208.234.146/live/cctv5p.m3u8\n\
+                     CCTV5+,http://38.75.136.137:98/gslb/dsdqbv/cctv5p.m3u8?auth=test20251009\n\
+                     CCTV5+,http://206.187.210.30/sf/yt.php?l=1&type=play&id=cctv5p\n\
+                     CCTV5+,http://45.192.97.170:8880/play/1837.m3u8\n\
+                     CCTV5+,http://63.141.230.178:82/gslb/zbdq5.m3u8?id=cctv5p\n";
+        let p = parse(input).unwrap();
+        assert_eq!(p.entries.len(), 1);
+        assert_eq!(p.stats.entries, 1);
+        let ch = &p.entries[0];
+        assert!(ch.from_txt);
+        assert_eq!(ch.name.as_deref(), Some("CCTV5+"));
+        assert_eq!(ch.groups, vec!["央视频道".to_string()]);
+        assert_eq!(ch.urls.len(), 8);
+        assert_eq!(
+            ch.urls[0],
+            "http://8.138.7.223/so/tool/live/20261201111447_00004.m3u8"
+        );
+        assert_eq!(
+            ch.urls[7],
+            "http://63.141.230.178:82/gslb/zbdq5.m3u8?id=cctv5p"
+        );
+    }
+
+    #[test]
+    fn txt_merge_handles_non_consecutive_dedup_exact_name_and_group_isolation() {
+        let input = "央视频道,#genre#\n\
+                     CCTV5,http://a.example/5_1.m3u8\n\
+                     CCTV5+,http://a.example/5p_1.m3u8$超清#http://a.example/5p_2.m3u8\n\
+                     公告,本源仅供测试\n\
+                     CCTV5+,http://a.example/5p_1.m3u8$标清\n\
+                     CCTV5+,http://a.example/5p_3.m3u8|User-Agent=VLC\n\
+                     CCTV5+,http://a.example/5p_3.m3u8|User-Agent=Custom\n\
+                     CCTV5+ 4K,http://a.example/5p_4k.m3u8\n\
+                     体育频道,#genre#\n\
+                     CCTV5+,http://b.example/sport_5p_1.m3u8\n\
+                     CCTV5+,http://b.example/sport_5p_2.m3u8\n\
+                     央视频道,#genre#\n\
+                     CCTV5,http://a.example/5_2.m3u8\n";
+        let p = parse(input).unwrap();
+        // 4 个独立频道：央视频道(CCTV5, CCTV5+, CCTV5+ 4K) + 体育频道(CCTV5+)
+        assert_eq!(p.entries.len(), 4);
+        assert_eq!(p.stats.entries, 4);
+        assert_eq!(p.stats.malformed, 1);
+
+        // 1. 央视频道 CCTV5 跨重复 #genre# 聚合
+        assert_eq!(p.entries[0].name.as_deref(), Some("CCTV5"));
+        assert_eq!(p.entries[0].groups, vec!["央视频道".to_string()]);
+        assert_eq!(
+            p.entries[0].urls,
+            vec![
+                "http://a.example/5_1.m3u8".to_string(),
+                "http://a.example/5_2.m3u8".to_string(),
+            ]
+        );
+
+        // 2. 央视频道 CCTV5+ 混合 # 与多行聚合，剥离 $ 后去重但保留不同 |Header
+        assert_eq!(p.entries[1].name.as_deref(), Some("CCTV5+"));
+        assert_eq!(
+            p.entries[1].urls,
+            vec![
+                "http://a.example/5p_1.m3u8".to_string(),
+                "http://a.example/5p_2.m3u8".to_string(),
+                "http://a.example/5p_3.m3u8|User-Agent=VLC".to_string(),
+                "http://a.example/5p_3.m3u8|User-Agent=Custom".to_string(),
+            ]
+        );
+
+        // 3. 非完全同名（CCTV5+ 4K）不与 CCTV5+ 合并
+        assert_eq!(p.entries[2].name.as_deref(), Some("CCTV5+ 4K"));
+        assert_eq!(p.entries[2].urls.len(), 1);
+
+        // 4. 不同分组（体育频道）的 CCTV5+ 保持独立，不串组
+        assert_eq!(p.entries[3].name.as_deref(), Some("CCTV5+"));
+        assert_eq!(p.entries[3].groups, vec!["体育频道".to_string()]);
+        assert_eq!(
+            p.entries[3].urls,
+            vec![
+                "http://b.example/sport_5p_1.m3u8".to_string(),
+                "http://b.example/sport_5p_2.m3u8".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn m3u_distinct_extinf_with_same_name_stays_independent_and_hybrid_preserves_order() {
+        let input = "#EXTM3U\n\
+                     #EXTINF:-1 group-title=\"央视\",CCTV5+\n\
+                     http://m3u.example/1.m3u8\n\
+                     http://m3u.example/1_bak.m3u8\n\
+                     #EXTINF:-1 group-title=\"央视\",CCTV5+\n\
+                     http://m3u.example/2.m3u8\n\
+                     TXT分组,#genre#\n\
+                     CCTV5+,http://txt.example/1.m3u8\n\
+                     CCTV5+,http://txt.example/2.m3u8\n\
+                     #EXTINF:-1 group-title=\"卫视\",北京卫视\n\
+                     http://m3u.example/bj.m3u8\n";
+        let p = parse(input).unwrap();
+        assert_eq!(p.entries.len(), 4);
+        assert!(!p.entries[0].from_txt);
+        assert_eq!(p.entries[0].urls.len(), 2);
+        assert!(!p.entries[1].from_txt);
+        assert_eq!(p.entries[1].urls.len(), 1);
+        assert!(p.entries[2].from_txt);
+        assert_eq!(p.entries[2].groups, vec!["TXT分组".to_string()]);
+        assert_eq!(p.entries[2].urls.len(), 2);
+        assert!(!p.entries[3].from_txt);
+        assert_eq!(p.entries[3].name.as_deref(), Some("北京卫视"));
+    }
+
+    #[test]
+    fn parses_extended_http_headers_single_r_referer_aptv_kodiprop_exthttp_json_and_header_catchup()
+    {
+        let input = "#EXTM3U x-tvg-url=\"https://epg.aptv.app/pp.xml.gz\" catchup=\"append\" catchup-source=\"?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}\"\n\
+                     #EXTINF:-1 tvg-id=\"wxty\" http-user-agent=\"iPhone\" http-referer=\"https://ref1.example/\" http-origin=\"https://ori1.example\" http-cookie=\"sid=1\" http-header=\"X-Custom=foo+bar%20baz\",五星体育\n\
+                     http://101.35.240.114:88/live.php?id=1\n\
+                     #EXTINF:-1,KodiChannel\n\
+                     #EXTVLCOPT:http-origin=https://vlc-ori.example\n\
+                     #EXTVLCOPT:http-cookie=k=v\n\
+                     #KODIPROP:inputstream.adaptive.stream_headers=User-Agent=KodiUA%2F2.0&Referer=https%3A%2F%2Fkodi-ref.example%2F&X-Token=a+b\n\
+                     http://example.com/kodi.m3u8\n\
+                     #EXTINF:-1,ExtHttpJson\n\
+                     #EXTHTTP:{\"User-Agent\":\"JsonUA/1\",\"Referer\":\"https://json.example/\",\"Origin\":\"https://json.example\",\"Cookie\":\"c=2\"}\n\
+                     http://example.com/json.m3u8\n";
+        let p = parse(input).unwrap();
+        assert_eq!(p.entries.len(), 3);
+        assert_eq!(
+            p.header.epg_urls,
+            vec!["https://epg.aptv.app/pp.xml.gz".to_string()]
+        );
+
+        let e0 = &p.entries[0];
+        assert_eq!(e0.user_agent.as_deref(), Some("iPhone"));
+        assert_eq!(e0.referrer.as_deref(), Some("https://ref1.example/"));
+        assert_eq!(
+            e0.http_headers.get("Origin").map(String::as_str),
+            Some("https://ori1.example")
+        );
+        assert_eq!(
+            e0.http_headers.get("Cookie").map(String::as_str),
+            Some("sid=1")
+        );
+        assert_eq!(
+            e0.http_headers.get("X-Custom").map(String::as_str),
+            Some("foo+bar baz")
+        );
+        assert_eq!(e0.catchup_raw.as_deref(), Some("append"));
+        assert_eq!(
+            e0.catchup.as_ref().and_then(|c| c.source.as_deref()),
+            Some("?playseek=${(b)yyyyMMddHHmmss}-${(e)yyyyMMddHHmmss}")
+        );
+
+        let e1 = &p.entries[1];
+        assert_eq!(e1.user_agent.as_deref(), Some("KodiUA/2.0"));
+        assert_eq!(e1.referrer.as_deref(), Some("https://kodi-ref.example/"));
+        assert_eq!(
+            e1.http_headers.get("Origin").map(String::as_str),
+            Some("https://vlc-ori.example")
+        );
+        assert_eq!(
+            e1.http_headers.get("Cookie").map(String::as_str),
+            Some("k=v")
+        );
+        assert_eq!(
+            e1.http_headers.get("X-Token").map(String::as_str),
+            Some("a+b")
+        );
+
+        let e2 = &p.entries[2];
+        assert_eq!(e2.user_agent.as_deref(), Some("JsonUA/1"));
+        assert_eq!(e2.referrer.as_deref(), Some("https://json.example/"));
+        assert_eq!(
+            e2.http_headers.get("Origin").map(String::as_str),
+            Some("https://json.example")
+        );
+        assert_eq!(
+            e2.http_headers.get("Cookie").map(String::as_str),
+            Some("c=2")
         );
     }
 }

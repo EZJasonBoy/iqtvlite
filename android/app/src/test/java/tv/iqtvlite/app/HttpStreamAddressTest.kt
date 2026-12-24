@@ -147,4 +147,25 @@ class HttpStreamAddressTest {
             built,
         )
     }
+
+    @Test
+    fun extractM3uExtrasSkipsTxtGenreAndChannelsWithoutShiftingExtinfHeaders() {
+        val hybrid = """
+            #EXTM3U x-tvg-url="https://epg.example/e.xml"
+            #EXTINF:-1 http-origin="https://first.example",Ch1
+            http://m3u.example/1.m3u8
+            央视频道,#genre#
+            CCTV5+,http://8.138.7.223/so/tool/live/20261201111447_00004.m3u8
+            CCTV5+,http://219.147.245.238:25480/newlive/live/hls/6/live.m3u8
+            公告,仅供测试
+            #EXTINF:-1 http-origin="https://second.example",Ch2
+            http://m3u.example/2.m3u8
+        """.trimIndent()
+
+        val extras = HttpStreamAddress.extractM3uExtras(hybrid)
+        assertEquals("https://epg.example/e.xml", extras.headerEpgUrl)
+        assertEquals(2, extras.perEntryHeaders.size)
+        assertEquals("https://first.example", extras.perEntryHeaders[0]["Origin"])
+        assertEquals("https://second.example", extras.perEntryHeaders[1]["Origin"])
+    }
 }

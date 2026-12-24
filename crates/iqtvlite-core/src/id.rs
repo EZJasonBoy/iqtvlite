@@ -95,6 +95,23 @@ pub fn m3u_provider_key(tvg_id: Option<&str>, url: Option<&str>, name: Option<&s
     "unknown".to_string()
 }
 
+/// 从 DIYP / TVBox `.txt` 聚合频道推导稳定 `provider_key`。
+///
+/// `.txt` 列表没有 `tvg-id`，且自动测速列表会频繁调整同一频道的线路顺序或替换失效线路；
+/// 按 `(分组, 精确频道名)` 生成稳定键，确保刷新重排线路后最近观看与记忆线路不丢失，
+/// 同时不同分组下的同名频道保持独立身份。
+pub fn txt_provider_key(group: Option<&str>, name: Option<&str>, url: Option<&str>) -> String {
+    if let Some(name) = name.map(str::trim).filter(|s| !s.is_empty()) {
+        let group = group.map(str::trim).unwrap_or("");
+        let mut buf = Vec::with_capacity(group.len() + 1 + name.len());
+        buf.extend_from_slice(group.as_bytes());
+        buf.push(UNIT_SEPARATOR);
+        buf.extend_from_slice(name.as_bytes());
+        return format!("txt_{:016x}", xxh3_64(&buf));
+    }
+    m3u_provider_key(None, url, name)
+}
+
 /// DJB2 哈希（32 位，溢出语义与 JavaScript 一致）。
 ///
 /// 用途是**可读的短哈希**（`url_1a2b3c4d`），不是安全哈希。
@@ -214,5 +231,18 @@ mod tests {
         // 第二个同名但 URL 不同 → 用 URL 哈希区分，而不是 _1
         let second = u.uniquify("ch", Some("http://b"));
         assert!(second.starts_with("ch_") && second != "ch_1");
+    }
+
+    #[test]
+    fn txt_provider_key_is_stable_across_url_changes_and_isolates_groups() {
+        let a = txt_provider_key(Some("央视频道"), Some("CCTV5+"), Some("http://a/1.m3u8"));
+        let b = txt_provider_key(Some("央视频道"), Some("CCTV5+"), Some("http://b/2.m3u8"));
+        let other_group =
+            txt_provider_key(Some("体育频道"), Some("CCTV5+"), Some("http://a/1.m3u8"));
+        let other_name = txt_provider_key(Some("央视频道"), Some("CCTV5"), Some("http://a/1.m3u8"));
+        assert!(a.starts_with("txt_"));
+        assert_eq!(a, b, "同组同名频道即使主 URL 变化也应保持稳定 ID");
+        assert_ne!(a, other_group, "不同分组同名频道应有独立 ID");
+        assert_ne!(a, other_name, "不同频道名应有独立 ID");
     }
 }
