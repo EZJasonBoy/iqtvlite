@@ -80,7 +80,7 @@ jobs:
           VALIDATION_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           set -eu
-          VER_NAME="${{ inputs.release_version || '0.3.9-legacy' }}"
+          VER_NAME="${{ inputs.release_version || '0.3.10-legacy' }}"
           VER_NAME="${VER_NAME#v}"
           case "$VER_NAME" in
             *-legacy) ;;
