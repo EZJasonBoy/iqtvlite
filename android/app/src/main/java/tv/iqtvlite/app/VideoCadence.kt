@@ -29,6 +29,7 @@ internal class VideoCadence(private val mediaId: String) : VideoFrameMetadataLis
         if (lastFormat !== format) {
             lastFormat = format
             tracker.reset()
+            candidate = 0f
             samples = 0
         }
         val fps = tracker.onFramePtsUs(presentationTimeUs) ?: return

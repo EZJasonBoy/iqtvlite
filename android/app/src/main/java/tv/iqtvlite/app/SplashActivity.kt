@@ -16,7 +16,8 @@ class SplashActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        cleanOldApkFiles()
+        // 异步清理旧安装包，避免冷启在主线程同步扫描 cacheDir。
+        Thread({ cleanOldApkFiles() }, "iqtv-clean-apk").apply { isDaemon = true }.start()
 
         val liveSource = Prefs.getLiveSource(this)
         val resumeLast = Prefs.isResumeLastChannel(this)

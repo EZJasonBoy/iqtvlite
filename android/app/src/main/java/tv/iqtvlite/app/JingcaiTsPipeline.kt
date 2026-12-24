@@ -32,6 +32,7 @@ class JingcaiTsPipeline(
     private var rewrittenPes = 0
     private var basePts90k = -1L
     private var vPts: Long? = null
+    private var discoveredPmtPid = -1
 
     var pcrPid: Int = -1
         private set
@@ -48,6 +49,29 @@ class JingcaiTsPipeline(
     private var rewritingPmt = mode == JingcaiExperiment.Mode.B
     private var diagLogged = false
     private var seenPatForLeadingDrop = mode != JingcaiExperiment.Mode.G
+
+    fun reset() {
+        start = 0
+        end = 0
+        stageStart = 0
+        stageEnd = 0
+        alignment = ALIGN_UNKNOWN
+        filtered = 0
+        rewrotePmt = 0
+        strippedPcr = 0
+        rewrittenPes = 0
+        basePts90k = -1L
+        vPts = null
+        discoveredPmtPid = -1
+        pcrPid = -1
+        pcrSeconds = null
+        ptsSeconds = null
+        autoActivated = false
+        filtering = mode == JingcaiExperiment.Mode.A
+        rewritingPmt = mode == JingcaiExperiment.Mode.B
+        diagLogged = false
+        seenPatForLeadingDrop = mode != JingcaiExperiment.Mode.G
+    }
 
     private val auto get() = mode == JingcaiExperiment.Mode.AUTO
 
@@ -128,8 +152,16 @@ class JingcaiTsPipeline(
             if (filtering && pcrPid >= 0 && JingcaiTimeline.isPcrOnlyPacket(buf, p, pcrPid)) {
                 drop = true
                 filtered++
-            } else if (rewritingPmt && JingcaiTimeline.packetPid(buf, p) == JingcaiTimeline.PID_PMT) {
-                if (JingcaiTimeline.rewritePmtPcrPid(buf, p, JingcaiTimeline.PID_NULL)) rewrotePmt++
+            } else if (rewritingPmt) {
+                val pid = JingcaiTimeline.packetPid(buf, p)
+                val rewrote = when {
+                    discoveredPmtPid >= 0 && pid == discoveredPmtPid ->
+                        JingcaiTimeline.rewritePmtPcrPidAt(buf, p, JingcaiTimeline.PID_NULL)
+                    discoveredPmtPid < 0 && pid == JingcaiTimeline.PID_PMT ->
+                        JingcaiTimeline.rewritePmtPcrPid(buf, p, JingcaiTimeline.PID_NULL)
+                    else -> false
+                }
+                if (rewrote) rewrotePmt++
             }
             // t54 实验 D：彻底去 PCR —— 丢 PCR-only 包 + 剥离 adaptation field 的 PCR_flag。
             if (!drop && mode == JingcaiExperiment.Mode.D) {
@@ -189,14 +221,26 @@ class JingcaiTsPipeline(
     /** 统计 + AUTO 判定（只看不改）。 */
     private fun inspect(p: Int) {
         val pid = JingcaiTimeline.packetPid(buf, p)
-        if (pcrPid < 0 && pid == JingcaiTimeline.PID_PMT) {
-            val v = JingcaiTimeline.pmtPcrPid(buf, p)
+        if (pid == 0x0000) {
+            val mapped = JingcaiTimeline.patPmtPid(buf, p)
+            if (mapped > 0) discoveredPmtPid = mapped
+        }
+        if (pcrPid < 0) {
+            val v = when {
+                discoveredPmtPid >= 0 && pid == discoveredPmtPid -> JingcaiTimeline.pmtPcrPidAt(buf, p)
+                discoveredPmtPid < 0 && pid == JingcaiTimeline.PID_PMT -> JingcaiTimeline.pmtPcrPid(buf, p)
+                else -> -1
+            }
             if (v >= 0) pcrPid = v
         }
         if (pcrSeconds == null && pcrPid >= 0 && pid == pcrPid) {
             JingcaiTimeline.readPcr27(buf, p)?.let { pcrSeconds = JingcaiTimeline.pcrSeconds(it) }
         }
-        if (ptsSeconds == null && pid != JingcaiTimeline.PID_PMT && pid != JingcaiTimeline.PID_NULL) {
+        if (ptsSeconds == null &&
+            pid != 0x0000 &&
+            pid != discoveredPmtPid &&
+            pid != JingcaiTimeline.PID_NULL
+        ) {
             JingcaiTimeline.readVideoPts(buf, p)?.let { ptsSeconds = JingcaiTimeline.ptsSeconds(it) }
         }
         if (auto && !autoActivated && JingcaiTimeline.needsTimelineFix(pcrSeconds, ptsSeconds)) {

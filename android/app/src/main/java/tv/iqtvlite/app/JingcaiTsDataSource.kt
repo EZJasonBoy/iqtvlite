@@ -26,6 +26,7 @@ class JingcaiTsDataSource(
     private val scratch: ByteArray? = if (pipeline != null) ByteArray(64 * 1024) else null
 
     override fun open(dataSpec: DataSpec): Long {
+        pipeline?.reset()
         val length = upstream.open(dataSpec)
         JingcaiDiag.code("open")
         return length

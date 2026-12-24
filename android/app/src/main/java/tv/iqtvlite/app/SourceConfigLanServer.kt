@@ -19,6 +19,8 @@ class SourceConfigLanServer(
     private val onPlayChannelUrl: ((String) -> Unit)? = null,
     private val onRemoteControl: ((String) -> Boolean)? = null,
     private val getPlaybackSnapshot: (() -> LanWebServerManager.PlaybackStatusSnapshot?)? = null,
+    private val canSwitchAndPlay: () -> Boolean = { onSwitchAndPlay != null },
+    private val canPlayChannelUrl: () -> Boolean = { onPlayChannelUrl != null },
 ) {
     data class Info(
         val ip: String,
@@ -38,13 +40,14 @@ class SourceConfigLanServer(
             val s = InternalServer(
                 port = port,
                 appContext = appContext,
-                html = SourceConfigWebPage.html(appContext),
                 onPush = onPush,
                 onStateChanged = onStateChanged,
                 onSwitchAndPlay = onSwitchAndPlay,
                 onPlayChannelUrl = onPlayChannelUrl,
                 onRemoteControl = onRemoteControl,
                 getPlaybackSnapshot = getPlaybackSnapshot,
+                canSwitchAndPlay = canSwitchAndPlay,
+                canPlayChannelUrl = canPlayChannelUrl,
             )
             try {
                 // 优先复用固定主端口，关闭后立即重开不至于被迫回退到下一个端口
@@ -62,6 +65,16 @@ class SourceConfigLanServer(
         }
 
         throw lastError ?: IllegalStateException("LAN server start failed")
+    }
+
+    /** 网络切换导致局域网 IP 变化时刷新地址（不重启端口，不断开已有连接）。 */
+    fun refreshInfo(): Info? {
+        val current = info ?: return null
+        val localIp = findLocalIpv4() ?: current.ip
+        if (localIp == current.ip) return current
+        return Info(ip = localIp, port = current.port, url = "http://$localIp:${current.port}/").also {
+            info = it
+        }
     }
 
     fun stop() {
@@ -100,13 +113,14 @@ class SourceConfigLanServer(
     private class InternalServer(
         port: Int,
         private val appContext: Context,
-        private val html: String,
         private val onPush: (liveSource: String, epgSource: String) -> Unit,
         private val onStateChanged: () -> Unit,
         private val onSwitchAndPlay: ((PlaylistSource) -> Unit)?,
         private val onPlayChannelUrl: ((String) -> Unit)?,
         private val onRemoteControl: ((String) -> Boolean)?,
         private val getPlaybackSnapshot: (() -> LanWebServerManager.PlaybackStatusSnapshot?)?,
+        private val canSwitchAndPlay: () -> Boolean,
+        private val canPlayChannelUrl: () -> Boolean,
     ) : NanoHTTPD(port) {
 
         override fun serve(session: IHTTPSession): Response {
@@ -117,7 +131,7 @@ class SourceConfigLanServer(
 
             return when {
                 session.method == Method.GET && (path == "/" || path == "/index.html") -> {
-                    cors(newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", html))
+                    cors(newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", SourceConfigWebPage.html(appContext)))
                 }
 
                 session.method == Method.GET && path == "/api/ping" -> {
@@ -203,7 +217,7 @@ class SourceConfigLanServer(
                     val channelUrl = payload.optString("url", "").trim()
                     if (channelUrl.isBlank()) {
                         jsonError("缺少频道地址")
-                    } else if (onPlayChannelUrl == null) {
+                    } else if (onPlayChannelUrl == null || !canPlayChannelUrl()) {
                         jsonError("电视端尚未进入播放界面，请先完成开播")
                     } else {
                         onPlayChannelUrl.invoke(channelUrl)
@@ -360,10 +374,16 @@ class SourceConfigLanServer(
                 session.method == Method.POST && path == "/api/restore" -> {
                     val payload = parsePayload(session)
                     val raw = payload.optString("backupJson", "").ifBlank { payload.toString() }
-                    val ok = Prefs.importBackupJson(appContext, raw)
+                    val ok = runBlocking {
+                        SourceStore.withCatalogLock(appContext) {
+                            Prefs.importBackupJson(appContext, raw)
+                        }
+                    }
                     if (!ok) {
                         jsonError("无效的备份 JSON 格式")
                     } else {
+                        AppStrings.set(Prefs.getAppLanguage(appContext))
+                        LogoLoader.setLogoLoadEnabledRuntime(Prefs.isLogoLoadEnabled(appContext))
                         onStateChanged()
                         jsonOk(JSONObject().put("ok", true).put("state", buildStateJson()).toString())
                     }
@@ -596,7 +616,7 @@ class SourceConfigLanServer(
             }
             SourcePlaylistCache.put(appContext, localUrl, groups, detectedEpg)
 
-            if (onSwitchAndPlay != null) {
+            if (onSwitchAndPlay != null && canSwitchAndPlay()) {
                 // 仅更新目录并交由前台切换路径一次性激活与加载缓存，避免二次解析/二次激活/二次 EPG 刷新
                 runBlocking {
                     SourceStore.withCatalogLock(appContext) {

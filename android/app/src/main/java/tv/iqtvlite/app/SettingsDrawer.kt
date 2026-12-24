@@ -3299,7 +3299,7 @@ private fun SettingsPlaybackPage(
             if (qualityMenuEnabled) {
                 RowGap()
                 SettingsItem(
-                    text = t("切换当前频道线路", "Switch Channel Source"),
+                    text = t("切换当前频道源", "Switch Channel Source"),
                     textScale = textScale,
                     focusRequester = requesterOf("settings_quality_menu"),
                     tag = "settings_quality_menu",

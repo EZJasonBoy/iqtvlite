@@ -110,4 +110,25 @@ class AudioOutputPolicyTest {
         proc.queueInput(input3)
         assertEquals(0, proc.output.remaining())
     }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun audioSyncBoostAccumulatesRapidDelayStepsAndPreservesSixChannelFrameAlignment() {
+        val proc = AudioSyncBoostProcessor()
+        // 6-channel PCM_16BIT: bytesPerFrame = 12 (does not evenly divide 2 MiB = 2,097,152)
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(48_000, 6, C.ENCODING_PCM_16BIT)
+        proc.configure(fmt)
+        proc.flush()
+
+        // Rapid remote presses +25 -> +50 -> +75ms before any queueInput must accumulate all +75ms (3600 frames * 12B = 43200B)
+        proc.updateConfig(delayMs = 25, boostPct = 100, streamWillFlush = false)
+        proc.updateConfig(delayMs = 50, boostPct = 100, streamWillFlush = false)
+        proc.updateConfig(delayMs = 75, boostPct = 100, streamWillFlush = false)
+
+        val input = java.nio.ByteBuffer.allocate(120).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        proc.queueInput(input)
+        val out = proc.output
+        assertEquals(3_600 * 12 + 120, out.remaining())
+        assertEquals("output must remain aligned to 6-channel frame size", 0, out.remaining() % 12)
+    }
 }

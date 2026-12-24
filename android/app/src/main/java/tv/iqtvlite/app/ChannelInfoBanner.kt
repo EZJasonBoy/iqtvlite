@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -784,7 +785,9 @@ private fun QuickActionsStrip(
     val tileShape = remember { RoundedCornerShape(6.dp) }
     val idlePlateColor = Color(0x14FFFFFF)
     val activePlateColor = TvDesignTokens.BrandLiteBlue.copy(alpha = 0.22f)
-    val tileWidth = (44f * textScale.coerceIn(0.92f, 1.06f)).dp
+    val widthScale = textScale.coerceIn(0.92f, 1.06f)
+    val tileWidth = (44f * widthScale).dp
+    val maxTileWidth = (68f * widthScale).dp
 
     Row(
         modifier = Modifier
@@ -801,6 +804,8 @@ private fun QuickActionsStrip(
                 slotIndex = slotIndex,
                 isHighlighted = isHighlighted,
                 tileWidth = tileWidth,
+                maxTileWidth = maxTileWidth,
+                widthScale = widthScale,
                 tileShape = tileShape,
                 idlePlateColor = idlePlateColor,
                 activePlateColor = activePlateColor,
@@ -819,6 +824,8 @@ private fun QuickActionTile(
     slotIndex: Int,
     isHighlighted: Boolean,
     tileWidth: androidx.compose.ui.unit.Dp,
+    maxTileWidth: androidx.compose.ui.unit.Dp,
+    widthScale: Float,
     tileShape: RoundedCornerShape,
     idlePlateColor: Color,
     activePlateColor: Color,
@@ -839,10 +846,16 @@ private fun QuickActionTile(
     }
     val iconSize = if (isHighlighted) 19.dp else 16.dp
     val labelSp = (if (isHighlighted) 10.0f else 9.5f) * textScale.coerceAtMost(1.04f)
+    val minTileWidth = if (action.id == InfoCardQuickActionId.SOURCE && action.label.contains('/')) {
+        val base = if (action.label.length >= 6) 56f else 48f
+        (base * widthScale).dp
+    } else {
+        tileWidth
+    }
 
     Column(
         modifier = Modifier
-            .width(tileWidth)
+            .widthIn(min = minTileWidth, max = maxTileWidth)
             .fillMaxHeight()
             .testTag("info_card_action_${action.id.name.lowercase()}")
             .semantics { contentDescription = action.description }
@@ -851,7 +864,7 @@ private fun QuickActionTile(
             .focusable()
             .background(tileBg, tileShape)
             .clickable { onTrigger(action.id) }
-            .padding(horizontal = 2.dp, vertical = 3.dp),
+            .padding(horizontal = 3.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -879,9 +892,9 @@ private fun QuickActionTile(
                 else -> Color(0xFFB8C3D4)
             },
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
         )
     }
 }

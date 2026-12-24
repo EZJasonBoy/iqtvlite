@@ -1862,7 +1862,7 @@ fun VideoPlayerScreen(
             500, 502, 503, 504 -> AppStrings.tr(appLanguage, "上游服务器异常（HTTP ${failure.httpStatusCode}）", "Upstream server error (HTTP ${failure.httpStatusCode})")
             else -> when (failure.errorCodeName) {
                 "VIDEO_EXCEEDS_CAPABILITIES" -> AppStrings.tr(appLanguage,
-                    "此视频超出设备解码能力，请尝试较低清晰度的线路", "Video exceeds device capabilities. Try a lower resolution.")
+                    "此视频超出设备解码能力，请尝试较低清晰度的源", "Video exceeds device capabilities. Try a lower resolution.")
                 "FIRST_FRAME_TIMEOUT", "LIVE_BUFFER_TIMEOUT" -> failure.message
                 else -> null
             } ?: AppStrings.tr(appLanguage, "当前频道暂时无法播放", "Channel temporarily unavailable")
@@ -1945,7 +1945,7 @@ fun VideoPlayerScreen(
                     Log.i("IQTV-PLAY", "Live failover ${action.from + 1}->${action.to + 1}/${variants.size} code=${failure.errorCodeName}")
                     Toast.makeText(context, AppStrings.tr(
                         appLanguage,
-                        "${fromLabel}线路播放失败，正在切换至${nextVariant.qualityLabel}",
+                        "${fromLabel}播放失败，正在切换至${nextVariant.qualityLabel}",
                         "Could not play $fromLabel. Switching to ${nextVariant.qualityLabel}.",
                     ), Toast.LENGTH_SHORT).show()
                     channelSwitch.show()
@@ -2323,7 +2323,7 @@ fun VideoPlayerScreen(
         val oldMainG = live.groupIndex
         val oldMainCh = live.channel ?: return false
         val (oldPipG, oldPipV) = ChannelGrouper.positionOfLine(gs, oldPipCh) ?: run {
-            Toast.makeText(context, AppStrings.tr(appLanguage, "小窗线路已从列表移除", "PiP stream is no longer listed"), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, AppStrings.tr(appLanguage, "小窗频道源已从列表移除", "PiP stream is no longer listed"), Toast.LENGTH_SHORT).show()
             return true
         }
         if (oldMainG !in gs.indices) return false
@@ -2391,17 +2391,16 @@ fun VideoPlayerScreen(
                 )
             )
             val variantCount = playingGroup?.variants?.size ?: 0
-            val sourceLabel = if (variantCount > 1) {
-                val idx = (playingVariantIndex + 1).coerceIn(1, variantCount)
-                AppStrings.tr(appLanguage, "线路 $idx/$variantCount", "Src $idx/$variantCount")
-            } else {
-                AppStrings.tr(appLanguage, "换源", "Source")
-            }
+            val sourceLabel = InfoCardPolicy.sourceQuickActionLabel(
+                variantIndex = playingVariantIndex,
+                variantCount = variantCount,
+                lang = appLanguage,
+            )
             add(
                 InfoCardQuickAction(
                     id = InfoCardQuickActionId.SOURCE,
                     label = sourceLabel,
-                    description = AppStrings.tr(appLanguage, "切换播放线路", "Switch source"),
+                    description = AppStrings.tr(appLanguage, "切换当前频道源", "Switch source"),
                 )
             )
             add(
@@ -3007,12 +3006,14 @@ fun VideoPlayerScreen(
         uiController.closeDrawer()
         scope.launch(Dispatchers.IO) {
             val expectedVersion = SourceStore.beginChange(context)
-            SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
+            val committed = SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
             withContext(Dispatchers.Main) {
                 sources = Prefs.getSources(context)
+                if (committed) {
+                    syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
+                }
             }
         }
-        syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
     }
 
     // ── 多源热切换（用于设置多源管理 & 手机端推源） ────────────────────────────
@@ -3165,6 +3166,9 @@ fun VideoPlayerScreen(
             }
             override fun onPlayProgram(request: CatchupPlayRequest) {
                 catchupRetryCount = 0
+                catchupServerSeekJob?.cancel()
+                catchupServerSeekJob = null
+                pendingCatchupSeekPosMs = null
                 val targetSource = browsingSource
                 val targetGroups = browsingGroups
                 val channelsForCatchup = if (targetSource != null && targetGroups != null && targetSource.id != activeSourceId) {
@@ -3181,10 +3185,14 @@ fun VideoPlayerScreen(
                     activeSourceId = targetSource.id
                     scope.launch(Dispatchers.IO) {
                         val expectedVersion = SourceStore.beginChange(context)
-                        SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
-                        withContext(Dispatchers.Main) { sources = Prefs.getSources(context) }
+                        val committed = SourceStore.activate(context, targetSource.copy(epgUrl = effectiveEpg), null, expectedVersion, null)
+                        withContext(Dispatchers.Main) {
+                            sources = Prefs.getSources(context)
+                            if (committed) {
+                                syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
+                            }
+                        }
                     }
-                    syncEpgAfterSourceActivation(prevRawEpg, effectiveEpg)
                     ChannelGrouper.allChannels(targetGroups)
                 } else {
                     latestAllChannels.value
@@ -3226,6 +3234,7 @@ fun VideoPlayerScreen(
         nowProgramByUrl,
         epgData,
         epgVersion,
+        epgOffsetMinutes,
         epgProgramProvider,
         epgSourceConfigured,
         epgLoadFailed,
@@ -3250,6 +3259,7 @@ fun VideoPlayerScreen(
                 nowProgramByChannelUrl = nowProgramByUrl,
                 epgData = epgData,
                 epgVersion = epgVersion,
+                epgOffsetMinutes = epgOffsetMinutes,
                 epgProgramProvider = epgProgramProvider,
                 epgSourceConfigured = epgSourceConfigured,
                 epgLoadFailed = epgLoadFailed,

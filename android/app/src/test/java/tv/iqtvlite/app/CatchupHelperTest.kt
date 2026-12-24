@@ -134,4 +134,30 @@ class CatchupHelperTest {
             url,
         )
     }
+
+    @Test
+    fun flussonicUrlDoesNotCorruptDomainsContainingMpegts() {
+        val start = Instant.ofEpochSecond(1_700_000_000L)
+        val stop = Instant.ofEpochSecond(1_700_003_600L)
+        assertEquals(
+            "http://mpegts.cdn.example/live/ch1/timeshift_abs-1700000000.m3u8?token=abc",
+            CatchupHelper.buildCatchupUrl(
+                liveUrl = "http://mpegts.cdn.example/live/ch1/index.m3u8?token=abc",
+                modeRaw = "flussonic",
+                sourceTemplate = null,
+                start = start,
+                stop = stop,
+            ),
+        )
+        assertEquals(
+            "http://cdn.example/live/ch1/timeshift_abs-1700000000.ts?token=abc",
+            CatchupHelper.buildCatchupUrl(
+                liveUrl = "http://cdn.example/live/ch1/mpegts?token=abc",
+                modeRaw = "flussonic",
+                sourceTemplate = null,
+                start = start,
+                stop = stop,
+            ),
+        )
+    }
 }

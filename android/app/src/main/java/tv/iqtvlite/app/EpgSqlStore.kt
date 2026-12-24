@@ -35,6 +35,17 @@ class EpgSqlHelper(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, 
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_prog_ch_start ON programs(channel_id, start_ms)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_prog_time ON programs(start_ms, end_ms)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_prog_end ON programs(end_ms)")
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        // 为既有 v1 数据库无损补建过期清理索引，不触发 DB_VERSION 升级清库。
+        runCatching {
+            if (!db.isReadOnly) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_prog_end ON programs(end_ms)")
+            }
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -281,9 +292,15 @@ object EpgSqlStore {
                     while (c.moveToNext()) {
                         val start = c.getLong(1) + offset
                         val stop = c.getLong(2) + offset
+                        val duration = stop - start
+                        val progress = if (duration > 0L) {
+                            ((nowMillis - start).toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
                         byId[c.getString(0)] = NowProgramUi(
                             title = c.getString(3),
-                            progress = (nowMillis - start).toFloat() / (stop - start),
+                            progress = progress,
                             nextTitle = c.getString(5),
                             startMillis = start,
                             endMillis = stop,

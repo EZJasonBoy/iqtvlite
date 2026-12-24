@@ -98,18 +98,22 @@ object LogoLoader {
     private val _logoLoadEnabled = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
     val logoLoadEnabledFlow: kotlinx.coroutines.flow.StateFlow<Boolean?> = _logoLoadEnabled
     fun setLogoLoadEnabledRuntime(enabled: Boolean) { _logoLoadEnabled.value = enabled }
+    @Volatile
     private var client: OkHttpClient? = null
     private val semaphore = kotlinx.coroutines.sync.Semaphore(3) // 限制并发数，防止UI卡顿
     private const val MAX_DISK_BYTES = 32L * 1024 * 1024
-    private const val PRUNE_INTERVAL_MS = 60_000L
+    private const val PRUNE_INTERVAL_NS = 60_000_000_000L
     private const val PRUNE_EVERY_WRITES = 24
+    private const val STALE_TEMP_AGE_MS = 120_000L
     private const val LOG_TAG = "IQTV-LOGO"
 
     /** t11 (P0): 唯一允许的写盘编码。禁止回归到 WEBP —— 本机 Skia WEBP 编码器会 SIGSEGV。 */
     internal const val WRITE_FORMAT_NAME = "PNG"
 
-    /** Bumped by clearMemory/clearDisk/clearAll only (whole-cache invalidation). */
+    /** Bumped by clearMemory/clearDisk/clearAll (in-memory cache invalidation). */
     private val cacheGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    /** Bumped by clearDisk/clearAll only so clearMemory() never causes concurrent disk reads to delete valid cache files. */
+    private val diskGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     /**
      * Per-url invalidation stamps (CACHE-02b) so refreshGroup/invalidate do not nuke unrelated
      * in-flight loads. Bounded LRU (URLGEN-01) so zapping many channels cannot grow it forever.
@@ -118,8 +122,9 @@ object LogoLoader {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > 512
     }
     private val writeCount = java.util.concurrent.atomic.AtomicInteger(0)
+    private val pruning = java.util.concurrent.atomic.AtomicBoolean(false)
     // PRUNE-01: the first write must not trigger a full directory scan.
-    @Volatile private var lastPruneAt = System.currentTimeMillis()
+    @Volatile private var lastPruneNs = System.nanoTime()
 
     private val inFlight = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
     private const val MAX_LOGO_DOWNLOAD_BYTES = 4 * 1024 * 1024
@@ -301,6 +306,7 @@ object LogoLoader {
 
     suspend fun clearDisk(context: Context) = withContext(Dispatchers.IO) {
         cacheGeneration.incrementAndGet()
+        diskGeneration.incrementAndGet()
         // t167: one deleter for the whole directory (also removes leftover .tmp files), then log the
         // resulting counts so acceptance can assert "memory 0 / disk 0".
         val dir = cacheDir(context)
@@ -350,7 +356,11 @@ object LogoLoader {
     internal fun diskKeyForTest(url: String, w: Int, h: Int): String = diskKey(url, w, h)
     internal fun sha256ForTest(value: String): String = sha256Hex(value)
     internal fun cacheGenerationForTest(): Int = cacheGeneration.get()
+    internal fun diskGenerationForTest(): Int = diskGeneration.get()
     internal fun bumpGenerationForTest() { cacheGeneration.incrementAndGet() }
+    internal fun bumpDiskGenerationForTest() { diskGeneration.incrementAndGet() }
+    internal fun isDiskStaleForTest(diskGen: Int, url: String, urlGen: Int): Boolean =
+        diskGen != diskGeneration.get() || urlGen != urlGenOf(url)
     internal fun urlGenerationForTest(url: String): Int = urlGenOf(url)
     internal fun bumpUrlGenerationForTest(url: String) { bumpUrlGen(url) }
 
@@ -457,8 +467,10 @@ object LogoLoader {
         if (url.isBlank()) return null
         if (targetWidthPx <= 0 || targetHeightPx <= 0) return null
         val gen = cacheGeneration.get()
+        val diskGen = diskGeneration.get()
         val uGen = urlGenOf(url)
         fun stale() = gen != cacheGeneration.get() || uGen != urlGenOf(url)
+        fun diskStale() = diskGen != diskGeneration.get() || uGen != urlGenOf(url)
 
         val memoryKey = memoryKey(url, targetWidthPx, targetHeightPx)
         getCached(memoryKey)?.let { LogoPerfCounters.onCacheHit(); return it }
@@ -492,8 +504,11 @@ object LogoLoader {
                     LogoPerfCounters.onCacheHit()
                     return imageBitmap
                 }
-                // stale: remove only if the file is still the one we decoded (identity match)
-                withContext(Dispatchers.IO) { deleteIfIdentity(readableFile, identity) }
+                // Only delete the on-disk file when the disk generation or URL was explicitly invalidated;
+                // a clearMemory() must never delete a valid disk cache entry.
+                if (diskStale()) {
+                    withContext(Dispatchers.IO) { deleteIfIdentity(readableFile, identity) }
+                }
             }
         }
 
@@ -517,7 +532,9 @@ object LogoLoader {
                 if (bitmap != null) {
                     val imageBitmap = bitmap.asImageBitmap()
                     if (putCachedIfFresh(memoryKey, imageBitmap, gen, uGen, url)) return@withPermit imageBitmap
-                    withContext(Dispatchers.IO) { deleteIfIdentity(existingFile, identity2) }
+                    if (diskStale()) {
+                        withContext(Dispatchers.IO) { deleteIfIdentity(existingFile, identity2) }
+                    }
                 }
             }
 
@@ -677,16 +694,21 @@ object LogoLoader {
      * [PRUNE_INTERVAL_MS] or every [PRUNE_EVERY_WRITES] writes — never a full directory scan per write.
      */
     private fun maybePruneDisk(dir: File) {
-        val now = System.currentTimeMillis()
+        val nowNs = System.nanoTime()
         val writes = writeCount.incrementAndGet()
-        if (writes % PRUNE_EVERY_WRITES != 0 && now - lastPruneAt < PRUNE_INTERVAL_MS) return
-        lastPruneAt = now
-        pruneDiskIfNeeded(dir)
+        if (writes % PRUNE_EVERY_WRITES != 0 && nowNs - lastPruneNs < PRUNE_INTERVAL_NS) return
+        if (!pruning.compareAndSet(false, true)) return
+        try {
+            lastPruneNs = nowNs
+            pruneDiskIfNeeded(dir)
+        } finally {
+            pruning.set(false)
+        }
     }
 
     private fun pruneDiskIfNeeded(dir: File) {
         LogoDiskStore.prune(dir, MAX_DISK_BYTES)
-        LogoDiskStore.clearTemps(dir)
+        LogoDiskStore.clearTemps(dir, minAgeMs = STALE_TEMP_AGE_MS)
     }
 }
 

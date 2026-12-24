@@ -96,12 +96,15 @@ object MulticastPrewarm {
                     }
                     val created = ActiveHandle(ms, groupAddr, endpoint.port)
                     handle = created
-                    activeHandle = created
+                    // Populate joinedIfaces before publishing activeHandle so cancel() always leaves every joined NIC.
                     created.joinedIfaces = MulticastNetworkSupport.joinMulticastOnActiveInterfaces(ms, groupAddr, endpoint.port)
+                    activeHandle = created
                     if (activeToken.get() != myToken) return@withTimeoutOrNull
                     val buffer = ByteArray(48 * 1024)
                     val packet = DatagramPacket(buffer, buffer.size)
                     while (activeToken.get() == myToken && !MulticastPrewarmPolicy.reachedBudget(bytes)) {
+                        // Reset packet length before each receive; DatagramSocket shrinks length to the last packet received.
+                        packet.setData(buffer, 0, buffer.size)
                         try {
                             ms.receive(packet)
                         } catch (_: java.net.SocketTimeoutException) {
@@ -127,7 +130,7 @@ object MulticastPrewarm {
                 handle?.leaveAndClose()
                 if (activeHandle === handle) activeHandle = null
                 runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
-                if (activeToken.get() == myToken) running.set(false)
+                running.set(false)
                 if (Log.isLoggable(TAG, Log.DEBUG)) {
                     Log.d(
                         TAG,
@@ -167,7 +170,6 @@ object MulticastPrewarm {
         }
         job?.cancel()
         job = null
-        running.set(false)
     }
 
     fun isRunning(): Boolean = running.get()

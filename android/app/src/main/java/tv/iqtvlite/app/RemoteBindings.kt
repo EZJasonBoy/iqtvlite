@@ -20,7 +20,7 @@ enum class RemoteAction(val label: String, val labelEn: String) {
     OPEN_SETTINGS("打开设置", "Open settings"),
     SHOW_INFO("显示信息卡", "Show info card"),
     RECENT_CHANNELS("最近观看", "Recent channels"),
-    LAST_CHANNEL("切换上一频道", "Previous channel"),
+    LAST_CHANNEL("切换上一频道", "Last watched channel"),
     RETURN_LIVE("返回直播", "Return to live"),
     SEEK_BACK("快退", "Seek back"),
     SEEK_FORWARD("快进", "Seek forward"),
@@ -171,9 +171,20 @@ object RemoteBindings {
         bindings: List<KeyBinding>,
         keycode: Int,
         context: UiContext,
-    ): Boolean {
-        if (context != UiContext.PLAYER_ONLY && context != UiContext.CATCHUP) return false
-        return bindings.any { keycode in it.longPressKeycodes }
+    ): Boolean = when (context) {
+        UiContext.PLAYER_ONLY -> bindings.any {
+            it.action != RemoteAction.SEEK_BACK &&
+                it.action != RemoteAction.SEEK_FORWARD &&
+                it.action != RemoteAction.RETURN_LIVE &&
+                keycode in it.longPressKeycodes
+        }
+        UiContext.CATCHUP -> bindings.any {
+            (it.action == RemoteAction.SEEK_BACK ||
+                it.action == RemoteAction.SEEK_FORWARD ||
+                it.action == RemoteAction.RETURN_LIVE) &&
+                keycode in it.longPressKeycodes
+        }
+        UiContext.MENU_OPEN, UiContext.EPG_VISIBLE -> false
     }
 
     /** 把快速习惯「上下键」同步写入功能→按键绑定真源（彻底消除旧开关失效问题）。 */

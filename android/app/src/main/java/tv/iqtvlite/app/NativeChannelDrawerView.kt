@@ -65,6 +65,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         val nowProgramByChannelUrl: Map<String, NowProgramUi> = emptyMap(),
         val epgData: EpgData? = null,
         val epgVersion: Int = 0,
+        val epgOffsetMinutes: Int = 0,
         val epgProgramProvider: (suspend (Channel) -> List<EpgProgram>)? = null,
         val epgSourceConfigured: Boolean = true,
         val epgLoadFailed: Boolean = false,
@@ -103,8 +104,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private var focusedProgramIndex = 0
     private var focusedDateIndex = 0
 
-    // EPG 缓存按 epgVersion 分代，永不缓存空载期假空结果
+    // EPG 缓存按 epgVersion + epgOffsetMinutes 分代，永不缓存空载期假空结果
     private var cachedEpgVersion = -1
+    private var cachedEpgOffsetMinutes = 0
     private val epgCache = object : LinkedHashMap<String, List<EpgProgram>>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<EpgProgram>>?): Boolean = size > 128
     }
@@ -352,7 +354,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             setPadding(0, dp(6), 0, dp(6))
             addOnLayoutChangeListener { _, _, top, _, bottom, _, oldTop, _, oldBottom ->
                 if (bottom - top != oldBottom - oldTop) {
-                    alignRecyclerToRowHeight(this, groupRowHeightPx)
+                    alignRecyclerToRowHeight(this, dateRowHeightPx)
                 }
             }
         }
@@ -481,7 +483,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         alignRecyclerToRowHeight(groupsRecycler, groupRowHeightPx)
         alignRecyclerToRowHeight(channelsRecycler, channelRowHeightPx)
         alignRecyclerToRowHeight(programsRecycler, programRowHeightPx)
-        alignRecyclerToRowHeight(datesRecycler, groupRowHeightPx)
+        alignRecyclerToRowHeight(datesRecycler, dateRowHeightPx)
         requestLayout()
         if (isOpen) {
             scrollChannelBounded(focusedChannelIndex)
@@ -550,8 +552,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             applySurfaceTransparency(newSnapshot.uiTransparencyPct)
         }
 
-        if (newSnapshot.epgVersion != cachedEpgVersion) {
+        if (newSnapshot.epgVersion != cachedEpgVersion || newSnapshot.epgOffsetMinutes != cachedEpgOffsetMinutes) {
             cachedEpgVersion = newSnapshot.epgVersion
+            cachedEpgOffsetMinutes = newSnapshot.epgOffsetMinutes
             epgPrefetchJob?.cancel()
             epgCache.clear()
             loadedEpgChannelUrl = null
@@ -627,7 +630,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             updateChannelCounter()
         }
 
-        if (isOpen && !showGroups && prev.epgVersion != newSnapshot.epgVersion) {
+        if (isOpen && !showGroups &&
+            (prev.epgVersion != newSnapshot.epgVersion || prev.epgOffsetMinutes != newSnapshot.epgOffsetMinutes)
+        ) {
             scheduleEpgLoad(immediate = true)
         }
     }
@@ -1378,6 +1383,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
 
         if (dayPrograms.isEmpty()) {
+            focusedProgramIndex = 0
+            programsAdapter.notifyDataSetChanged()
             programsEmptyView.text = t("当日暂无节目", "No programs today")
             programsEmptyView.visibility = VISIBLE
             programsRecycler.visibility = GONE
@@ -1408,6 +1415,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         selectedDate = null
         visibleDatePrograms = emptyList()
         focusedProgramIndex = 0
+        programsAdapter.notifyDataSetChanged()
+        datesAdapter.notifyDataSetChanged()
         programsSubtitleView.text = ""
         programsEmptyView.text = message
         programsEmptyView.visibility = VISIBLE

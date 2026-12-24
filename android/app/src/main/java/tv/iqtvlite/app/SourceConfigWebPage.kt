@@ -788,9 +788,15 @@ object SourceConfigWebPage {
           <select id="autoPlaylist">
             <option value="OFF">关闭</option>
             <option value="STARTUP">启动时</option>
+            <option value="H2">每 2 小时</option>
+            <option value="H4">每 4 小时</option>
             <option value="H6">每 6 小时</option>
+            <option value="H8">每 8 小时</option>
             <option value="H12">每 12 小时</option>
+            <option value="H16">每 16 小时</option>
             <option value="H24">每 24 小时</option>
+            <option value="H48">每 48 小时</option>
+            <option value="H72">每 72 小时</option>
           </select>
         </div>
         <div class="field">
@@ -798,9 +804,15 @@ object SourceConfigWebPage {
           <select id="autoEpg">
             <option value="OFF">关闭</option>
             <option value="STARTUP">启动时</option>
+            <option value="H2">每 2 小时</option>
+            <option value="H4">每 4 小时</option>
             <option value="H6">每 6 小时</option>
+            <option value="H8">每 8 小时</option>
             <option value="H12">每 12 小时</option>
+            <option value="H16">每 16 小时</option>
             <option value="H24">每 24 小时</option>
+            <option value="H48">每 48 小时</option>
+            <option value="H72">每 72 小时</option>
           </select>
         </div>
         <div class="field">
@@ -1083,7 +1095,16 @@ object SourceConfigWebPage {
         lblAutoEpg: "自动更新 EPG",
         lblEpgOffset: "EPG 节目单时区偏移",
         btnExportDiag: "导出播放诊断日志",
-        intervals: { OFF: "关闭", STARTUP: "启动时", H6: "每 6 小时", H12: "每 12 小时", H24: "每 24 小时" },
+        backupTitle: "备份与恢复配置",
+        btnExportBackup: "导出备份 JSON",
+        btnImportFileLabel: "选择备份文件恢复",
+        phRestoreJson: "也可直接粘贴备份 JSON 内容...",
+        btnRestoreJson: "从文本框恢复配置",
+        intervals: {
+          OFF: "关闭", STARTUP: "启动时",
+          H2: "每 2 小时", H4: "每 4 小时", H6: "每 6 小时", H8: "每 8 小时",
+          H12: "每 12 小时", H16: "每 16 小时", H24: "每 24 小时", H48: "每 48 小时", H72: "每 72 小时"
+        },
         dispLogoTitle: "台标渲染优化",
         lblLogoPrefetch: "台标预取",
         hintLogoPrefetch: "关闭后仅加载当前可视行，更省低配盒子内存",
@@ -1222,7 +1243,16 @@ object SourceConfigWebPage {
         lblAutoEpg: "Auto-update EPG",
         lblEpgOffset: "EPG Timezone Offset",
         btnExportDiag: "Export Playback Diagnostics",
-        intervals: { OFF: "Off", STARTUP: "On startup", H6: "Every 6h", H12: "Every 12h", H24: "Every 24h" },
+        backupTitle: "Backup & Restore",
+        btnExportBackup: "Export Backup JSON",
+        btnImportFileLabel: "Restore From File",
+        phRestoreJson: "Or paste backup JSON content here...",
+        btnRestoreJson: "Restore From Text",
+        intervals: {
+          OFF: "Off", STARTUP: "On startup",
+          H2: "Every 2h", H4: "Every 4h", H6: "Every 6h", H8: "Every 8h",
+          H12: "Every 12h", H16: "Every 16h", H24: "Every 24h", H48: "Every 48h", H72: "Every 72h"
+        },
         dispLogoTitle: "Channel Logo Optimization",
         lblLogoPrefetch: "Prefetch Logos",
         hintLogoPrefetch: "Disable to load visible rows only and save RAM",
@@ -1395,6 +1425,11 @@ object SourceConfigWebPage {
       byId("thShort").textContent = L.thShort;
       byId("thLong").textContent = L.thLong;
       byId("sysTitle").textContent = L.sysTitle;
+      byId("backupTitle").textContent = L.backupTitle;
+      byId("btnExportBackup").textContent = L.btnExportBackup;
+      byId("btnImportFileLabel").textContent = L.btnImportFileLabel;
+      byId("restoreJsonArea").placeholder = L.phRestoreJson;
+      byId("btnRestoreJson").textContent = L.btnRestoreJson;
     }
 
     function toast(msg, isErr) {
@@ -1461,7 +1496,7 @@ object SourceConfigWebPage {
       applyStaticI18n();
       var L = tr();
       if (st.appName) document.title = st.appName;
-      byId("connText").textContent = L.connected + (st.versionCode || "");
+      byId("connText").textContent = L.connected + (st.versionName || st.versionCode || "");
 
       renderSources();
       renderHeaders();

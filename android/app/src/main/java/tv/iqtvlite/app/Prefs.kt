@@ -996,7 +996,7 @@ object Prefs {
     }
 
     fun importBackupJson(context: Context, raw: String): Boolean = runCatching {
-        val root = org.json.JSONObject(raw)
+        val root = org.json.JSONObject(raw.removePrefix("\uFEFF").trim())
         val prefsObj = root.optJSONObject("prefs") ?: return false
         val editor = getPrefs(context).edit()
         val keys = prefsObj.keys()

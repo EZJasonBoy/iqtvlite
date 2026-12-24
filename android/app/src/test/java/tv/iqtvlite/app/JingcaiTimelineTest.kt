@@ -424,4 +424,72 @@ class JingcaiTimelineTest {
         assertTrue(line.contains("cc_other=1"))
     }
 
+    @Test
+    fun pipelineDiscoversRealNonZeroPmtPidFromPatAndRewritesPcrPid() {
+        val pmtPid = 0x0100
+        val pcrPid = 0x0104
+        // PAT at PID 0 mapping program 1 -> PMT PID 0x0100
+        val patSec = ByteArray(16)
+        patSec[0] = 0x00 // table_id = PAT
+        patSec[1] = 0xB0.toByte(); patSec[2] = 0x0D
+        patSec[3] = 0x00; patSec[4] = 0x01
+        patSec[5] = 0xC1.toByte(); patSec[6] = 0x00; patSec[7] = 0x00
+        patSec[8] = 0x00; patSec[9] = 0x01 // program_number = 1
+        patSec[10] = ((0xE0) or ((pmtPid shr 8) and 0x1F)).toByte()
+        patSec[11] = (pmtPid and 0xFF).toByte()
+        val patCrc = JingcaiTimeline.crc32Mpeg2(patSec, 0, 12)
+        patSec[12] = ((patCrc ushr 24) and 0xFF).toByte()
+        patSec[13] = ((patCrc ushr 16) and 0xFF).toByte()
+        patSec[14] = ((patCrc ushr 8) and 0xFF).toByte()
+        patSec[15] = (patCrc and 0xFF).toByte()
+        val patPayload = ByteArray(1 + patSec.size).also { System.arraycopy(patSec, 0, it, 1, patSec.size) }
+        val pat = packet(0x0000, afc = 1, payload = patPayload, pusi = true)
+
+        // Real PMT at PID 0x0100 (NOT PID 0!)
+        val realPmt = pmtPacket(pcrPid).copyOf().also {
+            it[1] = (0x40 or ((pmtPid shr 8) and 0x1F)).toByte()
+            it[2] = (pmtPid and 0xFF).toByte()
+        }
+
+        val input = pat + realPmt +
+            packet(pcrPid, afc = 2, adaptation = adaptationWithPcr(32152L * 27_000_000)) +
+            videoPesWithPts(0x0101, 64307L * 90_000) +
+            packet(pcrPid, afc = 2, adaptation = adaptationWithPcr(32153L * 27_000_000))
+
+        val pipeAuto = JingcaiTsPipeline(JingcaiExperiment.Mode.AUTO)
+        pipeAuto.push(input, 0, input.size)
+        val out = ByteArray(input.size)
+        val n = pipeAuto.pop(out, 0, out.size)
+        assertTrue("AUTO must discover real PMT PID from PAT and activate fix", pipeAuto.autoActivated)
+        assertEquals(pcrPid, pipeAuto.pcrPid)
+        assertEquals(input.size - JingcaiTimeline.TS_SIZE, n)
+
+        val pipeB = JingcaiTsPipeline(JingcaiExperiment.Mode.B)
+        pipeB.push(pat + realPmt, 0, JingcaiTimeline.TS_SIZE * 2)
+        val outB = ByteArray(JingcaiTimeline.TS_SIZE * 2)
+        assertEquals(JingcaiTimeline.TS_SIZE * 2, pipeB.pop(outB, 0, outB.size))
+        assertEquals(JingcaiTimeline.PID_NULL, JingcaiTimeline.pmtPcrPidAt(outB, JingcaiTimeline.TS_SIZE))
+        assertTrue(JingcaiTimeline.pmtCrcValidAt(outB, JingcaiTimeline.TS_SIZE))
+    }
+
+    @Test
+    fun rewritePesTimestampsRejectsTruncatedPtsDtsAndNonPusiPackets() {
+        // Non-PUSI packet must not be mutated even if payload happens to start with 00 00 01
+        val nonPusi = pesWithPts(0x0100, 0xE0, 100_000L, 0).copyOf().also {
+            it[1] = (it[1].toInt() and 0xBF).toByte()
+        }
+        assertFalse(JingcaiTimeline.rewritePesTimestamps(nonPusi, 0, 10_000L))
+
+        // PUSI with PTS+DTS (ptsDts=3) where adaptation leaves only 15 payload bytes (po+18 out of bounds)
+        val trunc = ByteArray(188) { 0xFF.toByte() }
+        trunc[0] = 0x47
+        trunc[1] = 0x41; trunc[2] = 0x00
+        trunc[3] = 0x30 // adaptation + payload
+        trunc[4] = 168.toByte() // po = 4 + 1 + 168 = 173 -> po+13=186 < 188, but po+18=191 >= 188
+        val po = 173
+        trunc[po] = 0x00; trunc[po + 1] = 0x00; trunc[po + 2] = 0x01; trunc[po + 3] = 0xE0.toByte()
+        trunc[po + 6] = 0x80.toByte(); trunc[po + 7] = 0xC0.toByte() // ptsDts = 3
+        assertFalse(JingcaiTimeline.rewritePesTimestamps(trunc, 0, 10_000L))
+    }
+
 }

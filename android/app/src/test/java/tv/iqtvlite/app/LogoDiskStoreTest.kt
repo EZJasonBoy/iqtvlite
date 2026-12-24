@@ -168,6 +168,25 @@ class LogoDiskStoreTest {
     }
 
     @Test
+    fun clearTempsWithMinAgePreservesActiveWritersAndDeletesStaleLeftovers() {
+        val now = 1_000_000L
+        val activeTmp = File(dir, "active.png.1.tmp").apply {
+            writeBytes(ByteArray(4))
+            setLastModified(now - 5_000L)
+        }
+        val staleTmp = File(dir, "stale.png.2.tmp").apply {
+            writeBytes(ByteArray(4))
+            setLastModified(now - 180_000L)
+        }
+
+        val removed = LogoDiskStore.clearTemps(dir, minAgeMs = 120_000L, nowMs = now)
+
+        assertEquals(1, removed)
+        assertTrue("active concurrent temp file must survive prune", activeTmp.exists())
+        assertFalse("stale leftover temp file must be removed", staleTmp.exists())
+    }
+
+    @Test
     fun fileIdentityDistinguishesRewritesAndDeleteIfIdentityIsSafe() {
         val file = target()
         LogoDiskStore.writeAtomically(file) { it.write(ByteArray(8)) }

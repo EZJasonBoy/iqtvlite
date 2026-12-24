@@ -2,6 +2,7 @@ package tv.iqtvlite.app
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,10 +57,22 @@ object AutoUpdateScheduler {
             // competing with cold start for CPU/network. Still off the main thread.
             delay(STARTUP_DELAY_MS)
             // Startup pass: honour "关闭" (no automatic pull at all) and the failure backoff.
-            runDue(appContext, startup = true)
+            try {
+                runDue(appContext, startup = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "startup auto-update tick failed: ${e.message}")
+            }
             while (isActive) {
                 delay(TICK_MS)
-                runDue(appContext, startup = false)
+                try {
+                    runDue(appContext, startup = false)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "periodic auto-update tick failed: ${e.message}")
+                }
             }
         }
     }

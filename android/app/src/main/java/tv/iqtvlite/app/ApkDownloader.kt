@@ -8,6 +8,9 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -32,11 +35,14 @@ object ApkDownloader {
     suspend fun downloadWithProgress(context: Context, url: String, onProgress: (DownloadProgress) -> Unit): File? {
         return withContext(Dispatchers.IO) {
             val file = File(context.cacheDir, "update_${System.currentTimeMillis()}.apk")
+            val client = NetUtil.ipv4OkHttpClient
+            val request = Request.Builder().url(url).build()
+            val call = client.newCall(request)
+            val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                if (it != null) call.cancel()
+            }
             try {
-                val client = NetUtil.ipv4OkHttpClient
-                val request = Request.Builder().url(url).build()
-
-                client.newCall(request).execute().use { response ->
+                call.execute().use { response ->
                     if (!response.isSuccessful) {
                         Log.e(TAG, "Request failed: ${response.code}")
                         file.delete()
@@ -49,6 +55,8 @@ object ApkDownloader {
                     }
                     val totalBytes = body.contentLength()
                     var bytesDownloaded = 0L
+                    var lastReportBytes = 0L
+                    var lastReportNs = System.nanoTime()
 
                     body.byteStream().use { input ->
                         file.outputStream().use { output ->
@@ -56,19 +64,29 @@ object ApkDownloader {
                             var bytesRead: Int
 
                             while (input.read(buffer).also { bytesRead = it } != -1) {
+                                currentCoroutineContext().ensureActive()
                                 output.write(buffer, 0, bytesRead)
                                 bytesDownloaded += bytesRead
 
-                                onProgress(DownloadProgress(
-                                    bytesDownloaded = bytesDownloaded,
-                                    totalBytes = totalBytes,
-                                    isComplete = false
-                                ))
+                                val nowNs = System.nanoTime()
+                                if (bytesDownloaded - lastReportBytes >= 64 * 1024L ||
+                                    nowNs - lastReportNs >= 50_000_000L
+                                ) {
+                                    lastReportBytes = bytesDownloaded
+                                    lastReportNs = nowNs
+                                    onProgress(DownloadProgress(
+                                        bytesDownloaded = bytesDownloaded,
+                                        totalBytes = totalBytes,
+                                        isComplete = false
+                                    ))
+                                }
                             }
+                            output.flush()
                         }
                     }
 
-                    if (bytesDownloaded <= 0L) {
+                    if (bytesDownloaded <= 0L || (totalBytes > 0L && bytesDownloaded != totalBytes)) {
+                        Log.e(TAG, "Incomplete APK download: got=$bytesDownloaded expected=$totalBytes")
                         file.delete()
                         return@withContext null
                     }
@@ -82,12 +100,15 @@ object ApkDownloader {
                     file
                 }
             } catch (e: CancellationException) {
+                call.cancel()
                 file.delete()
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Download error: ${e.message}")
                 file.delete()
                 null
+            } finally {
+                cancelHandle?.dispose()
             }
         }
     }

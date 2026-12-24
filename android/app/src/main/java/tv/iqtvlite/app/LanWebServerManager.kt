@@ -20,6 +20,12 @@ import kotlinx.coroutines.flow.asStateFlow
 object LanWebServerManager {
     private const val TAG = "LanWebServerManager"
     private const val RELEASE_GRACE_MS = 1_500L
+    private val SUPPORTED_REMOTE_ACTIONS = setOf(
+        "ch_up", "ch_down", "play_pause", "toggle_mute", "vol_up", "vol_down",
+        "back_live", "seek_back", "seek_forward",
+        "open_drawer", "open_info", "open_settings", "open_search",
+        "key_up", "key_down", "key_left", "key_right", "key_ok", "key_back", "key_menu",
+    )
 
     data class PlaybackStatusSnapshot(
         val channelTitle: String = "",
@@ -147,9 +153,15 @@ object LanWebServerManager {
 
     private fun ensureStartedAsync(appCtx: Context) {
         executor.execute {
-            val alreadyRunning = synchronized(lock) { server != null && runningInfo != null }
-            if (alreadyRunning) {
-                val info = synchronized(lock) { runningInfo }
+            val activeServer = synchronized(lock) { if (server != null && runningInfo != null) server else null }
+            if (activeServer != null) {
+                val refreshed = runCatching { activeServer.refreshInfo() }.getOrNull()
+                val info = synchronized(lock) {
+                    if (refreshed != null && server === activeServer) {
+                        runningInfo = refreshed
+                    }
+                    runningInfo
+                }
                 if (info != null) _state.value = ServerState.Running(info)
                 return@execute
             }
@@ -179,7 +191,7 @@ object LanWebServerManager {
                 onRemoteControl = { action ->
                     val cb = activeCallbacks
                     val handler = cb.onRemoteControl
-                    if (handler == null) {
+                    if (handler == null || action !in SUPPORTED_REMOTE_ACTIONS) {
                         false
                     } else {
                         mainHandler.post { handler.invoke(action) }
@@ -187,6 +199,8 @@ object LanWebServerManager {
                     }
                 },
                 getPlaybackSnapshot = { activeCallbacks.getPlaybackSnapshot?.invoke() },
+                canSwitchAndPlay = { activeCallbacks.onSwitchAndPlay != null },
+                canPlayChannelUrl = { activeCallbacks.onPlayChannelUrl != null },
             )
             val started = runCatching { created.start() }
             synchronized(lock) {

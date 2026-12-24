@@ -97,7 +97,7 @@ fun QualitySelectorDialog(
             },
         ) {
             Text(
-                text = tr("线路选择", "Select Source"),
+                text = tr("选择源", "Select Source"),
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontSize = (22f * textScale).sp,
                     fontWeight = FontWeight.SemiBold,

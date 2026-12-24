@@ -251,6 +251,15 @@ class RemoteBindingsTest {
             RemoteBindings.resolveWith(custom, 131, true, UiContext.CATCHUP),
         )
         assertTrue(RemoteBindings.hasLongPressBinding(RemoteBindings.DEFAULT, RemoteBindings.KEY_BACK, UiContext.CATCHUP))
+        assertFalse(
+            "直播态默认 RETURN_LIVE 不应延迟每次返回键",
+            RemoteBindings.hasLongPressBinding(RemoteBindings.DEFAULT, RemoteBindings.KEY_BACK, UiContext.PLAYER_ONLY),
+        )
+        val exitBack = RemoteBindings.bind(RemoteBindings.DEFAULT, RemoteAction.EXIT_APP, RemoteBindings.KEY_BACK, true)
+        assertTrue(
+            "用户显式为直播态绑定长按返回退出时仍需生效",
+            RemoteBindings.hasLongPressBinding(exitBack, RemoteBindings.KEY_BACK, UiContext.PLAYER_ONLY),
+        )
     }
 
     @Test

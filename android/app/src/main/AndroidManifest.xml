@@ -48,6 +48,8 @@
             android:theme="@style/Theme.IqtvLite" />
         <activity
             android:name="tv.iqtvlite.app.PlayerActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:screenOrientation="landscape"
             android:supportsPictureInPicture="true"

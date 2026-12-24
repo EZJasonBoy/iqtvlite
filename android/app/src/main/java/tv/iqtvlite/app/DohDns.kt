@@ -193,7 +193,14 @@ object DohResolver {
         synchronized(cacheLock) { cache.clear() }
     }
 
-    private val dohQueryExecutor = java.util.concurrent.Executors.newFixedThreadPool(4) { r ->
+    private class InFlight {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        @Volatile var result: List<InetAddress> = emptyList()
+    }
+
+    private val inFlight = java.util.concurrent.ConcurrentHashMap<String, InFlight>()
+
+    private val dohQueryExecutor = java.util.concurrent.Executors.newFixedThreadPool(6) { r ->
         Thread(r, "iqtv-doh").apply { isDaemon = true }
     }
 
@@ -218,35 +225,65 @@ object DohResolver {
             }
         }
 
-        val resolved = runCatching {
-            val types = if (pref == IpStackPreference.IPV6_FIRST) {
-                intArrayOf(DohWireCodec.TYPE_AAAA, DohWireCodec.TYPE_A)
-            } else {
-                intArrayOf(DohWireCodec.TYPE_A, DohWireCodec.TYPE_AAAA)
-            }
-            val futures = types.map { qtype ->
-                dohQueryExecutor.submit<List<DnsAnswerRecord>> {
-                    runCatching { queryDoh(endpoint, hostname, qtype) }.getOrDefault(emptyList())
-                }
-            }
-            val addrs = ArrayList<InetAddress>(4)
-            var minTtlSec = 120
-            for (f in futures) {
-                val recs = runCatching { f.get(2_700L, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
-                for (r in recs) {
-                    addrs.add(InetAddress.getByAddress(hostname, r.addressBytes))
-                    if (r.ttlSec > 0) minTtlSec = minOf(minTtlSec, r.ttlSec)
-                }
-            }
-            if (addrs.isNotEmpty()) {
-                val ttlMs = (minTtlSec.toLong() * 1000L).coerceIn(MIN_TTL_MS, MAX_TTL_MS)
-                synchronized(cacheLock) {
-                    cache[cacheKey] = CacheEntry(addrs.toList(), nowMs + ttlMs)
-                }
+        val created = InFlight()
+        val existing = inFlight.putIfAbsent(cacheKey, created)
+        if (existing != null) {
+            runCatching { existing.latch.await(2_800L, TimeUnit.MILLISECONDS) }
+            val shared = existing.result
+            if (shared.isNotEmpty()) {
                 hitCounter.incrementAndGet()
+                return NetUtil.orderAddresses(shared, pref)
             }
-            addrs
-        }.getOrNull().orEmpty()
+            fallbackCounter.incrementAndGet()
+            return NetUtil.orderAddresses(systemLookup(hostname), pref)
+        }
+
+        var resolved: List<InetAddress> = emptyList()
+        try {
+            resolved = runCatching {
+                val types = if (pref == IpStackPreference.IPV6_FIRST) {
+                    intArrayOf(DohWireCodec.TYPE_AAAA, DohWireCodec.TYPE_A)
+                } else {
+                    intArrayOf(DohWireCodec.TYPE_A, DohWireCodec.TYPE_AAAA)
+                }
+                val futures = types.map { qtype ->
+                    dohQueryExecutor.submit<List<DnsAnswerRecord>> {
+                        runCatching { queryDoh(endpoint, hostname, qtype) }.getOrDefault(emptyList())
+                    }
+                }
+                val deadlineNs = System.nanoTime() + 2_700_000_000L
+                val addrs = ArrayList<InetAddress>(4)
+                var minTtlSec = 120
+                try {
+                    for ((idx, f) in futures.withIndex()) {
+                        val remMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L)
+                        // Happy Eyeballs: once primary family succeeds, cap secondary wait to 250ms.
+                        val waitMs = if (idx > 0 && addrs.isNotEmpty()) minOf(250L, remMs) else remMs
+                        val recs = runCatching { f.get(waitMs, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
+                        for (r in recs) {
+                            addrs.add(InetAddress.getByAddress(hostname, r.addressBytes))
+                            if (r.ttlSec > 0) minTtlSec = minOf(minTtlSec, r.ttlSec)
+                        }
+                    }
+                } finally {
+                    for (f in futures) {
+                        if (!f.isDone) f.cancel(true)
+                    }
+                }
+                if (addrs.isNotEmpty()) {
+                    val ttlMs = (minTtlSec.toLong() * 1000L).coerceIn(MIN_TTL_MS, MAX_TTL_MS)
+                    synchronized(cacheLock) {
+                        cache[cacheKey] = CacheEntry(addrs.toList(), nowMs + ttlMs)
+                    }
+                    hitCounter.incrementAndGet()
+                }
+                addrs.toList()
+            }.getOrNull().orEmpty()
+        } finally {
+            created.result = resolved
+            created.latch.countDown()
+            inFlight.remove(cacheKey, created)
+        }
 
         if (resolved.isNotEmpty()) {
             return NetUtil.orderAddresses(resolved, pref)

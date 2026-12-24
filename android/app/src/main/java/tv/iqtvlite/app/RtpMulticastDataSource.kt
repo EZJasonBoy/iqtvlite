@@ -858,6 +858,10 @@ class RtpMulticastDataSource(
         } catch (e: SecurityException) {
             closeQuietly()
             throw DataSourceException(e, PlaybackException.ERROR_CODE_IO_NO_PERMISSION)
+        } catch (t: Throwable) {
+            closeQuietly()
+            if (t is DataSourceException) throw t
+            throw DataSourceException(t, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
         }
 
         ringBuffer = ring

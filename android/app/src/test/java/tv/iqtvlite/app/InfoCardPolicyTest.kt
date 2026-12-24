@@ -231,4 +231,19 @@ class InfoCardPolicyTest {
             InfoCardPolicy.programTimeLine(startMs, endMs, endMs, catchup = true, lang = AppLang.ZH, catchupPositionMs = null, zoneId = zone),
         )
     }
+
+    @Test
+    fun sourceQuickActionLabelUsesCompactSourceCountFormat() {
+        assertEquals("源 3/5", InfoCardPolicy.sourceQuickActionLabel(2, 5, AppLang.ZH))
+        assertEquals("源 1/12", InfoCardPolicy.sourceQuickActionLabel(0, 12, AppLang.ZH))
+        assertEquals("源 10/12", InfoCardPolicy.sourceQuickActionLabel(9, 12, AppLang.ZH))
+        assertEquals("源 1/5", InfoCardPolicy.sourceQuickActionLabel(-3, 5, AppLang.ZH))
+        assertEquals("源 5/5", InfoCardPolicy.sourceQuickActionLabel(99, 5, AppLang.ZH))
+        assertEquals("换源", InfoCardPolicy.sourceQuickActionLabel(0, 1, AppLang.ZH))
+        assertEquals("换源", InfoCardPolicy.sourceQuickActionLabel(0, 0, AppLang.ZH))
+
+        assertEquals("Src 3/5", InfoCardPolicy.sourceQuickActionLabel(2, 5, AppLang.EN))
+        assertEquals("Src 10/12", InfoCardPolicy.sourceQuickActionLabel(9, 12, AppLang.EN))
+        assertEquals("Source", InfoCardPolicy.sourceQuickActionLabel(0, 1, AppLang.EN))
+    }
 }

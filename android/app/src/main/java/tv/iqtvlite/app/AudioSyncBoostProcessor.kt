@@ -247,26 +247,30 @@ class AudioSyncBoostProcessor : BaseAudioProcessor() {
     @Volatile
     private var configuredFormat: AudioFormat = AudioFormat.NOT_SET
 
-    private val pendingPadBytes = AtomicInteger(0)
-    private val pendingDropBytes = AtomicInteger(0)
+    /**
+     * Signed pending lip-sync adjustment in whole audio frames (always aligned to `bytesPerFrame`):
+     * > 0 = frames of silence to pad; < 0 = frames of PCM to drop.
+     */
+    private val pendingDeltaFrames = AtomicInteger(0)
 
+    @Synchronized
     fun updateConfig(delayMs: Int, boostPct: Int, streamWillFlush: Boolean = false) {
         val nextDelay = AudioPcmMath.clampDelayMs(delayMs)
         val nextBoost = AudioPcmMath.clampBoostPct(boostPct)
-        val prevDelay = this.delayMs
         this.delayMs = nextDelay
         this.boostPct = nextBoost
         if (streamWillFlush) {
             appliedDelayMs = 0
-            pendingPadBytes.set(0)
-            pendingDropBytes.set(0)
+            pendingDeltaFrames.set(0)
             return
         }
-        if (prevDelay != nextDelay) {
-            val fmt = configuredFormat
-            if (fmt != AudioFormat.NOT_SET) {
-                val deltaMs = nextDelay - appliedDelayMs
-                recomputeLeadBytes(deltaMs, fmt)
+        val fmt = configuredFormat
+        if (fmt != AudioFormat.NOT_SET && fmt.bytesPerFrame > 0) {
+            val deltaMs = nextDelay - appliedDelayMs
+            if (deltaMs != 0) {
+                val maxFrames = maxFramesFor(fmt)
+                val deltaFrames = signedFramesFor(deltaMs, fmt)
+                pendingDeltaFrames.updateAndGet { cur -> (cur + deltaFrames).coerceIn(-maxFrames, maxFrames) }
                 appliedDelayMs = nextDelay
             }
         }
@@ -291,37 +295,59 @@ class AudioSyncBoostProcessor : BaseAudioProcessor() {
     }
 
     @Suppress("OVERRIDE_DEPRECATION")
+    @Synchronized
     override fun onFlush() {
         val target = delayMs
-        recomputeLeadBytes(target, configuredFormat)
+        pendingDeltaFrames.set(signedFramesFor(target, configuredFormat))
         appliedDelayMs = target
     }
 
+    @Synchronized
     override fun onReset() {
         configuredFormat = AudioFormat.NOT_SET
         appliedDelayMs = 0
-        pendingPadBytes.set(0)
-        pendingDropBytes.set(0)
+        pendingDeltaFrames.set(0)
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        // Negative delay: advance audio by trimming initial PCM bytes aligned to frame size.
-        val curDrop = pendingDropBytes.get()
-        if (curDrop > 0) {
-            val frameBytes = inputAudioFormat.bytesPerFrame.coerceAtLeast(1)
-            val drop = minOf(remaining, curDrop)
-            val alignedDrop = (drop / frameBytes) * frameBytes
-            if (alignedDrop > 0) {
-                inputBuffer.position(inputBuffer.position() + alignedDrop)
-                pendingDropBytes.addAndGet(-alignedDrop)
+        val frameBytes = inputAudioFormat.bytesPerFrame.coerceAtLeast(1)
+        val curDelta = pendingDeltaFrames.get()
+        var pad = 0
+        if (curDelta < 0) {
+            // Negative delay: advance audio by trimming whole PCM frames (never overshoots past 0).
+            val availFrames = remaining / frameBytes
+            if (availFrames > 0) {
+                var droppedFrames = 0
+                while (true) {
+                    val prev = pendingDeltaFrames.get()
+                    if (prev >= 0) break
+                    val dropFrames = minOf(availFrames, -prev)
+                    if (pendingDeltaFrames.compareAndSet(prev, prev + dropFrames)) {
+                        droppedFrames = dropFrames
+                        break
+                    }
+                }
+                if (droppedFrames > 0) {
+                    inputBuffer.position(inputBuffer.position() + droppedFrames * frameBytes)
+                }
             }
+        } else if (curDelta > 0) {
+            var claimedFrames = 0
+            while (true) {
+                val prev = pendingDeltaFrames.get()
+                if (prev <= 0) break
+                if (pendingDeltaFrames.compareAndSet(prev, 0)) {
+                    claimedFrames = prev
+                    break
+                }
+            }
+            pad = claimedFrames * frameBytes
         }
 
         val leftAfterDrop = inputBuffer.remaining()
-        val pad = pendingPadBytes.getAndSet(0)
         if (leftAfterDrop == 0 && pad == 0) return
 
         val out = replaceOutputBuffer(pad + leftAfterDrop)
@@ -344,29 +370,19 @@ class AudioSyncBoostProcessor : BaseAudioProcessor() {
         out.flip()
     }
 
-    private fun recomputeLeadBytes(ms: Int, fmt: AudioFormat) {
-        if (fmt == AudioFormat.NOT_SET || fmt.bytesPerFrame <= 0) {
-            pendingPadBytes.set(0)
-            pendingDropBytes.set(0)
-            return
-        }
-        val frames = AudioPcmMath.delayFramesFor(ms, fmt.sampleRate)
-        val totalBytes = (frames.toLong() * fmt.bytesPerFrame.toLong())
-            .coerceAtMost(2L * 1024L * 1024L)
-            .toInt()
-        if (ms > 0) {
-            pendingPadBytes.set(totalBytes)
-            pendingDropBytes.set(0)
-        } else if (ms < 0) {
-            pendingPadBytes.set(0)
-            pendingDropBytes.set(totalBytes)
-        } else {
-            pendingPadBytes.set(0)
-            pendingDropBytes.set(0)
-        }
+    private fun maxFramesFor(fmt: AudioFormat): Int {
+        if (fmt == AudioFormat.NOT_SET || fmt.bytesPerFrame <= 0) return 0
+        return (MAX_BUFFER_BYTES / fmt.bytesPerFrame).coerceAtLeast(0)
+    }
+
+    private fun signedFramesFor(ms: Int, fmt: AudioFormat): Int {
+        if (ms == 0 || fmt == AudioFormat.NOT_SET || fmt.bytesPerFrame <= 0) return 0
+        val frames = AudioPcmMath.delayFramesFor(ms, fmt.sampleRate).coerceAtMost(maxFramesFor(fmt))
+        return if (ms > 0) frames else -frames
     }
 
     private companion object {
+        const val MAX_BUFFER_BYTES = 2 * 1024 * 1024
         val SILENCE_CHUNK = ByteArray(4096)
     }
 }

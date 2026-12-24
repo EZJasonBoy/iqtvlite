@@ -46,4 +46,19 @@ class LogoGenerationTest {
         val b = LogoLoader.urlGenerationForTest("https://x/a.png")
         assertTrue(a == b)
     }
+
+    @Test
+    fun clearMemoryDoesNotMarkDiskCacheStale() {
+        val memGen = LogoLoader.cacheGenerationForTest()
+        val diskGen = LogoLoader.diskGenerationForTest()
+        val uGen = LogoLoader.urlGenerationForTest(url)
+
+        LogoLoader.clearMemory()
+
+        assertTrue("memory generation bumps on clearMemory", LogoLoader.isStaleForTest(memGen, url, uGen))
+        assertFalse("disk generation must stay valid on clearMemory", LogoLoader.isDiskStaleForTest(diskGen, url, uGen))
+
+        LogoLoader.bumpDiskGenerationForTest()
+        assertTrue("disk generation bumps on clearDisk", LogoLoader.isDiskStaleForTest(diskGen, url, uGen))
+    }
 }

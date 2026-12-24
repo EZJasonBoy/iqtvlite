@@ -82,7 +82,7 @@ object JingcaiTimeline {
         if (po < 0) return -1
         val ptr = p[po].toInt() and 0xFF
         val s = po + 1 + ptr
-        if (s + 8 >= off + TS_SIZE) return -1
+        if (s + 9 >= off + TS_SIZE) return -1
         if ((p[s].toInt() and 0xFF) != 0x02) return -1 // table_id = PMT
         return s
     }
@@ -278,11 +278,46 @@ object JingcaiTimeline {
         return if ((p[s].toInt() and 0xFF) == 0x02) s else -1
     }
 
-    /** PMT 里声明的 PCR_PID（不可用 → -1）。 */
+    /** PMT 里声明的 PCR_PID（任意 PID，不可用 → -1）。 */
     fun pmtPcrPidAt(p: ByteArray, off: Int): Int {
         val s = pmtSectionAt(p, off)
         if (s < 0) return -1
         return ((p[s + 8].toInt() and 0x1F) shl 8) or (p[s + 9].toInt() and 0xFF)
+    }
+
+    /** 任意 PID 上 PMT section 总长（含 3 字节头）；非法返回 -1。 */
+    fun pmtSectionTotalLengthAt(p: ByteArray, off: Int): Int {
+        val s = pmtSectionAt(p, off)
+        if (s < 0) return -1
+        val sectionLength = ((p[s + 1].toInt() and 0x0F) shl 8) or (p[s + 2].toInt() and 0xFF)
+        val total = 3 + sectionLength
+        if (total < 12) return -1
+        return total
+    }
+
+    /** 任意 PID 上把 PMT 的 PCR_PID 改写成 [newPid] 并重算 MPEG-2 CRC32。 */
+    fun rewritePmtPcrPidAt(p: ByteArray, off: Int, newPid: Int = PID_NULL): Boolean {
+        val s = pmtSectionAt(p, off)
+        if (s < 0) return false
+        val total = pmtSectionTotalLengthAt(p, off)
+        if (total < 0 || s + total > off + TS_SIZE) return false
+        p[s + 8] = ((p[s + 8].toInt() and 0xE0) or ((newPid shr 8) and 0x1F)).toByte()
+        p[s + 9] = (newPid and 0xFF).toByte()
+        val crc = crc32Mpeg2(p, s, total - 4)
+        p[s + total - 4] = ((crc ushr 24) and 0xFF).toByte()
+        p[s + total - 3] = ((crc ushr 16) and 0xFF).toByte()
+        p[s + total - 2] = ((crc ushr 8) and 0xFF).toByte()
+        p[s + total - 1] = (crc and 0xFF).toByte()
+        return true
+    }
+
+    /** 校验任意 PID 上 PMT section 的 MPEG-2 CRC32。 */
+    fun pmtCrcValidAt(p: ByteArray, off: Int): Boolean {
+        val s = pmtSectionAt(p, off)
+        if (s < 0) return false
+        val total = pmtSectionTotalLengthAt(p, off)
+        if (total < 0 || s + total > off + TS_SIZE) return false
+        return crc32Mpeg2(p, s, total) == 0
     }
 
     /** PMT 里的 ES 列表（stream_type + PID）。 */
@@ -341,6 +376,7 @@ object JingcaiTimeline {
      * 只改 PTS/DTS 字段（保留 marker bits、33 位掩码、头长度），其余字节不动。
      */
     fun rewritePesTimestamps(p: ByteArray, off: Int, basePts90k: Long): Boolean {
+        if (!payloadUnitStart(p, off)) return false
         val po = payloadOffset(p, off)
         if (po < 0 || po + 13 >= off + TS_SIZE) return false
         if ((p[po].toInt() and 0xFF) != 0x00 || (p[po + 1].toInt() and 0xFF) != 0x00 ||
@@ -350,6 +386,7 @@ object JingcaiTimeline {
         if ((flags and 0x80) == 0) return false
         val ptsDts = (flags shr 6) and 0x3
         if (ptsDts < 2) return false
+        if (ptsDts == 3 && po + 18 >= off + TS_SIZE) return false
         val pts = readTsField(p, po + 9)
         writeTsField(p, po + 9, ptsDts, (pts - basePts90k).coerceAtLeast(0L))
         if (ptsDts == 3) {

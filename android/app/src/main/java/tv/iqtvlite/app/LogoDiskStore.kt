@@ -149,15 +149,25 @@ object LogoDiskStore {
         return removed
     }
 
-    /** Leftover temp files from a killed process (never published, safe to delete). */
-    fun clearTemps(dir: File): Int {
+    /**
+     * Leftover temp files from a killed process (never published, safe to delete).
+     * Pass a positive [minAgeMs] during concurrent background pruning so active writers' in-flight
+     * `.tmp` files are never deleted out from under them.
+     */
+    fun clearTemps(dir: File, minAgeMs: Long = 0L, nowMs: Long = System.currentTimeMillis()): Int {
         val files = try {
             dir.listFiles()?.filter { it.name.endsWith(".tmp") } ?: return 0
         } catch (_: Exception) {
             return 0
         }
         var removed = 0
-        files.forEach { f -> if (runCatching { f.delete() }.getOrDefault(false)) removed++ }
+        files.forEach { f ->
+            if (minAgeMs > 0L) {
+                val mod = runCatching { f.lastModified() }.getOrDefault(0L)
+                if (mod > 0L && (nowMs - mod) < minAgeMs) return@forEach
+            }
+            if (runCatching { f.delete() }.getOrDefault(false)) removed++
+        }
         return removed
     }
 }

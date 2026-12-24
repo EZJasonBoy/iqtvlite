@@ -474,4 +474,21 @@ object InfoCardPolicy {
     const val ENTRY_HINT_RIGHT = "→ 设置"
     /** 兼容旧引用（门禁/日志）：拼接文案，UI 已改用左右两个常量。 */
     const val ENTRY_HINT = "$ENTRY_HINT_LEFT　·　$ENTRY_HINT_RIGHT"
+
+    /**
+     * 信息卡快捷按钮「源」文案：
+     * - 多源（variantCount > 1）：中文 `"源 $idx/$variantCount"`（如 `"源 3/5"`），英文 `"Src $idx/$variantCount"`；
+     * - 单源（variantCount <= 1）：中文 `"换源"`，英文 `"Source"`。
+     */
+    fun sourceQuickActionLabel(
+        variantIndex: Int,
+        variantCount: Int,
+        lang: AppLang = AppLang.ZH,
+    ): String {
+        if (variantCount > 1) {
+            val idx = (variantIndex + 1).coerceIn(1, variantCount)
+            return if (lang == AppLang.EN) "Src $idx/$variantCount" else "源 $idx/$variantCount"
+        }
+        return if (lang == AppLang.EN) "Source" else "换源"
+    }
 }

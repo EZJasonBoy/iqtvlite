@@ -118,8 +118,6 @@ object FrameRateEstimator {
         private var lastPtsUs = Long.MIN_VALUE
         private var count = 0
         private var writePos = 0
-        private var cachedFps: Float? = null
-        private var framesSinceSort = 0
 
         fun onFramePtsUs(ptsUs: Long): Float? {
             val prev = lastPtsUs
@@ -137,30 +135,30 @@ object FrameRateEstimator {
             writePos = (writePos + 1) % windowSize
             if (count < windowSize) count++
             if (count < minSamples) return null
-            framesSinceSort++
-            if (count >= windowSize && cachedFps != null && framesSinceSort < windowSize) {
-                return cachedFps
+            // Zero-allocation insertion sort over <=16 elements (O(n) on steady streams, <50ns) so
+            // downstream cadence filters always observe fresh medians rather than stale cached values.
+            for (i in 0 until count) {
+                val key = deltasUs[i]
+                var j = i - 1
+                while (j >= 0 && scratch[j] > key) {
+                    scratch[j + 1] = scratch[j]
+                    j--
+                }
+                scratch[j + 1] = key
             }
-            framesSinceSort = 0
-            for (i in 0 until count) scratch[i] = deltasUs[i]
-            java.util.Arrays.sort(scratch, 0, count)
             val medianUs = if (count % 2 == 1) {
                 scratch[count / 2].toDouble()
             } else {
                 (scratch[count / 2 - 1] + scratch[count / 2]) / 2.0
             }
             if (medianUs <= 0.0) return null
-            val fps = (1_000_000.0 / medianUs).toFloat().coerceIn(MIN_FPS, MAX_FPS)
-            cachedFps = fps
-            return fps
+            return (1_000_000.0 / medianUs).toFloat().coerceIn(MIN_FPS, MAX_FPS)
         }
 
         fun reset() {
             lastPtsUs = Long.MIN_VALUE
             count = 0
             writePos = 0
-            cachedFps = null
-            framesSinceSort = 0
         }
     }
 }

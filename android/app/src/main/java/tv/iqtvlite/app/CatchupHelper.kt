@@ -290,7 +290,7 @@ object CatchupHelper {
         }
         val cleanPattern = pattern.ifEmpty { "yyyyMMddHHmmss" }
         return runCatching {
-            instant.atZone(zone).format(DateTimeFormatter.ofPattern(cleanPattern))
+            instant.atZone(zone).format(DateTimeFormatter.ofPattern(cleanPattern, Locale.US))
         }.getOrElse {
             if (zone == ZoneOffset.UTC) formatUtcYmdHms(instant) else formatCstYmdHms(instant)
         }
@@ -321,7 +321,7 @@ object CatchupHelper {
             }
         }
         return runCatching {
-            instant.atOffset(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern(javaPattern))
+            instant.atOffset(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern(javaPattern, Locale.US))
         }.getOrElse { instant.epochSecond.toString() }
     }
 
@@ -331,10 +331,14 @@ object CatchupHelper {
         val lower = base.lowercase(Locale.US)
         val ts = start.epochSecond
         val replaced = when {
-            lower.contains("mpegts") -> base.replace("mpegts", "timeshift_abs-$ts.ts", ignoreCase = true)
+            lower.endsWith("/mpegts") -> base.dropLast("mpegts".length) + "timeshift_abs-$ts.ts"
             lower.endsWith("index.m3u8") -> base.dropLast("index.m3u8".length) + "timeshift_abs-$ts.m3u8"
             lower.endsWith("mono.m3u8") -> base.dropLast("mono.m3u8".length) + "mono-timeshift_abs-$ts.m3u8"
             lower.endsWith(".m3u8") -> base.dropLast(5) + "-timeshift_abs-$ts.m3u8"
+            lower.contains("/mpegts/") -> {
+                val idx = lower.lastIndexOf("/mpegts/")
+                base.substring(0, idx + 1) + "timeshift_abs-$ts.ts" + base.substring(idx + "/mpegts".length)
+            }
             else -> "$base/timeshift_abs-$ts.ts"
         }
         return replaced + query
