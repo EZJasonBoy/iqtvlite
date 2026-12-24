@@ -360,4 +360,52 @@ class NativeBoundaryTest {
             }
         }
     }
+
+    @Test fun binaryJniAndSnapshotCacheWorkEndToEnd() {
+        val m3u = "#EXTM3U x-tvg-url=\"https://epg.example/bin.xml.gz\" catchup=\"append\" catchup-days=\"5\" catchup-source=\"?utc={utc}\"\n" +
+            "#EXTINF:-1 tvg-id=\"c1\" group-title=\"央视;高清\" http-user-agent=\"BinUA/1\" http-origin=\"https://ori.example\",CCTV-1 综合\n" +
+            "http://example.test/bin1.m3u8\n"
+        val sourceId = RustBridge.stableId(0L, "bin-test-source")
+        val rawBin = RustBridge.parseM3uBin(m3u, sourceId)
+        assertTrue(rawBin.size > 16)
+        assertEquals("IQM1", String(rawBin, 0, 4, Charsets.US_ASCII))
+        val parsed = M3uParser.parsePlaylist(m3u, "bin-test-source")
+        assertEquals("https://epg.example/bin.xml.gz", parsed.headerEpgUrl)
+        assertEquals(1, parsed.channels.size)
+        assertEquals(5, parsed.channels[0].catchupDays)
+        assertEquals("https://ori.example", parsed.channels[0].customHeaders["Origin"])
+
+        // Snapshot disk roundtrip + stamp check
+        val groups = ChannelGrouper.group(parsed.channels)
+        val fileName = "bin_snap_test.m3u"
+        assertTrue(PlaylistCache.writeAtomic(context, fileName, m3u))
+        val stamp = PlaylistCache.fileStamp(context, fileName)!!
+        assertTrue(
+            PlaylistSnapshotCache.writeAtomic(
+                context,
+                fileName,
+                PlaylistSnapshotCache.Snapshot("bin-test-source", stamp, parsed.headerEpgUrl.orEmpty(), groups),
+            )
+        )
+        val snapHit = PlaylistSnapshotCache.readIfFresh(context, fileName, "bin-test-source", stamp)
+        assertNotNull(snapHit)
+        assertEquals(groups, snapHit!!.groups)
+        assertNull(PlaylistSnapshotCache.readIfFresh(context, fileName, "bin-test-source", "stale:0"))
+
+        // Binary XMLTV gzip -> direct SQLite streaming ingest
+        val epgSrc = "https://epg.example/bin-sqlite"
+        Prefs.setEpgSource(context, epgSrc)
+        val gzFile = java.io.File(context.cacheDir, "bin-epg-test.xml.gz")
+        java.io.FileOutputStream(gzFile).use { it.write(gzip(xml)) }
+        try {
+            val epgBin = RustBridge.parseXmltvFileBin(gzFile.absolutePath, 0L)
+            assertEquals("IQE1", String(epgBin, 0, 4, Charsets.US_ASCII))
+            assertTrue(EpgSqlStore.replaceFromBinary(context, epgSrc, epgBin))
+            val progs = EpgSqlStore.queryChannelPrograms(context, Channel("中文台", "http://example.test/1", tvgId = "c1"))
+            assertEquals(1, progs.size)
+            assertEquals("早间新闻", progs[0].title)
+        } finally {
+            gzFile.delete()
+        }
+    }
 }

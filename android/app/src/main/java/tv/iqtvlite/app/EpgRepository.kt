@@ -67,8 +67,13 @@ object EpgRepository {
         if (raw.exists()) {
             val migrated = runCatching {
                 val cutoffMs = (System.currentTimeMillis() - Prefs.getEpgRetentionDays(context) * 86_400_000L).coerceAtLeast(0L)
-                val parsed = XmlTvParser.parseFile(raw, cutoffMs)
-                if (!EpgSqlStore.replaceAll(context, source, parsed)) return@runCatching false
+                val bin = XmlTvParser.parseFileBinaryOrNull(raw, cutoffMs)
+                val saved = if (bin != null) {
+                    EpgSqlStore.replaceFromBinary(context, source, bin)
+                } else {
+                    EpgSqlStore.replaceAll(context, source, XmlTvParser.parseFile(raw, cutoffMs))
+                }
+                if (!saved) return@runCatching false
                 legacySer.delete()
                 true
             }.getOrDefault(false)
@@ -95,7 +100,7 @@ object EpgRepository {
             val client = NetUtil.ipv4OkHttpClient.newBuilder()
                 .callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
-            fun downloadAndParse(targetUrl: String): EpgData {
+            fun downloadAndSave(targetUrl: String): Boolean {
                 client.newCall(Request.Builder().url(targetUrl).build()).execute().use { response ->
                     require(response.isSuccessful) { "HTTP ${response.code}" }
                     val body = requireNotNull(response.body)
@@ -115,19 +120,25 @@ object EpgRepository {
                     }
                 }
                 val cutoffMs = (System.currentTimeMillis() - Prefs.getEpgRetentionDays(context) * 86_400_000L).coerceAtLeast(0L)
-                return XmlTvParser.parseFile(candidate, cutoffMs)
+                val bin = XmlTvParser.parseFileBinaryOrNull(candidate, cutoffMs)
+                return if (bin != null) {
+                    EpgSqlStore.replaceFromBinary(context, targetUrl, bin, requestedSource = source)
+                } else {
+                    val parsed = XmlTvParser.parseFile(candidate, cutoffMs)
+                    EpgSqlStore.replaceAll(context, targetUrl, parsed, requestedSource = source)
+                }
             }
-            val (actual, parsed) = try {
-                source to downloadAndParse(source)
+            val (actual, committed) = try {
+                source to downloadAndSave(source)
             } catch (primaryErr: Exception) {
                 val fallbackUrl = BackgroundSourceUpdater.DEFAULT_FALLBACK_EPG_URL
                 if (source.equals(fallbackUrl, ignoreCase = true) || hasSql) {
                     throw primaryErr
                 }
                 Log.w("EPG", "primary EPG failed (${primaryErr.message}), falling back to default EPG")
-                fallbackUrl to downloadAndParse(fallbackUrl)
+                fallbackUrl to downloadAndSave(fallbackUrl)
             }
-            if (!EpgSqlStore.replaceAll(context, actual, parsed, requestedSource = source)) {
+            if (!committed) {
                 return@withContext EpgLoadResult.Failure(source, "source changed before commit")
             }
             // 清理占空间的旧版 Java .ser 文件

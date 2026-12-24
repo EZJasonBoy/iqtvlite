@@ -210,6 +210,153 @@ object EpgSqlStore {
         }
     }
 
+    /**
+     * 零 JSON / 零 `EpgProgram` 中间对象直写 SQLite：直接流式消费 Rust `IQE1` 二进制帧，
+     * 大幅压低 10~30MB XMLTV 刷新时的 JVM 堆尖峰与 GC 停顿。
+     */
+    fun replaceFromBinary(
+        context: Context,
+        source: String,
+        bytes: ByteArray,
+        requestedSource: String = source,
+    ): Boolean {
+        val t0 = System.currentTimeMillis()
+        val nowMs = t0
+        val retentionDays = Prefs.getEpgRetentionDays(context)
+        val cutoffMs = nowMs - retentionDays * 86_400_000L
+        synchronized(writeLock) {
+            if (!BackgroundSourceUpdater.isEffectiveEpgMatch(context, requestedSource)) return false
+            val d = db(context)
+            val nextIndex: EpgChannelIndex
+            var count = 0
+            d.beginTransaction()
+            try {
+                val prevSource = d.rawQuery("SELECT v FROM meta WHERE k = 'source'", null).use { c ->
+                    if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+                }
+                val sameSource = prevSource == source
+
+                d.execSQL("DELETE FROM meta")
+                if (!sameSource) {
+                    d.execSQL("DELETE FROM aliases")
+                    d.execSQL("DELETE FROM programs")
+                } else {
+                    d.delete("programs", "end_ms < ?", arrayOf(cutoffMs.toString()))
+                }
+
+                val parsedAliases = HashMap<String, String>(1024)
+                val delOverlap = if (sameSource) {
+                    d.compileStatement("DELETE FROM programs WHERE channel_id = ? AND end_ms > ?")
+                } else null
+                val insProg = d.compileStatement(
+                    "INSERT INTO programs(channel_id, start_ms, end_ms, title, offset_sec) VALUES(?, ?, ?, ?, ?)"
+                )
+                var aliasesFlushed = false
+                var channelOverlapCleared = false
+
+                fun flushAliasesOnce() {
+                    if (aliasesFlushed) return
+                    aliasesFlushed = true
+                    val insAlias = d.compileStatement("INSERT OR REPLACE INTO aliases(norm_key, channel_id) VALUES(?, ?)")
+                    try {
+                        for ((k, id) in parsedAliases) {
+                            insAlias.clearBindings()
+                            insAlias.bindString(1, k)
+                            insAlias.bindString(2, id)
+                            insAlias.executeInsert()
+                        }
+                    } finally {
+                        insAlias.close()
+                    }
+                }
+
+                try {
+                    NativeBinaryDecoder.streamXmltv(
+                        bytes = bytes,
+                        onChannel = { id, names ->
+                            for (key in EpgNormalize.keys(id)) {
+                                parsedAliases.putIfAbsent(key, id)
+                            }
+                            for (name in names) {
+                                for (key in EpgNormalize.keys(name)) parsedAliases[key] = id
+                            }
+                        },
+                        onChannelProgrammesStart = { _, _ ->
+                            flushAliasesOnce()
+                            channelOverlapCleared = false
+                        },
+                        onProgramme = { chId, startMs, endMs, offsetSec, cleanTitle ->
+                            if (endMs >= cutoffMs) {
+                                if (delOverlap != null && !channelOverlapCleared) {
+                                    // Rust 已按 start_ts 升序排列，首条进入窗口的节目即该频道最小 startMs
+                                    delOverlap.clearBindings()
+                                    delOverlap.bindString(1, chId)
+                                    delOverlap.bindLong(2, startMs)
+                                    delOverlap.executeUpdateDelete()
+                                    channelOverlapCleared = true
+                                }
+                                insProg.clearBindings()
+                                insProg.bindString(1, chId)
+                                insProg.bindLong(2, startMs)
+                                insProg.bindLong(3, endMs)
+                                insProg.bindString(4, cleanTitle)
+                                if (offsetSec == null) insProg.bindNull(5) else insProg.bindLong(5, offsetSec.toLong())
+                                insProg.executeInsert()
+                                count++
+                            }
+                        },
+                    )
+                    flushAliasesOnce()
+                } finally {
+                    delOverlap?.close()
+                    insProg.close()
+                }
+
+                val insMeta = d.compileStatement("INSERT OR REPLACE INTO meta(k, v) VALUES(?, ?)")
+                insMeta.bindString(1, "source")
+                insMeta.bindString(2, source)
+                insMeta.executeInsert()
+                insMeta.clearBindings()
+                insMeta.bindString(1, "requested_source")
+                insMeta.bindString(2, requestedSource)
+                insMeta.executeInsert()
+                insMeta.clearBindings()
+                insMeta.bindString(1, "updated_at")
+                insMeta.bindString(2, nowMs.toString())
+                insMeta.executeInsert()
+                insMeta.close()
+
+                if (sameSource) {
+                    d.execSQL("DELETE FROM aliases WHERE channel_id NOT IN (SELECT DISTINCT channel_id FROM programs)")
+                }
+
+                val ids = HashSet<String>(512)
+                d.rawQuery("SELECT DISTINCT channel_id FROM programs", null).use { c ->
+                    while (c.moveToNext()) ids.add(c.getString(0))
+                }
+                val mergedAliases = if (sameSource) {
+                    HashMap<String, String>(maxOf(parsedAliases.size, 64)).apply {
+                        d.rawQuery("SELECT norm_key, channel_id FROM aliases", null).use { c ->
+                            while (c.moveToNext()) put(c.getString(0), c.getString(1))
+                        }
+                    }
+                } else {
+                    parsedAliases
+                }
+
+                check(count > 0) { "No guide entries within retention window" }
+                if (!BackgroundSourceUpdater.isEffectiveEpgMatch(context, requestedSource)) return false
+                nextIndex = EpgChannelIndex(ids, mergedAliases, requestedSource)
+                d.setTransactionSuccessful()
+            } finally {
+                d.endTransaction()
+            }
+            index = nextIndex
+            Log.i(TAG, "saved(bin) programs=$count retentionDays=$retentionDays in ${System.currentTimeMillis() - t0}ms")
+            return true
+        }
+    }
+
     fun clearAll(context: Context) {
         synchronized(writeLock) {
             runCatching {

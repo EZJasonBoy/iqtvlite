@@ -35,8 +35,10 @@ HSPLtv/iqtvlite/app/FrameRateMatcher;->**(**)**
 
 # ── Playlist, Rust JNI, Grouping & EPG SQLite ────────────────────────────
 HSPLtv/iqtvlite/app/RustBridge;->**(**)**
+HSPLtv/iqtvlite/app/NativeBinaryDecoder;->**(**)**
 HSPLtv/iqtvlite/app/M3uParser;->**(**)**
 HSPLtv/iqtvlite/app/PlaylistCache;->**(**)**
+HSPLtv/iqtvlite/app/PlaylistSnapshotCache;->**(**)**
 HSPLtv/iqtvlite/app/SourcePlaylistCache;->**(**)**
 HSPLtv/iqtvlite/app/ChannelGrouper;->**(**)**
 HSPLtv/iqtvlite/app/Channel;->**(**)**

@@ -8,6 +8,8 @@
 //! 宿主机单测与可选 C 消费者继续保留最小 C-ABI 入口（`iqt_version` / `iqt_parse_m3u` /
 //! `iqt_parse_xmltv_file` / `iqt_stable_id` / `iqt_free_string`）。
 
+#[cfg(any(target_os = "android", test))]
+mod bin_codec;
 mod guide;
 #[cfg(target_os = "android")]
 mod jni_bridge;

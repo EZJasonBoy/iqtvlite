@@ -21,7 +21,9 @@ object RustBridge {
 
     external fun version(): String
     external fun parseM3u(content: String, sourceId: Long): String
+    external fun parseM3uBin(content: String, sourceId: Long): ByteArray
     external fun parseXmltvFile(path: String): String
     external fun parseXmltvFileSince(path: String, minEndMs: Long): String
+    external fun parseXmltvFileBin(path: String, minEndMs: Long): ByteArray
     external fun stableId(sourceId: Long, providerKey: String): Long
 }

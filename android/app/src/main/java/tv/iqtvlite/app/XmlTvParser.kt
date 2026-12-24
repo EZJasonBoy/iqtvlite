@@ -5,7 +5,20 @@ import org.json.JSONObject
 
 /** File-based Rust XMLTV parse; gzip detection and timestamps stay in native core. */
 object XmlTvParser {
+    /**
+     * 优先走 Rust 零 JSON 二进制直通入口（`IQE1`）；若遇旧桩无该符号则返回 null 由调用方回退 JSON。
+     */
+    internal fun parseFileBinaryOrNull(file: File, minEndMs: Long = 0L): ByteArray? =
+        try {
+            RustBridge.parseXmltvFileBin(file.absolutePath, minEndMs).takeIf { it.isNotEmpty() }
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+
     fun parseFile(file: File, minEndMs: Long = 0L): EpgData {
+        parseFileBinaryOrNull(file, minEndMs)?.let { bytes ->
+            return NativeBinaryDecoder.decodeXmltvToEpgData(bytes)
+        }
         val raw = if (minEndMs > 0L) {
             try {
                 RustBridge.parseXmltvFileSince(file.absolutePath, minEndMs)

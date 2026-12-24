@@ -1,16 +1,23 @@
 //! 极简 JNI 导出，供 Kotlin `tv.iqtvlite.app.RustBridge` 直接调用。
 //!
-//! 仅保留 Android 实际调用的 5 个接口，直连纯 Rust `&str`（无 `CString` 往返拷贝，
-//! 遇嵌入 `\0` 不清空列表），且不再暴露危险的 `freeString` 原始指针释放口。
+//! 保留既有 5 个稳定入口（兼容既有测试与契约），并新增 `parseM3uBin` / `parseXmltvFileBin`
+//! 零 JSON 紧凑二进制直通入口（直返 `jbyteArray`，大幅降低大源/大 EPG 堆峰值与解析耗时）。
 
 use jni::errors::Error as JniError;
 use jni::objects::{JClass, JString};
-use jni::sys::jstring;
+use jni::sys::{jbyteArray, jstring};
 use jni::EnvUnowned;
 
 const JNI_ERR_JSON: &str = r#"{"ok":false,"error":"JNI string error"}"#;
 
 fn finish_jstring(outcome: jni::EnvOutcome<'_, jstring, JniError>) -> jstring {
+    match outcome.into_outcome() {
+        jni::Outcome::Ok(ptr) => ptr,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+fn finish_jbyte_array(outcome: jni::EnvOutcome<'_, jbyteArray, JniError>) -> jbyteArray {
     match outcome.into_outcome() {
         jni::Outcome::Ok(ptr) => ptr,
         _ => std::ptr::null_mut(),
@@ -52,6 +59,23 @@ pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseM3u<'local>(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseM3uBin<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    content: JString<'local>,
+    source_id: i64,
+) -> jbyteArray {
+    let outcome: jni::EnvOutcome<'local, jbyteArray, JniError> = env.with_env(|env| {
+        let bytes = match content.try_to_string(env) {
+            Ok(s) => crate::bin_codec::parse_m3u_bin(&s, source_id),
+            Err(_) => crate::bin_codec::encode_m3u_error("JNI string error"),
+        };
+        Ok(env.byte_array_from_slice(&bytes)?.into_raw())
+    });
+    finish_jbyte_array(outcome)
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseXmltvFile<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -87,6 +111,28 @@ pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseXmltvFileSince<'loca
         Ok(env.new_string(json)?.into_raw())
     });
     finish_jstring(outcome)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_tv_iqtvlite_app_RustBridge_parseXmltvFileBin<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    min_end_ms: i64,
+) -> jbyteArray {
+    let outcome: jni::EnvOutcome<'local, jbyteArray, JniError> = env.with_env(|env| {
+        let cutoff = if min_end_ms > 0 {
+            Some(min_end_ms / 1000)
+        } else {
+            None
+        };
+        let bytes = match path.try_to_string(env) {
+            Ok(p) => crate::guide::parse_file_since_bin(&p, cutoff),
+            Err(_) => crate::bin_codec::encode_epg_error("JNI string error"),
+        };
+        Ok(env.byte_array_from_slice(&bytes)?.into_raw())
+    });
+    finish_jbyte_array(outcome)
 }
 
 #[unsafe(no_mangle)]

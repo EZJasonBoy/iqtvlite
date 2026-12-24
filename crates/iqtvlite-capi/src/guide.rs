@@ -46,12 +46,21 @@ struct RawProg {
     source_offset_seconds: Option<i32>,
 }
 
-#[cfg(test)]
-pub fn parse_guide<R: BufRead>(reader: R) -> Value {
-    parse_guide_since(reader, None)
+pub(crate) struct ResolvedProg {
+    pub(crate) start_ms: i64,
+    pub(crate) end_ms: i64,
+    pub(crate) title: String,
+    pub(crate) source_offset_seconds: Option<i32>,
 }
 
-pub fn parse_guide_since<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Value {
+pub(crate) struct ParsedGuide {
+    pub(crate) channels: Vec<(String, Vec<String>)>,
+    pub(crate) programmes: BTreeMap<String, Vec<ResolvedProg>>,
+    pub(crate) retained: usize,
+    pub(crate) truncated: bool,
+}
+
+fn parse_guide_core<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Result<ParsedGuide, String> {
     let mut channels = Vec::new();
     let mut raw_programmes: BTreeMap<String, Vec<RawProg>> = BTreeMap::new();
     let mut collected = 0usize;
@@ -65,7 +74,7 @@ pub fn parse_guide_since<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Valu
             if channels.len() >= 10000 {
                 return Err(io::Error::other("too many XMLTV channels").into());
             }
-            channels.push(json!([channel.id, channel.display_names]));
+            channels.push((channel.id, channel.display_names));
             Ok(())
         },
         |p| {
@@ -106,7 +115,7 @@ pub fn parse_guide_since<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Valu
     );
     match result {
         Ok(_stats) => {
-            let mut programmes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+            let mut programmes: BTreeMap<String, Vec<ResolvedProg>> = BTreeMap::new();
             let mut retained = 0usize;
             for (ch_id, mut list) in raw_programmes {
                 list.sort_by_key(|item| item.start_ts);
@@ -131,30 +140,70 @@ pub fn parse_guide_since<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Valu
                         }
                     }
                     retained += 1;
-                    out_rows.push(json!([
-                        item.start_ts * 1000,
-                        stop * 1000,
-                        item.title,
-                        item.source_offset_seconds
-                    ]));
+                    out_rows.push(ResolvedProg {
+                        start_ms: item.start_ts * 1000,
+                        end_ms: stop * 1000,
+                        title: item.title.clone(),
+                        source_offset_seconds: item.source_offset_seconds,
+                    });
                 }
                 if !out_rows.is_empty() {
                     programmes.insert(ch_id, out_rows);
                 }
             }
-            if !programmes.is_empty() {
-                json!({
-                    "ok": true,
-                    "channels": channels,
-                    "programmes": programmes,
-                    "count": retained,
-                    "truncated": truncated
-                })
+            if programmes.is_empty() {
+                Err("XMLTV has no valid programmes".to_string())
             } else {
-                json!({"ok": false, "error": "XMLTV has no valid programmes"})
+                Ok(ParsedGuide {
+                    channels,
+                    programmes,
+                    retained,
+                    truncated,
+                })
             }
         }
-        Err(e) => json!({"ok": false, "error": e.to_string()}),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+pub fn parse_guide<R: BufRead>(reader: R) -> Value {
+    parse_guide_since(reader, None)
+}
+
+pub fn parse_guide_since<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Value {
+    match parse_guide_core(reader, min_end_ts) {
+        Ok(guide) => {
+            let channels: Vec<Value> = guide
+                .channels
+                .into_iter()
+                .map(|(id, names)| json!([id, names]))
+                .collect();
+            let mut programmes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+            for (ch_id, list) in guide.programmes {
+                let rows = list
+                    .into_iter()
+                    .map(|p| json!([p.start_ms, p.end_ms, p.title, p.source_offset_seconds]))
+                    .collect();
+                programmes.insert(ch_id, rows);
+            }
+            json!({
+                "ok": true,
+                "channels": channels,
+                "programmes": programmes,
+                "count": guide.retained,
+                "truncated": guide.truncated
+            })
+        }
+        Err(err) => json!({"ok": false, "error": err}),
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn parse_guide_since_bin<R: BufRead>(reader: R, min_end_ts: Option<i64>) -> Vec<u8> {
+    match parse_guide_core(reader, min_end_ts) {
+        Ok(guide) => crate::bin_codec::encode_guide_bin(&guide),
+        Err(err) => crate::bin_codec::encode_epg_error(&err),
     }
 }
 
@@ -178,6 +227,26 @@ pub fn parse_file_since(path: &str, min_end_ts: Option<i64>) -> Value {
         )
     } else {
         parse_guide_since(reader, min_end_ts)
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+pub fn parse_file_since_bin(path: &str, min_end_ts: Option<i64>) -> Vec<u8> {
+    let Ok(file) = std::fs::File::open(path) else {
+        return crate::bin_codec::encode_epg_error("cannot open XMLTV cache");
+    };
+    let mut reader = BufReader::new(file);
+    let gzip = reader
+        .fill_buf()
+        .map(|b| b.starts_with(&[0x1f, 0x8b]))
+        .unwrap_or(false);
+    if gzip {
+        parse_guide_since_bin(
+            BufReader::new(flate2::read::GzDecoder::new(reader)),
+            min_end_ts,
+        )
+    } else {
+        parse_guide_since_bin(reader, min_end_ts)
     }
 }
 
@@ -245,11 +314,17 @@ mod tests {
         let path = std::env::temp_dir().join(format!("iqtv-guide-{}.gz", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         assert_eq!(parse_file(path.to_str().unwrap())["ok"], true);
+        let bin = parse_file_since_bin(path.to_str().unwrap(), None);
+        assert_eq!(&bin[0..4], b"IQE1");
+        assert_eq!(bin[5], 1);
         std::fs::remove_file(path).unwrap();
         assert_eq!(
             parse_guide(b"<html>not xmltv</html>".as_slice())["ok"],
             false
         );
+        let err_bin = parse_guide_since_bin(b"<html>not xmltv</html>".as_slice(), None);
+        assert_eq!(&err_bin[0..4], b"IQE1");
+        assert_eq!(err_bin[5], 0);
     }
 
     #[test]

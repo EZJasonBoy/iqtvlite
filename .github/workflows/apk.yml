@@ -212,7 +212,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$TEST_APK" AndroidManifest.xml | grep -E 'targetPackage|AndroidJUnitRunner'
           for ABI in armeabi-v7a arm64-v8a; do
             LIB="android/app/src/main/jniLibs/$ABI/libiqtvlite_capi.so"
-            for METHOD in version parseM3u stableId parseXmltvFile parseXmltvFileSince; do
+            for METHOD in version parseM3u parseM3uBin stableId parseXmltvFile parseXmltvFileSince parseXmltvFileBin; do
               "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D "$LIB" | grep "Java_tv_iqtvlite_app_RustBridge_${METHOD}$"
             done
             "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --notes "$LIB"

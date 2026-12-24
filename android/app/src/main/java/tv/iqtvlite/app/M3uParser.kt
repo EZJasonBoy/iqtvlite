@@ -12,6 +12,18 @@ object M3uParser {
 
     internal fun parsePlaylist(content: String, source: String): Playlist {
         val sourceId = RustBridge.stableId(0L, source)
+        val binBytes = try {
+            RustBridge.parseM3uBin(content, sourceId)
+        } catch (_: UnsatisfiedLinkError) {
+            null
+        }
+        if (binBytes != null && binBytes.isNotEmpty()) {
+            return NativeBinaryDecoder.decodeM3u(binBytes, RustBridge::stableId)
+        }
+        return parsePlaylistJsonFallback(content, sourceId)
+    }
+
+    private fun parsePlaylistJsonFallback(content: String, sourceId: Long): Playlist {
         val result = JSONObject(RustBridge.parseM3u(content, sourceId))
         require(result.optBoolean("ok")) { result.optString("error", "播放列表解析失败") }
         val rows = result.getJSONArray("channels")
