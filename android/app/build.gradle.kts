@@ -12,8 +12,8 @@ android {
         minSdk = 24
         targetSdk = 35
         resValue("string", "app_name", if (providers.gradleProperty("ISOLATED_TEST_PACKAGE").orNull == "true") "IQTV Lite Validation" else "IQTV Lite")
-        versionCode = providers.gradleProperty("APP_VERSION_CODE").orNull?.toInt() ?: 318
-        versionName = (providers.gradleProperty("APP_VERSION_NAME").orNull ?: "0.3.18") +
+        versionCode = providers.gradleProperty("APP_VERSION_CODE").orNull?.toInt() ?: 319
+        versionName = (providers.gradleProperty("APP_VERSION_NAME").orNull ?: "0.3.19") +
             (if (providers.gradleProperty("ISOLATED_TEST_PACKAGE").orNull == "true") "-validation" else "")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         if (providers.gradleProperty("ENABLE_ABI_SPLITS").orNull != "true") {
@@ -95,6 +95,9 @@ android {
             jniLibs.srcDirs("src/main/jniLibs")
         }
     }
+    androidResources {
+        localeFilters += listOf("en", "zh", "zh-rCN", "zh-rTW", "zh-rHK")
+    }
     packaging { jniLibs.useLegacyPackaging = false }
 }
 kotlin.sourceSets.getByName("main").kotlin.setSrcDirs(listOf("src/main/java", "src/bridge/kotlin"))
@@ -117,10 +120,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.0")
     implementation(platform("androidx.compose:compose-bom:2025.01.00"))
     implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.tv:tv-foundation:1.0.0-alpha12")
     implementation("androidx.tv:tv-material:1.0.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("com.google.zxing:core:3.5.3")

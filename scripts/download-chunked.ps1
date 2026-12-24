@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$Url,
     [Parameter(Mandatory=$true)][string]$OutFile,
     [Parameter(Mandatory=$true)][long]$TotalSize,
@@ -15,19 +15,42 @@ New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 $totalChunks = [math]::Ceiling($TotalSize / $chunkSize)
 Write-Host "总大小 $([math]::Round($TotalSize/1MB)) MB, 分 $totalChunks 块, 每块 $ChunkMB MB"
 
-# 从已有文件恢复：计算已完成的块
+# 从已有文件恢复：按块偏移切出已完成的块
 $existing = @()
 if (Test-Path $OutFile) {
     $existingLen = (Get-Item $OutFile).Length
-    $fullChunks = [math]::Floor($existingLen / $chunkSize)
-    for ($i = 0; $i -lt $fullChunks; $i++) {
-        $part = Join-Path $tempDir ("part{0:D5}" -f $i)
-        Copy-Item -Force $OutFile $part
-        # 截断到正确大小
-        $fs = [IO.File]::OpenWrite($part); $fs.SetLength($chunkSize); $fs.Close()
-        $existing += $i
+    $fullChunks = [math]::Min($totalChunks, [long][math]::Floor($existingLen / $chunkSize))
+    if ($fullChunks -gt 0) {
+        $src = [IO.File]::OpenRead((Resolve-Path $OutFile).Path)
+        try {
+            $buf = New-Object byte[] (1024 * 1024)
+            for ($i = 0; $i -lt $fullChunks; $i++) {
+                $part = Join-Path $tempDir ("part{0:D5}" -f $i)
+                $src.Seek($i * $chunkSize, [IO.SeekOrigin]::Begin) | Out-Null
+                $dst = [IO.File]::Create($part)
+                try {
+                    $remaining = $chunkSize
+                    while ($remaining -gt 0) {
+                        $toRead = [int][math]::Min($buf.Length, $remaining)
+                        $read = $src.Read($buf, 0, $toRead)
+                        if ($read -le 0) { break }
+                        $dst.Write($buf, 0, $read)
+                        $remaining -= $read
+                    }
+                } finally {
+                    $dst.Close()
+                }
+                if ($remaining -eq 0) {
+                    $existing += $i
+                } else {
+                    Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } finally {
+            $src.Close()
+        }
     }
-    Write-Host "恢复: 已有 $fullChunks 个完整块"
+    Write-Host "恢复: 已有 $($existing.Count) 个完整块"
 }
 
 for ($i = 0; $i -lt $totalChunks; $i++) {

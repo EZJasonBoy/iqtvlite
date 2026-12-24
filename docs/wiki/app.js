@@ -644,12 +644,23 @@
   }
 
   function highlight(text, query) {
+    var raw = String(text || "");
     var q = String(query || "").trim();
-    if (!q) return escapeHtml(text);
+    if (!q) return escapeHtml(raw);
     var terms = q.split(/\s+/).filter(Boolean).map(function (t) { return t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); });
-    if (!terms.length) return escapeHtml(text);
-    var re = new RegExp("(" + terms.join("|") + ")", "ig");
-    return escapeHtml(text).replace(re, "<mark>$1</mark>");
+    if (!terms.length) return escapeHtml(raw);
+    var re = new RegExp(terms.join("|"), "ig");
+    var out = "";
+    var last = 0;
+    var m;
+    while ((m = re.exec(raw)) !== null) {
+      if (m.index > last) out += escapeHtml(raw.slice(last, m.index));
+      out += "<mark>" + escapeHtml(m[0]) + "</mark>";
+      last = m.index + m[0].length;
+      if (m[0].length === 0) re.lastIndex++;
+    }
+    if (last < raw.length) out += escapeHtml(raw.slice(last));
+    return out;
   }
 
   function snippet(text, query, len) {

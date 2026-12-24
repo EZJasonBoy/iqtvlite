@@ -17,7 +17,7 @@ path = Path(args.apk)
 # silent relaxation. Kept: dual-ABI/JNI/keep checks and true-byte reporting below; no ABI/feature removed.
 max_bytes = 30000000
 assert path.stat().st_size <= max_bytes, f'APK size {path.stat().st_size} exceeds {max_bytes}; report variant/dependency/resource deltas'
-required = [b'Java_tv_iqtvlite_app_RustBridge_' + name for name in [b'version', b'parseM3u', b'stableId', b'parseXmltvFile']]
+required = [b'Java_tv_iqtvlite_app_RustBridge_' + name for name in [b'version', b'parseM3u', b'stableId', b'parseXmltvFile', b'parseXmltvFileSince']]
 report = {'apk': path.name, 'bytes': path.stat().st_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'native': []}
 abi_specs = {
     'armeabi-v7a': (1, 40),

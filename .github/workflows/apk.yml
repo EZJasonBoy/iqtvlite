@@ -20,11 +20,11 @@ on:
       release_version:
         description: Production versionName (e.g. 0.1.2, 0.3.9)
         type: string
-        default: '0.3.18'
+        default: '0.3.19'
       release_version_code:
         description: Production versionCode integer (e.g. 102, 309)
         type: string
-        default: '318'
+        default: '319'
       publish_github_release:
         description: Also publish GitHub Releases (v<version> & latest; requires RELEASE_KEYSTORE_* secrets)
         type: boolean
@@ -95,9 +95,9 @@ jobs:
       - name: Build Rust core for Android
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          CARGO_TARGET_DIR: ${{ runner.temp }}/iqtvlite-android-r27-fresh
         run: |
           cargo test --workspace --locked
+          cargo clippy --target aarch64-linux-android -p iqtvlite-capi -- -D warnings
           cat "$ANDROID_NDK_HOME/source.properties"
           cargo ndk \
             -t arm64-v8a -t armeabi-v7a -P 24 \
@@ -212,7 +212,7 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$TEST_APK" AndroidManifest.xml | grep -E 'targetPackage|AndroidJUnitRunner'
           for ABI in armeabi-v7a arm64-v8a; do
             LIB="android/app/src/main/jniLibs/$ABI/libiqtvlite_capi.so"
-            for METHOD in version parseM3u stableId parseXmltvFile; do
+            for METHOD in version parseM3u stableId parseXmltvFile parseXmltvFileSince; do
               "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D "$LIB" | grep "Java_tv_iqtvlite_app_RustBridge_${METHOD}$"
             done
             "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --notes "$LIB"
@@ -427,13 +427,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake git curl unzip
+      - name: Fetch media3 1.11.1
+        run: git clone --depth 1 --branch "1.11.1" https://github.com/androidx/media.git media3
       - name: Cache FFmpeg source
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/media3/libraries/decoder_ffmpeg/src/main/jni/ffmpeg
           key: ffmpeg-release-6.0-${{ runner.os }}
-      - name: Fetch media3 1.11.1
-        run: git clone --depth 1 --branch "1.11.1" https://github.com/androidx/media.git media3
       - name: Build FFmpeg + decoder_ffmpeg AAR
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}

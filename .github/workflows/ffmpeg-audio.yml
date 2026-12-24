@@ -26,15 +26,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build cmake git curl unzip
 
+      - name: Fetch media3 ${{ env.MEDIA3_TAG }}
+        run: |
+          git clone --depth 1 --branch "$MEDIA3_TAG" https://github.com/androidx/media.git media3
+
       - name: Cache FFmpeg source
         uses: actions/cache@v4
         with:
           path: ${{ github.workspace }}/media3/libraries/decoder_ffmpeg/src/main/jni/ffmpeg
           key: ffmpeg-release-6.0-${{ runner.os }}
-
-      - name: Fetch media3 ${{ env.MEDIA3_TAG }}
-        run: |
-          git clone --depth 1 --branch "$MEDIA3_TAG" https://github.com/androidx/media.git media3
 
       - name: Build FFmpeg + decoder_ffmpeg AAR
         env:
@@ -46,5 +46,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: media3-decoder-ffmpeg-aar
-          path: media3/libraries/decoder_ffmpeg/build/outputs/aar/*.aar
+          path: |
+            media3/**/buildout/outputs/aar/*.aar
+            media3/**/build/outputs/aar/*.aar
           if-no-files-found: error

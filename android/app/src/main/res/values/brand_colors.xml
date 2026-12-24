@@ -1,11 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="brand_obsidian">#FF151923</color>
-    <color name="brand_surface">#FF161B22</color>
-    <color name="brand_surface_elevated">#FF1E242E</color>
-    <color name="brand_divider">#FF2A3550</color>
-    <color name="brand_blue">#FF7AA7FF</color>
-    <color name="brand_amber">#FFF5A524</color>
-    <color name="brand_ink">#FFF2F5FA</color>
-    <color name="brand_muted">#FFA9B4C7</color>
 </resources>
