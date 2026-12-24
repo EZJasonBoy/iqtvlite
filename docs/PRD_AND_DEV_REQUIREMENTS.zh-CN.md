@@ -23,6 +23,18 @@
 | **RED-02** | **禁止收紧 Legacy 客户端证书/TLS/主机名校验** | Android 4.2–6.0 老盒子普遍存在系统根证书陈旧缺失，且运营商/自建 IPTV 源广泛使用自签或非标证书。`LegacyHttpClient.get()` 的宽松校验是有意保留的兼容性能力。此前误加的升级严格 TLS 校验 `forUpdates()` 已在提交 `49b54ee` 彻底回退。 |
 | **RED-03** | **禁止破坏轻量与遥控优先架构** | 不引入 TMDB 影视海报墙、多用户 Profile / 儿童锁 / PIN 锁、Stalker 门户或常驻第二重型播放内核（详见 [ROADMAP.md](ROADMAP.md)）；保留零拷贝 `PlayerView` + 原生 `RecyclerView` 频道抽屉 + 现有全部静态门禁脚本契约。 |
 
+### 1.3 强制实机 5 源播放验收标准（全部无问题方算合格）
+
+每次发版或主干迭代，除单元测试/Lint/静态门禁外，必须在真机隔离验证包（`tv.iqtvlite.app.validation`）上对以下 **5 个必测播放源**逐一完成拉取、解析与真实出画验收（细则同步维护于 [DEVICE_HEALTH_PROTOCOL.md](DEVICE_HEALTH_PROTOCOL.md) §6）：
+
+1. **本地组播转单播**：`https://iptv.laobaitv.net`
+2. **本地仅组播**：`https://iptv.laobaitv.net?mc=1`
+3. **公共源 1（APTV M3U）**：`https://ghproxy.net/https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u`
+4. **公共源 2（TVBox TXT）**：`http://gh-proxy.org/raw.githubusercontent.com/Supprise0901/TVBox_live/main/live.txt`
+5. **公共源 3（lbzs）**：`https://lbzs.laobaitv.net`
+
+> 任一源拉取失败、解析异常、无法起播出画或引发崩溃均视为验收不通过，必须定位修复并复验至 5/5 全绿。
+
 ---
 
 ## 二、已完成并发布的成果清单（`v0.3.15` → `49b54ee` → `v0.3.16`）

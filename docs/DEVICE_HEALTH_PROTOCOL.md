@@ -59,3 +59,22 @@
 - 每次体检核对 4 个包是否仍在；
 - 若发现被第三方卸载，立即：①停所有操作 ②记录 events 日志时间线 ③上报 captain/用户；
 - 首次使用前建议用户在系统设置中关闭第三方“清理/卸载”自动化，或临时禁用 `com.shafa.market` 的自动清理（需用户授权，我方不得自行禁用系统/第三方应用）。
+
+---
+
+## 6. 强制实机 5 源播放验收矩阵（每次发版 / 迭代必过）
+
+以下 **5 个真实播放源**为强制实机验收基线，每次版本发布或涉及解析/网络/播放/UI 的迭代均须在真机隔离验证包（`tv.iqtvlite.app.validation`，不触碰正式包 `tv.iqtvlite.app`）上**逐一拉取、解析、真实起播并核验画面与日志，全部无问题方算通过**：
+
+| # | 验收场景 | 强制测试源 URL | 核心验证点 |
+|---|---|---|---|
+| 1 | **本地组播转单播** | `https://iptv.laobaitv.net` | `#EXTM3U x-tvg-url` 探测、udpxy HTTP/TS 单播起播、回看属性解析与 EPG/台标加载 |
+| 2 | **本地仅组播** | `https://iptv.laobaitv.net?mc=1` | `rtp://` 原生组播加入与收包（单优选网卡无双倍包花屏）、`RtpMulticastDataSource` 与切台无卡死 |
+| 3 | **公共源 1（APTV M3U）** | `https://ghproxy.net/https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u` | GitHub 代理拉取、单轨 Rust 扩展头（`http-user-agent`/`http-header` 等）与动态跳转流起播 |
+| 4 | **公共源 2（TVBox TXT）** | `http://gh-proxy.org/raw.githubusercontent.com/Supprise0901/TVBox_live/main/live.txt` | 明文 `http://` 拉取、DIYP/TVBox `.txt` `#genre#` 与同组同名多源合并、信息卡 `源 X/Y`（含两位数）及换源播放 |
+| 5 | **公共源 3（lbzs）** | `https://lbzs.laobaitv.net` | 自定义 UA/防盗链头透传、多 CDN HLS/fMP4 起播与切台稳定 |
+
+**通过标准（缺一不可）**：
+1. 5 个源全部拉取与解析成功（频道数 > 0，无解析报错/空列表）；
+2. 每个源均在真机实际出画（`isPlaying=true`、实测解码分辨率与截屏画面正常，支持换台/换源）；
+3. 验收全程 logcat 零应用侧 `FATAL` / `AndroidRuntime` / `UnsatisfiedLinkError`，且验收结束后还原验证包原始备份并回桌面。
