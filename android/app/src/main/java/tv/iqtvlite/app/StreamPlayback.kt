@@ -46,23 +46,37 @@ object StreamPlayback {
     private val sessions = java.util.WeakHashMap<ExoPlayer, Metrics>()
     /** 记录无标准后缀但经链式 302 指向 HLS/DASH 的地址（URL -> MIME），下次切台 0ms 直走对应 MediaSource。 */
     private val streamMimeHintCache = LinkedHashMap<StreamEndpoint, String>()
-    /** 记录已探测为标准 Elementary RTP（非 MP2T）的 RTSP 端点，后续切台直走 Media3 RtspMediaSource。 */
-    private val rtspElementaryCache = LinkedHashMap<StreamEndpoint, String>()
+    private data class TimedRtspUri(val uri: String, val cachedAtMs: Long)
+    private const val RTSP_ELEMENTARY_CACHE_TTL_MS = 5 * 60_000L
+    /** 记录已探测为标准 Elementary RTP（非 MP2T）的 RTSP 端点，后续切台直走 Media3 RtspMediaSource（5 分钟 TTL 防止 302 Token 过期）。 */
+    private val rtspElementaryCache = LinkedHashMap<StreamEndpoint, TimedRtspUri>()
 
-    private fun cachedRtspElementaryUri(endpoint: StreamEndpoint): String? = synchronized(rtspElementaryCache) {
-        rtspElementaryCache[endpoint]
-    }
+    private fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
 
-    private fun rememberRtspElementaryUri(endpoint: StreamEndpoint, resolvedUri: String) = synchronized(rtspElementaryCache) {
-        if (rtspElementaryCache.size >= 128 && !rtspElementaryCache.containsKey(endpoint)) {
-            val it = rtspElementaryCache.entries.iterator()
-            if (it.hasNext()) { it.next(); it.remove() }
+    internal fun cachedRtspElementaryUri(endpoint: StreamEndpoint, nowMs: Long = monotonicNowMs()): String? =
+        synchronized(rtspElementaryCache) {
+            val entry = rtspElementaryCache[endpoint] ?: return@synchronized null
+            if (nowMs - entry.cachedAtMs > RTSP_ELEMENTARY_CACHE_TTL_MS) {
+                rtspElementaryCache.remove(endpoint)
+                return@synchronized null
+            }
+            entry.uri
         }
-        rtspElementaryCache[endpoint] = resolvedUri
+
+    internal fun rememberRtspElementaryUri(endpoint: StreamEndpoint, resolvedUri: String, nowMs: Long = monotonicNowMs()) {
+        synchronized(rtspElementaryCache) {
+            if (rtspElementaryCache.size >= 128 && !rtspElementaryCache.containsKey(endpoint)) {
+                val it = rtspElementaryCache.entries.iterator()
+                if (it.hasNext()) { it.next(); it.remove() }
+            }
+            rtspElementaryCache[endpoint] = TimedRtspUri(resolvedUri, nowMs)
+        }
     }
 
-    private fun clearRtspElementaryUri(endpoint: StreamEndpoint) = synchronized(rtspElementaryCache) {
-        rtspElementaryCache.remove(endpoint)
+    internal fun clearRtspElementaryUri(endpoint: StreamEndpoint) {
+        synchronized(rtspElementaryCache) {
+            rtspElementaryCache.remove(endpoint)
+        }
     }
 
     private fun isRtspUrl(url: String): Boolean =
@@ -186,7 +200,7 @@ object StreamPlayback {
         sessions.remove(player)?.let {
             it.dispose()
             PlaybackSession.clear(it.mediaIdForSession())
-            player.clearVideoFrameMetadataListener(it.cadence)
+            it.cadence?.let { c -> player.clearVideoFrameMetadataListener(c) }
             player.removeAnalyticsListener(it)
         }
         player.release()
@@ -841,7 +855,7 @@ object StreamPlayback {
         private fun armLiveStallWatchdog(prepared: PreparedPlayback) {
             if (prepared.request.isCatchup || prepared.request.channel.radio || !firstFrame) return
             if (stallCheck?.isActive == true) return
-            cadence.lastFrameElapsedMs = SystemClock.elapsedRealtime()
+            cadence?.lastFrameElapsedMs = SystemClock.elapsedRealtime()
             stallCheck = watchdogScope.launch(Dispatchers.Main) {
                 while (owns(prepared)) {
                     delay(3_000L)
@@ -853,10 +867,10 @@ object StreamPlayback {
                         p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
                         p.playbackState != Player.STATE_READY
                     ) {
-                        cadence.lastFrameElapsedMs = SystemClock.elapsedRealtime()
+                        cadence?.lastFrameElapsedMs = SystemClock.elapsedRealtime()
                         continue
                     }
-                    val lastFrame = cadence.lastFrameElapsedMs
+                    val lastFrame = cadence?.lastFrameElapsedMs ?: 0L
                     val stalledFor = if (lastFrame > 0L) SystemClock.elapsedRealtime() - lastFrame else 0L
                     if (stalledFor >= LiveSourcePolicy.LIVE_STALL_TIMEOUT_MS) {
                         Log.w(WATCHDOG_TAG, "Live video stalled for ${stalledFor}ms in STATE_READY; recovering")
@@ -879,12 +893,13 @@ object StreamPlayback {
         private var loaderBytes = 0L
         private var downstream = "none"
 
-        lateinit var cadence: VideoCadence
+        @Volatile
+        var cadence: VideoCadence? = null
             private set
         private val fpsWindow = FrameRateEstimator.FrameRateWindow()
         private val reusableWindow = androidx.media3.common.Timeline.Window()
         private var inferredFps: Float? = null
-        fun inferredFrameRate(): Float? = cadence.stable.value ?: inferredFps
+        fun inferredFrameRate(): Float? = cadence?.stable?.value ?: inferredFps
 
         override fun onVideoFrameProcessingOffset(
             eventTime: AnalyticsListener.EventTime,
@@ -894,7 +909,7 @@ object StreamPlayback {
             if (!matches(eventTime)) return
             val nowMs = android.os.SystemClock.elapsedRealtime()
             fpsWindow.onFrameBatch(nowMs, frameCount)?.let {
-                if (cadence.stable.value == null) inferredFps = it
+                if (cadence?.stable?.value == null) inferredFps = it
             }
         }
 
@@ -966,8 +981,9 @@ object StreamPlayback {
             loaderBytes = 0L
             downstream = "none"
             // 切台清空帧率测量器，避免旧流帧率污染新流。
-            cadence = VideoCadence(prepared.mediaId)
-            playerOrNull?.setVideoFrameMetadataListener(cadence)
+            val nextCadence = VideoCadence(prepared.mediaId)
+            cadence = nextCadence
+            playerOrNull?.setVideoFrameMetadataListener(nextCadence)
             fpsWindow.reset()
             inferredFps = null
             bufferStart = 0L; bufferingMs = 0L; rebufferCount = 0; droppedFrames = 0
@@ -1130,20 +1146,24 @@ object StreamPlayback {
                     return
                 }
                 if (currentMimeHint != null) {
-                    clearMimeHint(currentBinding.endpoint)
-                    // Dynamic redirect endpoints (e.g. Huya/proxy) can switch between HLS and FLV/TS.
-                    // If we started with a stale cached HLS/DASH hint and manifest parsing failed, retry Progressive once.
+                    // Only evict a cached HLS/DASH MIME hint on actual container/manifest parse errors,
+                    // keeping valid hints warm across transient network or HTTP blips.
                     val pathOnly = currentBinding.request.streamUrl.substringBefore('?').substringBefore('#')
                     val isParseError = error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
                         error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
                         error.errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
-                    if (startedWithCachedMimeHint && !triedProgressiveFallback && isParseError &&
-                        !pathOnly.endsWith(".m3u8", ignoreCase = true) && !pathOnly.endsWith(".mpd", ignoreCase = true)
-                    ) {
-                        triedProgressiveFallback = true
-                        currentMimeHint = null
-                        retryWithMime.invoke(null)
-                        return
+                    if (isParseError) {
+                        clearMimeHint(currentBinding.endpoint)
+                        // Dynamic redirect endpoints (e.g. Huya/proxy) can switch between HLS and FLV/TS.
+                        // If we started with a stale cached HLS/DASH hint and manifest parsing failed, retry Progressive once.
+                        if (startedWithCachedMimeHint && !triedProgressiveFallback &&
+                            !pathOnly.endsWith(".m3u8", ignoreCase = true) && !pathOnly.endsWith(".mpd", ignoreCase = true)
+                        ) {
+                            triedProgressiveFallback = true
+                            currentMimeHint = null
+                            retryWithMime.invoke(null)
+                            return
+                        }
                     }
                 }
             }
@@ -1204,7 +1224,7 @@ object StreamPlayback {
             playerOrNull?.let { onFirstFrameForWatchdog(it) }
             if (firstFrame) return
             firstFrame = true
-            cadence.rendered = true
+            cadence?.rendered = true
             startupCheck?.cancel()
             firstFrameAt = SystemClock.elapsedRealtime()
             confirmPlayable()
@@ -1213,31 +1233,29 @@ object StreamPlayback {
             emit("first_frame", "ttff_ms=$ttff rendered_at=$renderTimeMs")
         }
         override fun onVideoDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String, initializedTimestampMs: Long, initializationDurationMs: Long) {
-            if (matches(eventTime)) {
-                emit("decoder", "name=$decoderName init_ms=$initializationDurationMs")
-                val isHw = !decoderName.startsWith("OMX.google.", ignoreCase = true) &&
-                    !decoderName.startsWith("c2.android.", ignoreCase = true) &&
-                    !decoderName.contains("ffmpeg", ignoreCase = true)
-                PlaybackDiagCenter.updateDecoder(decoderName, isHw)
-            }
+            if (!matches(eventTime)) return
+            emit("decoder", "name=$decoderName init_ms=$initializationDurationMs")
+            val isHw = !decoderName.startsWith("OMX.google.", ignoreCase = true) &&
+                !decoderName.startsWith("c2.android.", ignoreCase = true) &&
+                !decoderName.contains("ffmpeg", ignoreCase = true)
+            PlaybackDiagCenter.updateDecoder(decoderName, isHw)
             // t213: stage mark for the first-frame breakdown (debug only).
             if (android.util.Log.isLoggable("IQTV-ZAP", android.util.Log.DEBUG)) {
                 ZapTrace.onVideoDecoderInitialized(android.os.SystemClock.elapsedRealtime())
             }
         }
         override fun onVideoInputFormatChanged(eventTime: AnalyticsListener.EventTime, format: androidx.media3.common.Format, decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?) {
-            if (matches(eventTime)) {
-                emit("format", "mime=${format.sampleMimeType} width=${format.width} height=${format.height} fps=${format.frameRate}")
-                PlaybackDiagCenter.updateVideoFormat(
-                    mime = format.sampleMimeType,
-                    width = format.width,
-                    height = format.height,
-                    fps = AvcFieldTiming.missingRate(format) ?: format.frameRate,
-                    codecs = format.codecs,
-                    colorTransfer = format.colorInfo?.colorTransfer ?: -1,
-                )
-                PlaybackDiagCenter.updateVideoBitrate(format.bitrate)
-            }
+            if (!matches(eventTime)) return
+            emit("format", "mime=${format.sampleMimeType} width=${format.width} height=${format.height} fps=${format.frameRate}")
+            PlaybackDiagCenter.updateVideoFormat(
+                mime = format.sampleMimeType,
+                width = format.width,
+                height = format.height,
+                fps = AvcFieldTiming.missingRate(format) ?: format.frameRate,
+                codecs = format.codecs,
+                colorTransfer = format.colorInfo?.colorTransfer ?: -1,
+            )
+            PlaybackDiagCenter.updateVideoBitrate(format.bitrate)
             if (android.util.Log.isLoggable("IQTV-ZAP", android.util.Log.DEBUG)) {
                 ZapTrace.onInputFormatChanged(android.os.SystemClock.elapsedRealtime())
             }
@@ -1251,7 +1269,7 @@ object StreamPlayback {
         override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
             if (!matches(eventTime)) return
             if (isPlaying) {
-                cadence.lastFrameElapsedMs = SystemClock.elapsedRealtime()
+                cadence?.lastFrameElapsedMs = SystemClock.elapsedRealtime()
                 confirmPlayable()
             } else {
                 playableCheck?.cancel()

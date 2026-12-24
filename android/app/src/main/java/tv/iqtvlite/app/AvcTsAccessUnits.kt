@@ -30,9 +30,11 @@ internal class AvcTsAccessUnits(private val output: ExtractorOutput) : Extractor
 internal class AvcTsTrackOutput(private val output: TrackOutput) : TrackOutput by output {
     private companion object {
         const val MAX_PENDING_BYTES = 8 * 1024 * 1024
+        const val SHRINK_THRESHOLD_BYTES = 256 * 1024
+        val EMPTY_BYTES = ByteArray(0)
     }
 
-    private var bytes = ByteArray(0)
+    private var bytes = EMPTY_BYTES
     private val sample = ParsableByteArray()
     private var start = 0
     private var end = 0
@@ -109,7 +111,13 @@ internal class AvcTsTrackOutput(private val output: TrackOutput) : TrackOutput b
         prefixSize = 0
         flushedPrefixSize = 0
         passthrough = false
+        if (bytes.size > SHRINK_THRESHOLD_BYTES) {
+            bytes = EMPTY_BYTES
+            sample.reset(EMPTY_BYTES, 0)
+        }
     }
+
+    internal fun bufferCapacityForTest(): Int = bytes.size
 
     private fun bufferMainData(length: Int, part: Int): Boolean {
         if (avc == false || passthrough) return false
@@ -140,6 +148,10 @@ internal class AvcTsTrackOutput(private val output: TrackOutput) : TrackOutput b
         end = 0
         prefixSize = 0
         passthrough = true
+        if (bytes.isNotEmpty()) {
+            bytes = EMPTY_BYTES
+            sample.reset(EMPTY_BYTES, 0)
+        }
     }
 
     private fun writeBytes(from: Int, to: Int) {

@@ -107,17 +107,29 @@ fun ChannelSearchDialog(
     var resultsHadFocus by remember { mutableStateOf(false) }
     val firstKeyRequester = remember { FocusRequester() }
     var index by remember(groups) { mutableStateOf<ChannelSearchEngine.Index?>(null) }
+    val defaultResults = remember(groups) { groups.take(40).mapIndexed(ChannelSearchEngine::row) }
+    var asyncResults by remember(groups) { mutableStateOf<List<ChannelSearchResult>>(emptyList()) }
+    var asyncSettledQuery by remember(groups) { mutableStateOf("") }
     LaunchedEffect(visible, groups) {
         if (visible && index == null) {
             index = withContext(Dispatchers.Default) { ChannelSearchEngine.Index(groups) }
         }
     }
-    val results = remember(query, groups, index) {
-        if (query.isBlank()) groups.take(40).mapIndexed(ChannelSearchEngine::row)
-        else index?.search(query).orEmpty()
+    LaunchedEffect(visible, query, index) {
+        if (!visible || query.isBlank()) {
+            asyncResults = emptyList()
+            asyncSettledQuery = ""
+            return@LaunchedEffect
+        }
+        val activeIndex = index ?: return@LaunchedEffect
+        val hits = withContext(Dispatchers.Default) { activeIndex.search(query) }
+        asyncResults = hits
+        asyncSettledQuery = query
     }
-    LaunchedEffect(visible, results.isEmpty()) {
-        if (visible && results.isEmpty() && resultsHadFocus) {
+    val results = if (query.isBlank()) defaultResults else asyncResults
+    val resultsSettled = query.isBlank() || asyncSettledQuery == query
+    LaunchedEffect(visible, results.isEmpty(), resultsSettled) {
+        if (visible && resultsSettled && results.isEmpty() && resultsHadFocus) {
             resultsHadFocus = false
             runCatching { firstKeyRequester.requestFocus() }
         }
@@ -390,7 +402,7 @@ fun ChannelSearchDialog(
                         )
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        if (results.isEmpty()) {
+                        if (results.isEmpty() && resultsSettled) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,

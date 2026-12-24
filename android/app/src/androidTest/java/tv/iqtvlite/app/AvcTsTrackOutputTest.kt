@@ -69,6 +69,25 @@ class AvcTsTrackOutputTest {
         assertArrayEquals(aud, recording.samples[0])
     }
 
+    @Test
+    fun releasesOversizedBufferOnNonAvcPassthroughAndReset() {
+        val recording = RecordingTrack()
+        val track = AvcTsTrackOutput(recording)
+        val bigChunk = ByteArray(300 * 1024)
+        track.sampleData(ParsableByteArray(bigChunk), bigChunk.size)
+        org.junit.Assert.assertTrue(track.bufferCapacityForTest() >= 300 * 1024)
+
+        track.format(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).build())
+        assertEquals(0, track.bufferCapacityForTest())
+
+        val avcTrack = AvcTsTrackOutput(RecordingTrack())
+        avcTrack.format(Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build())
+        avcTrack.sampleData(ParsableByteArray(bigChunk), bigChunk.size)
+        org.junit.Assert.assertTrue(avcTrack.bufferCapacityForTest() >= 300 * 1024)
+        avcTrack.reset()
+        assertEquals(0, avcTrack.bufferCapacityForTest())
+    }
+
     private fun concatenate(vararg chunks: ByteArray): ByteArray {
         val bytes = ByteArrayOutputStream()
         for (chunk in chunks) bytes.write(chunk)

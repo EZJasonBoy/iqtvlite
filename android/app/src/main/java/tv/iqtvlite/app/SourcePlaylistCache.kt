@@ -50,6 +50,29 @@ internal object SourcePlaylistCache {
         synchronized(cache) { cache.clear() }
     }
 
+    /** Retains only the active source URL entry under OS memory pressure (disk cache stays intact). */
+    fun trimToActive(activeSourceUrl: String?) {
+        synchronized(cache) {
+            if (activeSourceUrl.isNullOrBlank()) {
+                cache.clear()
+                return
+            }
+            val keep = cache[activeSourceUrl]
+            cache.clear()
+            if (keep != null) cache[activeSourceUrl] = keep
+        }
+    }
+
+    internal fun putForTest(sourceUrl: String, groups: List<ChannelGroup>, headerEpgUrl: String = "") {
+        synchronized(cache) {
+            cache[sourceUrl] = Entry(sourceUrl, "test:${groups.size}", groups, headerEpgUrl)
+        }
+    }
+
+    internal fun containsForTest(sourceUrl: String): Boolean = synchronized(cache) { cache.containsKey(sourceUrl) }
+
+    internal fun sizeForTest(): Int = synchronized(cache) { cache.size }
+
     /** Loads from RAM cache (0 ms) or parses from local PlaylistCache disk file. Returns null if uncached on disk. */
     suspend fun loadCachedOrParse(context: Context, sourceUrl: String): Entry? {
         getIfFresh(context, sourceUrl)?.let { return it }

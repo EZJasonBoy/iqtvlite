@@ -83,4 +83,26 @@ class StreamSourceRacerTest {
             assertTrue(candidates.none { StreamSourceRacer.isCoolingDown(it) })
         }
     }
+
+    @Test fun treatsHttp416RangeNotSatisfiableAsReachableWithoutCoolingDown() = runBlocking {
+        assertTrue(StreamSourceRacer.isProbeReachableCode(200))
+        assertTrue(StreamSourceRacer.isProbeReachableCode(206))
+        assertTrue(StreamSourceRacer.isProbeReachableCode(416))
+        assertFalse(StreamSourceRacer.isProbeReachableCode(403))
+        assertFalse(StreamSourceRacer.isProbeReachableCode(404))
+        assertFalse(StreamSourceRacer.isProbeReachableCode(503))
+
+        MockWebServer().use { badServer ->
+            MockWebServer().use { nonRangeLiveServer ->
+                badServer.enqueue(MockResponse().setResponseCode(503))
+                nonRangeLiveServer.enqueue(MockResponse().setResponseCode(416))
+                val candidates = listOf(
+                    variant(badServer.url("/dead").newBuilder().host("127.0.0.1").build().toString()),
+                    variant(nonRangeLiveServer.url("/live.ts").newBuilder().host("localhost").build().toString()),
+                )
+                assertEquals(1, StreamSourceRacer.raceBestVariantIndex(candidates, 0))
+                assertFalse(StreamSourceRacer.isCoolingDown(candidates[1]))
+            }
+        }
+    }
 }

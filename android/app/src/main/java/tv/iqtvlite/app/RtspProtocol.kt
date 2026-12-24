@@ -146,8 +146,11 @@ internal object RtspProtocol {
     fun parseSdp(sdp: String, contentBaseHeader: String?, requestUri: String): SdpInfo {
         val base = contentBaseHeader?.trim()?.takeIf { it.isNotEmpty() } ?: requestUri
         var inMedia = false
+        var currentMediaIsMp2t = false
+        var currentMediaControl: String? = null
         var sessionControl: String? = null
         var mediaControl: String? = null
+        var mp2tMediaControl: String? = null
         var mp2t = false
         var transportHint: String? = null
         var durationSeconds: Double? = null
@@ -158,16 +161,20 @@ internal object RtspProtocol {
             when {
                 line.startsWith("m=", ignoreCase = true) -> {
                     inMedia = true
+                    currentMediaIsMp2t = false
+                    currentMediaControl = null
                     // Example: m=video 0 RTP/AVP 33  OR  m=video 0 MP2T/H2221/UDP 33  OR  m=video 0 MP2T/TCP 33
                     val tokens = line.substring(2).trim().split(Regex("\\s+"))
                     val proto = tokens.getOrNull(2).orEmpty().uppercase(Locale.US)
                     val fmts = tokens.drop(3)
                     if (proto.contains("MP2T")) {
                         mp2t = true
+                        currentMediaIsMp2t = true
                         transportHint = proto
                     }
                     if ("33" in fmts) {
                         mp2t = true
+                        currentMediaIsMp2t = true
                     }
                 }
                 line.startsWith("a=rtpmap:", ignoreCase = true) -> {
@@ -175,13 +182,19 @@ internal object RtspProtocol {
                     val value = line.substringAfter(':').trim()
                     if (value.contains("MP2T", ignoreCase = true) || value.contains("MP2P", ignoreCase = true)) {
                         mp2t = true
+                        currentMediaIsMp2t = true
+                        if (mp2tMediaControl == null && currentMediaControl != null) {
+                            mp2tMediaControl = currentMediaControl
+                        }
                     }
                 }
                 line.startsWith("a=control:", ignoreCase = true) -> {
                     val ctrl = line.substringAfter(':').trim()
                     if (ctrl.isNotEmpty() && ctrl != "*") {
                         if (inMedia) {
+                            if (currentMediaControl == null) currentMediaControl = ctrl
                             if (mediaControl == null) mediaControl = ctrl
+                            if (currentMediaIsMp2t && mp2tMediaControl == null) mp2tMediaControl = ctrl
                         } else {
                             sessionControl = ctrl
                         }
@@ -202,7 +215,7 @@ internal object RtspProtocol {
             }
         }
 
-        val chosenControl = mediaControl ?: sessionControl
+        val chosenControl = mp2tMediaControl ?: mediaControl ?: sessionControl
         val resolvedControl = resolveControlUri(base, chosenControl)
         return SdpInfo(
             isMp2t = mp2t,
@@ -272,10 +285,40 @@ internal object RtspProtocol {
             auth.startsWith("Digest", ignoreCase = true) -> {
                 val realm = extractAuthParam(auth, "realm") ?: return null
                 val nonce = extractAuthParam(auth, "nonce") ?: return null
+                val qopRaw = extractAuthParam(auth, "qop")
+                val opaque = extractAuthParam(auth, "opaque")
                 val ha1 = md5Hex("$user:$realm:$pass")
                 val ha2 = md5Hex("$method:$uri")
-                val response = md5Hex("$ha1:$nonce:$ha2")
-                "Digest username=\"$user\", realm=\"$realm\", nonce=\"$nonce\", uri=\"$uri\", response=\"$response\""
+                val supportsQopAuth = qopRaw?.split(',')?.any { it.trim().equals("auth", ignoreCase = true) } == true
+                if (supportsQopAuth) {
+                    val nc = "00000001"
+                    val cnonce = md5Hex("$nonce:$method:$uri").substring(0, 16)
+                    val response = md5Hex("$ha1:$nonce:$nc:$cnonce:auth:$ha2")
+                    buildString(220) {
+                        append("Digest username=\"").append(user)
+                            .append("\", realm=\"").append(realm)
+                            .append("\", nonce=\"").append(nonce)
+                            .append("\", uri=\"").append(uri)
+                            .append("\", qop=auth, nc=").append(nc)
+                            .append(", cnonce=\"").append(cnonce)
+                            .append("\", response=\"").append(response).append('"')
+                        if (!opaque.isNullOrEmpty()) {
+                            append(", opaque=\"").append(opaque).append('"')
+                        }
+                    }
+                } else {
+                    val response = md5Hex("$ha1:$nonce:$ha2")
+                    buildString(180) {
+                        append("Digest username=\"").append(user)
+                            .append("\", realm=\"").append(realm)
+                            .append("\", nonce=\"").append(nonce)
+                            .append("\", uri=\"").append(uri)
+                            .append("\", response=\"").append(response).append('"')
+                        if (!opaque.isNullOrEmpty()) {
+                            append(", opaque=\"").append(opaque).append('"')
+                        }
+                    }
+                }
             }
             else -> null
         }

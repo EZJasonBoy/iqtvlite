@@ -46,6 +46,7 @@ internal class RtspTsClient(
     @Volatile private var udpRtpSocket: DatagramSocket? = null
     @Volatile private var udpRtcpSocket: DatagramSocket? = null
 
+    private val writeLock = Any()
     private var input: BufferedInputStream? = null
     private var output: OutputStream? = null
     private var cseq = 0
@@ -221,11 +222,17 @@ internal class RtspTsClient(
             if (resp.statusCode == 200) {
                 captureSession(resp)
                 val parsed = RtspProtocol.parseTransport(resp.header("transport") ?: transport)
-                // Send NAT punch-hole dummy packet to server_port if advertised.
+                // Send NAT punch-hole dummy packet to server_port if advertised (reuse connected peer IP).
                 parsed.serverRtpPort?.let { srvPort ->
                     runCatching {
                         val punch = byteArrayOf(0)
-                        rtpSock.send(DatagramPacket(punch, punch.size, InetSocketAddress(endpoint.host, srvPort)))
+                        val peerAddr = socket?.inetAddress
+                        val target = if (peerAddr != null) {
+                            InetSocketAddress(peerAddr, srvPort)
+                        } else {
+                            InetSocketAddress(endpoint.host, srvPort)
+                        }
+                        rtpSock.send(DatagramPacket(punch, punch.size, target))
                     }
                 }
                 return SetupResult.Ready(parsed.copy(isTcp = false))
@@ -358,9 +365,12 @@ internal class RtspTsClient(
             val headers = LinkedHashMap<String, String>()
             headers["Session"] = sid
             authHeaderFor("GET_PARAMETER", sessionUri)?.let { headers["Authorization"] = it }
-            val req = RtspProtocol.buildRequest("GET_PARAMETER", sessionUri, ++cseq, userAgent, headers)
-            out.write(req.toByteArray(Charsets.UTF_8))
-            out.flush()
+            synchronized(writeLock) {
+                val activeOut = output ?: return@synchronized
+                val req = RtspProtocol.buildRequest("GET_PARAMETER", sessionUri, ++cseq, userAgent, headers)
+                activeOut.write(req.toByteArray(Charsets.UTF_8))
+                activeOut.flush()
+            }
             if (!isTcpInterleaved) {
                 val inp = input
                 if (inp != null) {
@@ -447,9 +457,11 @@ internal class RtspTsClient(
         val inp = input ?: throw IOException("RTSP socket not connected")
         val headers = LinkedHashMap(extraHeaders)
         authHeaderFor(method, uri)?.let { headers.putIfAbsent("Authorization", it) }
-        val req = RtspProtocol.buildRequest(method, uri, ++cseq, userAgent, headers)
-        out.write(req.toByteArray(Charsets.UTF_8))
-        out.flush()
+        synchronized(writeLock) {
+            val req = RtspProtocol.buildRequest(method, uri, ++cseq, userAgent, headers)
+            out.write(req.toByteArray(Charsets.UTF_8))
+            out.flush()
+        }
 
         // Skip any stray interleaved '$' frames while reading an RTSP response.
         while (true) {
@@ -494,9 +506,29 @@ internal class RtspTsClient(
             readFully(inp, skip, 0, contentLength)
         }
         val notice = headers["x-notice"] ?: headers["notice"]
-        return (firstLine.startsWith("ANNOUNCE", ignoreCase = true) ||
+        val isEos = (firstLine.startsWith("ANNOUNCE", ignoreCase = true) ||
             firstLine.startsWith("SET_PARAMETER", ignoreCase = true)) &&
             notice != null && notice.trimStart().startsWith("2101")
+        if (!isEos && (firstLine.startsWith("OPTIONS", ignoreCase = true) ||
+                firstLine.startsWith("GET_PARAMETER", ignoreCase = true))
+        ) {
+            val reqCseq = headers["cseq"]?.trim()
+            if (!reqCseq.isNullOrEmpty()) {
+                val reply = buildString(96) {
+                    append("RTSP/1.0 200 OK\r\nCSeq: ").append(reqCseq).append("\r\n")
+                    sessionId?.let { append("Session: ").append(it).append("\r\n") }
+                    append("\r\n")
+                }
+                runCatching {
+                    synchronized(writeLock) {
+                        val activeOut = output ?: return@synchronized
+                        activeOut.write(reply.toByteArray(Charsets.UTF_8))
+                        activeOut.flush()
+                    }
+                }
+            }
+        }
+        return isEos
     }
 
     private fun consumeRtspMessage(inp: BufferedInputStream, firstByte: Int): RtspProtocol.Response? {
@@ -524,6 +556,9 @@ internal class RtspTsClient(
                 lines.add(line)
                 if (lines.size > 64) break
             } else {
+                if (sb.length >= MAX_HEADER_LINE_BYTES) {
+                    throw IOException("RTSP header line exceeds $MAX_HEADER_LINE_BYTES bytes")
+                }
                 sb.append(b.toChar())
             }
         }
@@ -570,7 +605,9 @@ internal class RtspTsClient(
             val headers = LinkedHashMap<String, String>()
             headers["Session"] = sid
             authHeaderFor("TEARDOWN", sessionUri)?.let { headers["Authorization"] = it }
-            RtspProtocol.buildRequest("TEARDOWN", sessionUri, ++cseq, userAgent, headers)
+            synchronized(writeLock) {
+                RtspProtocol.buildRequest("TEARDOWN", sessionUri, ++cseq, userAgent, headers)
+            }
         } else null
         sessionId = null
         pendingLength = 0
@@ -588,8 +625,10 @@ internal class RtspTsClient(
                 try {
                     runCatching { sockToClose.soTimeout = TEARDOWN_TIMEOUT_MS }
                     runCatching {
-                        out.write(teardownReq.toByteArray(Charsets.UTF_8))
-                        out.flush()
+                        synchronized(writeLock) {
+                            out.write(teardownReq.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
                     }
                 } finally {
                     runCatching { inpToClose?.close() }
@@ -598,7 +637,7 @@ internal class RtspTsClient(
                 }
             }, "iqtv-rtsp-teardown").apply { isDaemon = true }
             t.start()
-            runCatching { t.join(250L) }
+            runCatching { t.join(TEARDOWN_JOIN_MS) }
             if (t.isAlive) {
                 runCatching { sockToClose.close() }
             }
@@ -613,6 +652,8 @@ internal class RtspTsClient(
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 8_000
         private const val DEFAULT_READ_TIMEOUT_MS = 10_000
         private const val TEARDOWN_TIMEOUT_MS = 800
+        private const val TEARDOWN_JOIN_MS = 40L
+        private const val MAX_HEADER_LINE_BYTES = 4096
         private const val MAX_REDIRECTS = 5
         private val REDIRECT_CODES = setOf(301, 302, 303, 307)
         private val RANGE_REJECT_CODES = setOf(400, 455, 456, 457)

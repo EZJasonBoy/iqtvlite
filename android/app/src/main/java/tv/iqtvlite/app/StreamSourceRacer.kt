@@ -206,6 +206,9 @@ object StreamSourceRacer {
         }
     }
 
+    /** Live origins that reject `Range: bytes=0-4095` with HTTP 416 are still reachable for normal GET playback. */
+    internal fun isProbeReachableCode(code: Int): Boolean = (code in 200..299) || code == 416
+
     // Cancellation belongs to this probe, never to the shared HTTP dispatcher or line health.
     private suspend fun probeSingle(endpoint: StreamEndpoint): Boolean {
         val request = try {
@@ -218,7 +221,7 @@ object StreamSourceRacer {
             result.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onResponse(call: Call, response: Response) {
-                    result.resume(response.use { it.isSuccessful })
+                    result.resume(response.use { isProbeReachableCode(it.code) })
                 }
 
                 override fun onFailure(call: Call, e: IOException) {

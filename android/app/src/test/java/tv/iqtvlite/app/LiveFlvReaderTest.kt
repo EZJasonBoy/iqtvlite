@@ -207,4 +207,25 @@ class LiveFlvReaderTest {
             reader.close()
         }
     }
+
+    @Test(timeout = 2000) fun unwraps32BitTimestampWraparoundAcrossInterleavedAudioAndVideo() {
+        val preWrapV0 = 0xFFFF_FF80L.toInt()
+        val preWrapA0 = 0xFFFF_FF70L.toInt()
+        val preWrapV1 = 0xFFFF_FFE0L.toInt()
+        val preWrapA1 = 0xFFFF_FFD0L.toInt()
+        val wrappedV = 0x0000_0010
+        val trailingPreWrapA = 0xFFFF_FFF0L.toInt()
+        val wrappedA = 0x0000_0020
+
+        val w0 = header + avcKeyframe(preWrapV0) + aacAudio(preWrapA0)
+        val newTags = avcInterframe(preWrapV1) + aacAudio(preWrapA1) +
+            avcInterframe(wrappedV, 0x41) + aacAudio(trailingPreWrapA, 0x42) + aacAudio(wrappedA, 0x43)
+        val w1 = header + avcKeyframe(preWrapV0) + aacAudio(preWrapA0) + newTags
+        val actual = read(w0, w1)
+        assertArrayEquals(w0 + newTags, actual)
+    }
+
+    @Test fun defaultPrefetchQueueCapacityIsBoundedForLowRamBoxes() {
+        assertTrue(LiveFlvStreamReader.DEFAULT_QUEUE_CAPACITY_BYTES in (2 * 1024 * 1024)..(6 * 1024 * 1024))
+    }
 }

@@ -331,6 +331,112 @@ class RtspProtocolTest {
         }
     }
 
+    @Test
+    fun buildsDigestAuthWithQopAuthAndOpaqueWhenAdvertised() {
+        val qopHeader = RtspProtocol.buildAuthorization(
+            "Digest realm=\"MediaMTX\", nonce=\"nonce999\", qop=\"auth,auth-int\", opaque=\"op123\"",
+            "alice:secret",
+            "DESCRIBE",
+            "rtsp://10.0.0.1/live",
+        )
+        assertNotNull(qopHeader)
+        assertTrue(qopHeader!!.contains("qop=auth"))
+        assertTrue(qopHeader.contains("nc=00000001"))
+        assertTrue(qopHeader.contains("cnonce=\""))
+        assertTrue(qopHeader.contains("opaque=\"op123\""))
+    }
+
+    @Test
+    fun parseSdpPrefersMp2tMediaControlOverEarlierNonMp2tTrack() {
+        val sdp = """
+            v=0
+            m=application 0 RTP/AVP 107
+            a=rtpmap:107 vnd.onvif.metadata/90000
+            a=control:trackMeta
+            m=video 0 RTP/AVP 33
+            a=rtpmap:33 MP2T/90000
+            a=control:trackVideo
+        """.trimIndent()
+        val info = RtspProtocol.parseSdp(sdp, "rtsp://10.0.0.1/live/", "rtsp://10.0.0.1/live")
+        assertTrue(info.isMp2t)
+        assertEquals("rtsp://10.0.0.1/live/trackVideo", info.controlUri)
+    }
+
+    @Test
+    fun loopbackRtspClientReplies200OkToServerOptionsKeepaliveAndRejectsOversizedHeader() {
+        val tsPacket = ByteArray(188) { idx -> if (idx == 0) 0x47 else (idx and 0x7F).toByte() }
+        val rtpHeader = byteArrayOf(0x80.toByte(), 33, 0x00, 0x01, 0, 0, 0, 1, 1, 2, 3, 4)
+        val rtpFrame = rtpHeader + tsPacket
+        val optionsReplySeen = CountDownLatch(1)
+        val optionsReplyCseq = java.util.concurrent.atomic.AtomicReference<String>("")
+
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { server ->
+            val t = thread(isDaemon = true) {
+                server.accept().use { sock ->
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    val out = sock.getOutputStream()
+                    readRtspRequest(reader) // DESCRIBE
+                    val sdp = "v=0\r\nm=video 0 RTP/AVP 33\r\na=control:track1\r\n"
+                    out.write("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: ${sdp.length}\r\n\r\n$sdp".toByteArray())
+                    out.flush()
+                    readRtspRequest(reader) // SETUP
+                    out.write("RTSP/1.0 200 OK\r\nCSeq: 2\r\nSession: K77\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n".toByteArray())
+                    out.flush()
+                    readRtspRequest(reader) // PLAY
+                    out.write("RTSP/1.0 200 OK\r\nCSeq: 3\r\nSession: K77\r\n\r\n".toByteArray())
+                    // Server-initiated keepalive OPTIONS followed by media frame
+                    out.write("OPTIONS * RTSP/1.0\r\nCSeq: 55\r\nSession: K77\r\n\r\n".toByteArray())
+                    out.write(byteArrayOf('$'.code.toByte(), 0, (rtpFrame.size ushr 8).toByte(), rtpFrame.size.toByte()))
+                    out.write(rtpFrame)
+                    out.flush()
+                    val reply = readRtspRequest(reader)
+                    if (reply.first.startsWith("RTSP/1.0 200")) {
+                        optionsReplyCseq.set(reply.second.firstOrNull { it.startsWith("CSeq:", true) }.orEmpty())
+                        optionsReplySeen.countDown()
+                    }
+                }
+            }
+            val client = RtspTsClient(connectTimeoutMs = 3_000, readTimeoutMs = 3_000)
+            try {
+                client.open("rtsp://127.0.0.1:${server.localPort}/PLTV/live.smil")
+                val buf = ByteArray(256)
+                val n = client.read(buf, 0, buf.size)
+                assertEquals(tsPacket.size, n)
+                assertArrayEquals(tsPacket, buf.copyOf(n))
+            } finally {
+                client.close()
+            }
+            assertTrue("Expected 200 OK reply to server OPTIONS keepalive", optionsReplySeen.await(2, TimeUnit.SECONDS))
+            assertEquals("CSeq: 55", optionsReplyCseq.get())
+            t.join(2_000)
+        }
+
+        // Oversized RTSP header line (>4 KiB) must fail fast with IOException instead of growing unboundedly.
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { badServer ->
+            val t = thread(isDaemon = true) {
+                badServer.accept().use { sock ->
+                    val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    readRtspRequest(reader)
+                    val hugeLine = "RTSP/1.0 200 OK\r\nX-Junk: " + "A".repeat(5000) + "\r\n\r\n"
+                    runCatching {
+                        sock.getOutputStream().write(hugeLine.toByteArray())
+                        sock.getOutputStream().flush()
+                    }
+                }
+            }
+            val client = RtspTsClient(connectTimeoutMs = 3_000, readTimeoutMs = 3_000)
+            try {
+                client.open("rtsp://127.0.0.1:${badServer.localPort}/PLTV/bad.smil")
+                fail("Expected IOException for oversized RTSP header line")
+            } catch (e: java.io.IOException) {
+                assertTrue(e.message.orEmpty().contains("exceeds"))
+            } finally {
+                client.close()
+            }
+            t.join(2_000)
+        }
+    }
+
     private fun readRtspRequest(reader: BufferedReader): Pair<String, List<String>> {
         val first = reader.readLine().orEmpty()
         val headers = ArrayList<String>()

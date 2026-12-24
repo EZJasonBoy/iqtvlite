@@ -30,7 +30,8 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
     private val transferListeners = ArrayList<androidx.media3.datasource.TransferListener>(2)
     @Volatile private var activeUpstream: DataSource? = null
     @Volatile private var dataSourceClosed = false
-    private var reader: DataReader? = null
+    @Volatile private var reader: DataReader? = null
+    private var openGeneration = 0
 
     constructor(upstream: DataSource) : this(DataSource.Factory { upstream })
 
@@ -49,8 +50,9 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
         }
     }
 
-    private fun closeCurrentUpstream() {
+    private fun closeCurrentUpstream(expectedGen: Int? = null) {
         val cur = synchronized(upstreamLock) {
+            if (expectedGen != null && openGeneration != expectedGen) return
             val prev = activeUpstream
             activeUpstream = null
             prev
@@ -61,7 +63,11 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
     override fun open(dataSpec: DataSpec): Long {
         dataSourceClosed = false
         val initial = newUpstream()
-        synchronized(upstreamLock) { activeUpstream = initial }
+        val gen = synchronized(upstreamLock) {
+            openGeneration++
+            activeUpstream = initial
+            openGeneration
+        }
         val length = try {
             initial.open(dataSpec)
         } catch (t: Throwable) {
@@ -86,8 +92,10 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
                 initialInput = swapper,
                 nowMs = SystemClock::elapsedRealtime,
                 reopen = { delayMs ->
-                    closeCurrentUpstream()
-                    if (dataSourceClosed) throw InterruptedIOException()
+                    closeCurrentUpstream(gen)
+                    if (dataSourceClosed || synchronized(upstreamLock) { openGeneration != gen }) {
+                        throw InterruptedIOException()
+                    }
                     if (delayMs > 0L) {
                         try {
                             Thread.sleep(delayMs)
@@ -96,18 +104,22 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
                             throw InterruptedIOException()
                         }
                     }
-                    if (dataSourceClosed) throw InterruptedIOException()
+                    if (dataSourceClosed || synchronized(upstreamLock) { openGeneration != gen }) {
+                        throw InterruptedIOException()
+                    }
                     fun openTarget(spec: DataSpec): DataSource {
-                        if (dataSourceClosed) throw InterruptedIOException()
+                        if (dataSourceClosed || synchronized(upstreamLock) { openGeneration != gen }) {
+                            throw InterruptedIOException()
+                        }
                         val next = newUpstream()
                         synchronized(upstreamLock) {
-                            if (dataSourceClosed) throw InterruptedIOException()
+                            if (dataSourceClosed || openGeneration != gen) throw InterruptedIOException()
                             activeUpstream = next
                         }
                         try {
                             next.open(spec)
-                            if (dataSourceClosed) {
-                                closeCurrentUpstream()
+                            if (dataSourceClosed || synchronized(upstreamLock) { openGeneration != gen }) {
+                                closeCurrentUpstream(gen)
                                 runCatching { next.close() }
                                 throw InterruptedIOException()
                             }
@@ -148,7 +160,7 @@ internal class LiveFlvDataSource(private val upstreamFactory: DataSource.Factory
                     }
                 },
                 closeUpstream = {
-                    closeCurrentUpstream()
+                    closeCurrentUpstream(gen)
                 },
             )
         }
@@ -228,10 +240,10 @@ internal class LiveFlvStreamReader(
     private val chunks = ArrayDeque<ByteArray>()
     private var chunkOffset = 0
     private var queuedBytes = 0
-    private var closed = false
+    @Volatile private var closed = false
     private var producerDone = false
     private var producerError: IOException? = null
-    private var prefetchStarted = false
+    @Volatile private var prefetchStarted = false
     @Volatile private var prefetchThread: Thread? = null
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -355,13 +367,10 @@ internal class LiveFlvStreamReader(
         }
         thread?.interrupt()
         closeUpstream()
-        if (thread != null && thread !== Thread.currentThread()) {
-            runCatching { thread.join(300L) }
-        }
     }
 
     companion object {
-        const val DEFAULT_QUEUE_CAPACITY_BYTES = 12 * 1024 * 1024
+        const val DEFAULT_QUEUE_CAPACITY_BYTES = 6 * 1024 * 1024
     }
 }
 
@@ -600,10 +609,18 @@ internal class LiveFlvReader(
             if (rawTime < windowMinRawTime) windowMinRawTime = rawTime
             if (rawTime > windowMaxRawTime) windowMaxRawTime = rawTime
 
-            if (pendingRebaseCheck) {
+            val checkedRebase = pendingRebaseCheck
+            if (checkedRebase) {
                 pendingRebaseCheck = false
-                val candidateOut = rawTime + timestampOffset
+                var candidateOut = rawTime + timestampOffset
                 val ref = maxOf(skipThrough[0], skipThrough[1])
+                if (ref >= 0L && candidateOut - ref > WRAP_DETECT_THRESHOLD_MS &&
+                    timestampOffset >= FLV_TIMESTAMP_MODULO_MS
+                ) {
+                    // Sliding window after a 32-bit wrap still begins with pre-wrap overlap tags.
+                    timestampOffset -= FLV_TIMESTAMP_MODULO_MS
+                    candidateOut = rawTime + timestampOffset
+                }
                 val jumpedBeforePrevWindow = prevWindowMinOut != Long.MAX_VALUE &&
                     candidateOut < prevWindowMinOut - TIMESTAMP_RESET_BACKWARD_MS
                 val resetNearZero = rawTime < 2_000L && ref > 15_000L && candidateOut < ref - 15_000L
@@ -633,7 +650,21 @@ internal class LiveFlvReader(
                 }
             }
 
-            val outTime = rawTime + timestampOffset
+            var outTime = rawTime + timestampOffset
+            if (!checkedRebase) {
+                val maxLastOut = maxOf(lastOutTime[0], lastOutTime[1])
+                if (maxLastOut >= 0L) {
+                    if (outTime + WRAP_DETECT_THRESHOLD_MS < maxLastOut) {
+                        // 32-bit unsigned FLV timestamp wrapped at 0xFFFFFFFF (~49.7 days uptime) mid-stream.
+                        timestampOffset += FLV_TIMESTAMP_MODULO_MS
+                        outTime = rawTime + timestampOffset
+                        runCatching { Log.i(TAG, "FLV 32-bit timestamp wrap detected, offset=$timestampOffset") }
+                    } else if (outTime - maxLastOut > WRAP_DETECT_THRESHOLD_MS && timestampOffset >= FLV_TIMESTAMP_MODULO_MS) {
+                        // Interleaved pre-wrap tag from the companion track arriving just after the epoch bump.
+                        outTime -= FLV_TIMESTAMP_MODULO_MS
+                    }
+                }
+            }
             if (outTime <= skipThrough[track]) return TAG_OK
 
             if (waitingForKeyframe) {
@@ -665,6 +696,15 @@ internal class LiveFlvReader(
                 gapMissRetries = 0
             }
         } else {
+            if (!pendingRebaseCheck) {
+                val maxLastOut = maxOf(lastOutTime[0], lastOutTime[1])
+                if (maxLastOut >= 0L && rawTime + timestampOffset + WRAP_DETECT_THRESHOLD_MS < maxLastOut) {
+                    // 32-bit unsigned FLV timestamp wrapped at 0xFFFFFFFF (~49.7 days uptime) mid-stream.
+                    timestampOffset += FLV_TIMESTAMP_MODULO_MS
+                    runCatching { Log.i(TAG, "FLV 32-bit timestamp wrap detected, offset=$timestampOffset") }
+                }
+            }
+
             val outTime = rawTime + timestampOffset
             if (outTime <= maxOf(skipThrough[0], skipThrough[1])) return TAG_OK
             if (outTime != rawTime) writeTagTimestamp(outTime)
@@ -713,7 +753,7 @@ internal class LiveFlvReader(
         uint24(4).toLong() + ((packet[7].toLong() and 0xFFL) shl 24)
 
     private fun writeTagTimestamp(timeMs: Long) {
-        val clamped = timeMs.coerceAtLeast(0L)
+        val clamped = timeMs.coerceAtLeast(0L) and 0xFFFFFFFFL
         packet[4] = ((clamped ushr 16) and 0xFFL).toByte()
         packet[5] = ((clamped ushr 8) and 0xFFL).toByte()
         packet[6] = (clamped and 0xFFL).toByte()
@@ -749,5 +789,7 @@ internal class LiveFlvReader(
         private const val SHRINK_THRESHOLD_BYTES = 256 * 1024
         private const val TIMESTAMP_RESET_BACKWARD_MS = 5_000L
         private const val KEYFRAME_GAP_THRESHOLD_MS = 250L
+        private const val FLV_TIMESTAMP_MODULO_MS = 0x1_0000_0000L
+        private const val WRAP_DETECT_THRESHOLD_MS = 0x8000_0000L
     }
 }
