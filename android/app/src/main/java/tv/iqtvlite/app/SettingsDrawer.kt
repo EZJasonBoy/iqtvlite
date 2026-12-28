@@ -237,7 +237,7 @@ fun SettingsDrawer(
             ),
             SettingsPage.REMOTE to SettingsSummary.remote(
                 if (state.remoteInvertUpDown) {
-                    s("${remoteUpDownHabit.localizedLabel(lang)}(反转)", "${remoteUpDownHabit.localizedLabel(lang)} (Inv)")
+                    s("${remoteUpDownHabit.localizedLabel(lang)} · 反转", "${remoteUpDownHabit.localizedLabel(lang)} · Inverted")
                 } else {
                     remoteUpDownHabit.localizedLabel(lang)
                 },
@@ -927,10 +927,9 @@ private fun SettingsEpgPage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("显示与开关", "Display & Toggle"))
+            SettingsGroupHeader(t("节目单", "EPG"))
             SettingsToggleRow(
                 title = t("启用 EPG 节目单", "Enable EPG"),
-                subtitle = t("关闭后停止抓取与解析，并隐藏全部节目单信息", "Stops EPG updates and hides all EPG UI when off"),
                 checked = epgEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_epg_enabled"),
@@ -941,7 +940,7 @@ private fun SettingsEpgPage(
             if (epgEnabled) {
                 RowGap()
                 SettingsChoiceRow(
-                    title = t("选台列表节目单", "Channel Drawer EPG"),
+                    title = t("选台列表节目单", "Drawer EPG"),
                     value = drawerEpgMode.localizedLabel(lang),
                     textScale = textScale,
                     focusRequester = requesterOf("settings_drawer_epg_mode"),
@@ -999,14 +998,6 @@ private fun SettingsEpgPage(
                     onClick = onRefreshEpgNow,
                 )
                 HelpText(lastUpdateSummary, start = 4.dp)
-            } else {
-                HelpText(
-                    t(
-                        "已关闭 EPG 节目单：不再自动拉取节目数据，并隐藏选台右侧节目单、频道行节目小字与信息卡节目信息（回看/时移不受影响）。",
-                        "EPG is off: background updates are paused and all EPG info is hidden (catchup/timeshift unaffected).",
-                    ),
-                    start = 4.dp,
-                )
             }
         }
     }
@@ -1515,11 +1506,11 @@ private fun SettingsRemotePage(
             )
             RowGap()
             SettingsToggleRow(
-                title = t("反转上下键换台方向", "Invert Up / Down Channel Zap"),
+                title = t("上下键换台反转", "Invert Up / Down Zap"),
                 subtitle = if (invertUpDown) {
-                    t("已开启：全屏按 ↑ 频道号+1，按 ↓ 频道号-1（不影响菜单滚动）", "On: Up tunes +1, Down tunes -1 (menus unchanged)")
+                    t("↑ 频道+ · ↓ 频道-", "Up: CH+ · Down: CH-")
                 } else {
-                    t("默认：全屏按 ↑ 频道号-1，按 ↓ 频道号+1（不影响菜单滚动）", "Default: Up tunes -1, Down tunes +1 (menus unchanged)")
+                    t("↑ 频道- · ↓ 频道+", "Up: CH- · Down: CH+")
                 },
                 checked = invertUpDown,
                 textScale = textScale,

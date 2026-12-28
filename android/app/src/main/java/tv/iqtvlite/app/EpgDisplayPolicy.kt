@@ -16,24 +16,24 @@ enum class DrawerEpgMode(
 ) {
     ALWAYS_SHOW(
         id = "always",
-        labelZh = "默认展开",
-        labelEn = "Always Expanded",
-        descZh = "打开选台列表即并排展示右侧节目单，按右键进入浏览与回看",
-        descEn = "Show the EPG panel beside channels on open; press Right to focus",
+        labelZh = "展开",
+        labelEn = "Expanded",
+        descZh = "",
+        descEn = "",
     ),
     ON_DEMAND_RIGHT(
         id = "on_demand",
         labelZh = "收起（按右键呼出）",
-        labelEn = "Collapsed (Right to Expand)",
-        descZh = "打开选台默认单列减少遮挡，按右键呼出节目单，按左键自动收起",
-        descEn = "Single-column list by default; press Right to expand EPG, Left to collapse",
+        labelEn = "Collapsed (Right to open)",
+        descZh = "",
+        descEn = "",
     ),
     HIDDEN(
         id = "hidden",
         labelZh = "隐藏",
         labelEn = "Hidden",
-        descZh = "隐藏选台列表右侧节目单（保留台名下当前节目小字与信息卡节目）",
-        descEn = "Hide the drawer EPG column (keeps channel subtitle and info banner EPG)",
+        descZh = "保留频道名下节目小字",
+        descEn = "Keeps channel subtitle",
     );
 
     fun localizedLabel(lang: AppLang): String = if (lang == AppLang.EN) labelEn else labelZh

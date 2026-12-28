@@ -844,16 +844,15 @@
         <div class="toggle-row" style="margin-top:8px">
           <div>
             <div style="font-size:14px;font-weight:600" id="lblEpgEnabled">启用 EPG 节目单</div>
-            <div class="card-hint" id="hintEpgEnabled" style="margin:2px 0 0">关闭后停止后台抓取与解析，并隐藏全部节目单展示</div>
           </div>
           <label class="switch"><input type="checkbox" id="epgEnabled"/><span class="slider"></span></label>
         </div>
         <div class="field" id="drawerEpgModeField">
-          <label for="drawerEpgMode" id="lblDrawerEpgMode">选台列表右侧节目单</label>
+          <label for="drawerEpgMode" id="lblDrawerEpgMode">选台列表节目单</label>
           <select id="drawerEpgMode">
-            <option value="always">默认展开</option>
+            <option value="always">展开</option>
             <option value="on_demand">收起（按右键呼出）</option>
-            <option value="hidden">隐藏（保留台名下节目小字）</option>
+            <option value="hidden">隐藏</option>
           </select>
         </div>
         <div class="field">
@@ -979,8 +978,8 @@
         </div>
         <div class="toggle-row" style="margin-top:8px">
           <div>
-            <div style="font-size:14px;font-weight:600" id="lblRemInvertUpDown">反转上下键换台方向</div>
-            <div class="card-hint" id="hintRemInvertUpDown" style="margin:2px 0 0">开启后全屏按 ↑ 频道号+1、按 ↓ 频道号-1（不影响菜单列表滚动）</div>
+            <div style="font-size:14px;font-weight:600" id="lblRemInvertUpDown">上下键换台反转</div>
+            <div class="card-hint" id="hintRemInvertUpDown" style="margin:2px 0 0">↑ 频道+ · ↓ 频道-</div>
           </div>
           <label class="switch"><input type="checkbox" id="remInvertUpDown"/><span class="slider"></span></label>
         </div>
@@ -1179,11 +1178,10 @@
         bufStbT: "稳", bufStbD: "500ms 抗抖",
         lblAutoPl: "自动更新播放列表",
         lblEpgEnabled: "启用 EPG 节目单",
-        hintEpgEnabled: "关闭后停止后台抓取与解析，并隐藏全部节目单展示",
-        lblDrawerEpgMode: "选台列表右侧节目单",
-        optDrawerEpgAlways: "默认展开",
+        lblDrawerEpgMode: "选台列表节目单",
+        optDrawerEpgAlways: "展开",
         optDrawerEpgOnDemand: "收起（按右键呼出）",
-        optDrawerEpgHidden: "隐藏（保留台名下节目小字）",
+        optDrawerEpgHidden: "隐藏",
         lblAutoEpg: "自动更新 EPG",
         lblEpgOffset: "EPG 节目单时区偏移",
         btnExportDiag: "导出播放诊断日志",
@@ -1208,8 +1206,8 @@
         lblRemUpDown: "全屏上下键",
         optUpDownStep: "上下键直接换台",
         optUpDownDrawer: "上下键呼出频道列表",
-        lblRemInvertUpDown: "反转上下键换台方向",
-        hintRemInvertUpDown: "开启后全屏按 ↑ 频道号+1、按 ↓ 频道号-1（不影响菜单列表滚动）",
+        lblRemInvertUpDown: "上下键换台反转",
+        hintRemInvertUpDown: "↑ 频道+ · ↓ 频道-",
         lblRemOk: "全屏 OK 键",
         optOkConfirm: "打开底部确认信息卡",
         optOkDrawer: "直接打开频道列表",
@@ -1356,11 +1354,10 @@
         bufStbT: "Stable", bufStbD: "500ms Steady",
         lblAutoPl: "Auto-update Playlist",
         lblEpgEnabled: "Enable EPG",
-        hintEpgEnabled: "Stops background fetching and hides all EPG info when off",
-        lblDrawerEpgMode: "Drawer EPG Panel",
-        optDrawerEpgAlways: "Always Expanded",
-        optDrawerEpgOnDemand: "Collapsed (Right to Expand)",
-        optDrawerEpgHidden: "Hidden (Keep Channel Subtitle)",
+        lblDrawerEpgMode: "Drawer EPG",
+        optDrawerEpgAlways: "Expanded",
+        optDrawerEpgOnDemand: "Collapsed (Right to open)",
+        optDrawerEpgHidden: "Hidden",
         lblAutoEpg: "Auto-update EPG",
         lblEpgOffset: "EPG Timezone Offset",
         btnExportDiag: "Export Playback Diagnostics",
@@ -1385,8 +1382,8 @@
         lblRemUpDown: "Full-screen Up / Down",
         optUpDownStep: "Zap previous / next channel",
         optUpDownDrawer: "Open channel drawer",
-        lblRemInvertUpDown: "Invert Up / Down Channel Zap",
-        hintRemInvertUpDown: "Up tunes +1 and Down tunes -1 in fullscreen (menus unchanged)",
+        lblRemInvertUpDown: "Invert Up / Down Zap",
+        hintRemInvertUpDown: "Up: CH+ · Down: CH-",
         lblRemOk: "Full-screen OK",
         optOkConfirm: "Show bottom info card",
         optOkDrawer: "Open channel drawer",
@@ -1516,7 +1513,6 @@
       byId("bufStbT").textContent = L.bufStbT; byId("bufStbD").textContent = L.bufStbD;
       byId("lblAutoPl").textContent = L.lblAutoPl;
       byId("lblEpgEnabled").textContent = L.lblEpgEnabled;
-      byId("hintEpgEnabled").textContent = L.hintEpgEnabled;
       byId("lblDrawerEpgMode").textContent = L.lblDrawerEpgMode;
       byId("drawerEpgMode").options[0].textContent = L.optDrawerEpgAlways;
       byId("drawerEpgMode").options[1].textContent = L.optDrawerEpgOnDemand;
