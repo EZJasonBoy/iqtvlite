@@ -46,6 +46,12 @@ class WebViewTestActivity : ComponentActivity() {
             loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
         }
+        wv.webChromeClient = object : android.webkit.WebChromeClient() {
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                Log.i(TAG, "console: ${m.message()}")
+                return true
+            }
+        }
         wv.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val u = request.url?.toString() ?: return null
@@ -53,12 +59,6 @@ class WebViewTestActivity : ComponentActivity() {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return null
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage): Boolean {
-                Log.i(TAG, "console: ${consoleMessage.message()}")
-                return true
             }
         }
 
