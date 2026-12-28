@@ -18,21 +18,21 @@ enum class DrawerEpgMode(
         id = "always",
         labelZh = "展开",
         labelEn = "Expanded",
-        descZh = "",
-        descEn = "",
+        descZh = "默认",
+        descEn = "Default",
     ),
     ON_DEMAND_RIGHT(
         id = "on_demand",
-        labelZh = "收起（按右键呼出）",
-        labelEn = "Collapsed (Right to open)",
-        descZh = "",
-        descEn = "",
+        labelZh = "收起",
+        labelEn = "Collapsed",
+        descZh = "按右键呼出",
+        descEn = "Press Right to open",
     ),
     HIDDEN(
         id = "hidden",
         labelZh = "隐藏",
         labelEn = "Hidden",
-        descZh = "保留频道名下节目小字",
+        descZh = "保留频道名下节目",
         descEn = "Keeps channel subtitle",
     );
 

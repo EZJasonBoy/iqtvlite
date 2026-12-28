@@ -140,9 +140,9 @@ object AutoUpdateScheduler {
                     onPlaylistResult(appContext, ok)
                     val msg = when {
                         res.totalRemote > 1 && res.succeeded > 0 ->
-                            AppStrings.tr(lang, "已更新 ${res.succeeded}/${res.totalRemote} 个节目列表", "Updated ${res.succeeded}/${res.totalRemote} playlists")
-                        ok -> AppStrings.tr(lang, "播放列表已更新", "Playlist updated")
-                        else -> AppStrings.tr(lang, "播放列表更新失败", "Playlist update failed")
+                            AppStrings.tr(lang, "已更新 ${res.succeeded}/${res.totalRemote} 个播放源", "Updated ${res.succeeded}/${res.totalRemote} playlists")
+                        ok -> AppStrings.tr(lang, "播放源已更新", "Playlist updated")
+                        else -> AppStrings.tr(lang, "播放源更新失败", "Playlist update failed")
                     }
                     _events.tryEmit(msg)
                 }
@@ -152,9 +152,9 @@ object AutoUpdateScheduler {
                     val ok = data?.isNetworkSuccess == true
                     onEpgResult(appContext, ok)
                     _events.tryEmit(
-                        if (ok) AppStrings.tr(lang, "EPG 已更新", "EPG updated")
+                        if (ok) AppStrings.tr(lang, "节目单已更新", "EPG updated")
                         else if (data is EpgLoadResult.Alternate) AppStrings.tr(lang, "正在使用备用节目单", "Using alternate guide")
-                        else AppStrings.tr(lang, "EPG 更新失败", "EPG update failed")
+                        else AppStrings.tr(lang, "节目单更新失败", "EPG update failed")
                     )
                 }
             }

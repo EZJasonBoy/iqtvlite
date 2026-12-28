@@ -177,20 +177,20 @@ fun SettingsDrawer(
         LoadControlTuning.tierLabel(state.playbackBufferMin, lang)
     }
     val infoOkModeLabel = if (state.infoOkMode == InfoCardPolicy.InfoOkMode.DIRECT) {
-        s("直达最近观看", "Direct recent strip")
+        s("直达操作栏", "Direct controls")
     } else {
-        s("两段式", "Two-step")
+        s("先显示信息", "Info first")
     }
 
     val rootSummaries = remember(
         lang,
         state.uiScale,
         playbackBufferLabel,
-        state.homePipEnabled,
+        state.sleepTimerRemainingLabel,
         state.sources,
+        state.activeSourceId,
         state.epgEnabled,
         state.drawerEpgMode,
-        state.epgRetentionDays,
         state.uiTransparencyPct,
         state.rebuildOn4kZap,
         state.zapPreconnectEnabled,
@@ -210,21 +210,25 @@ fun SettingsDrawer(
             is InlineUpdateState.Downloading -> s("正在下载 ${u.info.latestTag}… ${u.progress}%", "Downloading ${u.info.latestTag}… ${u.progress}%")
             else -> SettingsSummary.about(BuildConfig.VERSION_NAME, lang)
         }
+        val activeSourceName = state.sources.firstOrNull { it.id == state.activeSourceId }?.name
+            ?: state.sources.firstOrNull()?.name
+        val playlistsSummary = when {
+            activeSourceName.isNullOrBlank() -> s("未配置", "Not configured")
+            state.sources.size > 1 -> s("$activeSourceName · 共 ${state.sources.size} 个", "$activeSourceName · ${state.sources.size}")
+            else -> "$activeSourceName · ${state.autoUpdatePlaylist.localizedLabel(lang)}"
+        }
         mapOf(
             SettingsPage.GENERAL to SettingsSummary.clamp(
-                if (state.homePipEnabled) s("主页画中画 · WebUI 备份", "Home PiP · WebUI Backup")
-                else s("启动与请求头", "Startup & Headers")
+                state.sleepTimerRemainingLabel.ifBlank {
+                    s("启动 · 网络 · 备份", "Startup · Network · Backup")
+                }
             ),
-            SettingsPage.PLAYLISTS to SettingsSummary.clamp(
-                "${state.sources.count { it.enabled }}/${state.sources.size} · ${state.autoUpdatePlaylist.localizedLabel(lang)}"
-            ),
+            SettingsPage.PLAYLISTS to SettingsSummary.clamp(playlistsSummary),
             SettingsPage.EPG to SettingsSummary.clamp(
                 if (!state.epgEnabled) {
                     s("已关闭", "Off")
-                } else if (state.drawerEpgMode != DrawerEpgMode.ALWAYS_SHOW) {
-                    "${state.drawerEpgMode.localizedLabel(lang)} · ${state.autoUpdateEpg.localizedLabel(lang)}"
                 } else {
-                    s("保留 ${state.epgRetentionDays} 天 · ${state.autoUpdateEpg.localizedLabel(lang)}", "Keep ${state.epgRetentionDays}d · ${state.autoUpdateEpg.localizedLabel(lang)}")
+                    "${state.drawerEpgMode.localizedLabel(lang)} · ${state.autoUpdateEpg.localizedLabel(lang)}"
                 }
             ),
             SettingsPage.APPEARANCE to SettingsSummary.clamp(
@@ -236,8 +240,8 @@ fun SettingsDrawer(
                 lang = lang,
             ),
             SettingsPage.REMOTE to SettingsSummary.remote(
-                if (state.remoteInvertUpDown) {
-                    s("${remoteUpDownHabit.localizedLabel(lang)} · 反转", "${remoteUpDownHabit.localizedLabel(lang)} · Inverted")
+                if (state.remoteInvertUpDown && remoteUpDownHabit == RemoteHabits.UpDown.CHANNEL_STEP) {
+                    s("${remoteUpDownHabit.localizedLabel(lang)}(反转)", "${remoteUpDownHabit.localizedLabel(lang)} (Inv)")
                 } else {
                     remoteUpDownHabit.localizedLabel(lang)
                 },
@@ -683,7 +687,7 @@ private fun SettingsGeneralPage(
     val globalHeadersSummary = if (customHeadersCount > 0) {
         t("已配置 $customHeadersCount 条", "$customHeadersCount configured")
     } else {
-        t("未配置（支持手动输入或扫码）", "None (Manual or Scan QR)")
+        t("未配置", "None")
     }
     Column(modifier = Modifier.fillMaxSize()) {
         SettingsPageHeader(SettingsPage.GENERAL, lang, textScale)
@@ -694,9 +698,9 @@ private fun SettingsGeneralPage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("启动与系统", "Startup & System"))
+            SettingsGroupHeader(t("启动与退出", "Startup & Exit"))
             SettingsToggleRow(
-                title = t("开机时自动启动", "Auto-start on boot"),
+                title = t("开机自启", "Auto-start on boot"),
                 checked = autoStartOnBoot,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_auto_start"),
@@ -706,7 +710,7 @@ private fun SettingsGeneralPage(
             )
             RowGap()
             SettingsToggleRow(
-                title = t("启动后打开上次观看频道", "Turn on last channel on start"),
+                title = t("启动恢复上次频道", "Resume last channel"),
                 checked = resumeLastChannel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_resume_last"),
@@ -716,7 +720,7 @@ private fun SettingsGeneralPage(
             )
             RowGap()
             SettingsToggleRow(
-                title = t("按主页键切换到“画中画”模式", "Switch to PiP on Home key"),
+                title = t("按主页键进入画中画", "PiP on Home key"),
                 checked = homePipEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_home_pip"),
@@ -726,7 +730,7 @@ private fun SettingsGeneralPage(
             )
             RowGap()
             SettingsToggleRow(
-                title = t("双击返回键退出", "Confirm exit by second Back"),
+                title = t("双击返回键退出", "Double Back to exit"),
                 checked = doubleBackExitEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_double_back_exit"),
@@ -736,7 +740,7 @@ private fun SettingsGeneralPage(
             )
             RowGap()
             SettingsChoiceRow(
-                title = t("定时休眠关闭", "Sleep Timer"),
+                title = t("定时关闭", "Sleep Timer"),
                 value = sleepTimerLabel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_sleep_timer"),
@@ -744,9 +748,9 @@ private fun SettingsGeneralPage(
                 onFocused = onFocused,
                 onClick = onOpenSleepTimerPicker,
             )
-        SettingsGroupHeader(t("网络与备份", "Network & Backup"))
+        SettingsGroupHeader(t("网络与配置", "Network & Setup"))
         SettingsChoiceRow(
-            title = t("网络协议优先级", "IP Protocol Priority"),
+            title = t("网络协议", "IP Protocol"),
             value = ipStackPreference.shortLabel(lang),
             textScale = textScale,
             focusRequester = requesterOf("settings_ip_stack"),
@@ -756,7 +760,7 @@ private fun SettingsGeneralPage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("加密 DNS (DoH)", "Encrypted DNS (DoH)"),
+            title = t("安全 DNS", "Encrypted DNS"),
             value = dnsMode.shortLabel(lang),
             textScale = textScale,
             focusRequester = requesterOf("settings_dns_mode"),
@@ -766,7 +770,7 @@ private fun SettingsGeneralPage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("User-Agent 设置", "User-Agent"),
+            title = "User-Agent",
             value = globalUaSummary,
             textScale = textScale,
             focusRequester = requesterOf("settings_global_ua"),
@@ -776,7 +780,7 @@ private fun SettingsGeneralPage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("其他 Header 设置", "Custom Headers"),
+            title = t("自定义请求头", "Custom Headers"),
             value = globalHeadersSummary,
             textScale = textScale,
             focusRequester = requesterOf("settings_global_headers"),
@@ -786,8 +790,8 @@ private fun SettingsGeneralPage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("手机扫码管理与备份", "Phone QR Setup & Backup"),
-            value = t("手机扫码管理播放源与备份恢复", "Manage playlists & backup via phone"),
+            title = t("手机扫码配置", "Phone QR Setup"),
+            value = t("管理播放源 · 遥控 · 备份", "Sources · Remote · Backup"),
             textScale = textScale,
             focusRequester = requesterOf("settings_source_config"),
             tag = "settings_source_config",
@@ -796,8 +800,8 @@ private fun SettingsGeneralPage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("还原默认设置", "Restore Default Settings"),
-            value = t("恢复出厂设置，保留节目列表与收藏", "Reset preferences while keeping playlists & favorites"),
+            title = t("还原默认设置", "Restore Defaults"),
+            value = t("保留播放源与收藏", "Keeps playlists & favorites"),
             textScale = textScale,
             focusRequester = requesterOf("settings_reset_defaults"),
             tag = "settings_reset_defaults",
@@ -828,9 +832,8 @@ private fun SettingsPlaylistsPage(
     fun t(zh: String, en: String) = if (lang == AppLang.EN) en else zh
     val activeSourceName = sources.firstOrNull { it.id == activeSourceId }?.name
         ?: sources.firstOrNull()?.name ?: t("未配置", "Not configured")
-    val visibleCount = sources.count { it.enabled }
     val sourceManageSummary = if (sources.size > 1) {
-        t("$activeSourceName · 显示 $visibleCount/${sources.size}", "$activeSourceName · $visibleCount/${sources.size} shown")
+        t("$activeSourceName · 共 ${sources.size} 个", "$activeSourceName · ${sources.size}")
     } else {
         activeSourceName
     }
@@ -843,9 +846,9 @@ private fun SettingsPlaylistsPage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("当前节目列表", "Playlists"))
+            SettingsGroupHeader(t("源与分组", "Sources & Groups"))
         SettingsChoiceRow(
-            title = t("节目列表管理", "Manage Playlists"),
+            title = t("管理播放源", "Manage Playlists"),
             value = sourceManageSummary,
             textScale = textScale,
             focusRequester = requesterOf("settings_source_manage"),
@@ -856,7 +859,7 @@ private fun SettingsPlaylistsPage(
         RowGap()
         SettingsChoiceRow(
             title = t("频道分组管理", "Channel Groups"),
-            value = t("设置分组排列顺序与显示状态", "Adjust group order and visibility"),
+            value = t("排序与隐藏", "Order & visibility"),
             textScale = textScale,
             focusRequester = requesterOf("settings_group_manage"),
             tag = "settings_group_manage",
@@ -865,7 +868,7 @@ private fun SettingsPlaylistsPage(
         )
         SettingsGroupHeader(t("更新与记录", "Updates & History"))
         SettingsItem(
-            text = t("立即更新所有节目列表", "Update All Playlists"),
+            text = t("立即更新全部播放源", "Update All Playlists"),
             textScale = textScale,
             focusRequester = requesterOf("settings_refresh_playlist"),
             tag = "settings_refresh_playlist",
@@ -874,7 +877,7 @@ private fun SettingsPlaylistsPage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("自动更新节目列表", "Auto-update Playlists"),
+            title = t("自动更新", "Auto-update"),
             value = autoUpdatePlaylistLabel,
             textScale = textScale,
             focusRequester = requesterOf("settings_auto_playlist"),
@@ -927,9 +930,9 @@ private fun SettingsEpgPage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("节目单", "EPG"))
+            SettingsGroupHeader(t("显示", "Display"))
             SettingsToggleRow(
-                title = t("启用 EPG 节目单", "Enable EPG"),
+                title = t("启用节目单", "Enable EPG"),
                 checked = epgEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_epg_enabled"),
@@ -940,7 +943,7 @@ private fun SettingsEpgPage(
             if (epgEnabled) {
                 RowGap()
                 SettingsChoiceRow(
-                    title = t("选台列表节目单", "Drawer EPG"),
+                    title = t("右侧节目单", "Right EPG Panel"),
                     value = drawerEpgMode.localizedLabel(lang),
                     textScale = textScale,
                     focusRequester = requesterOf("settings_drawer_epg_mode"),
@@ -948,9 +951,9 @@ private fun SettingsEpgPage(
                     onFocused = onFocused,
                     onClick = onOpenDrawerEpgModePicker,
                 )
-                SettingsGroupHeader(t("节目预告策略", "EPG Schedule & Retention"))
+                SettingsGroupHeader(t("更新与校时", "Updates & Time"))
                 SettingsChoiceRow(
-                    title = t("保存之前节目预告的天数", "Past Days to Keep EPG"),
+                    title = t("保留历史天数", "Keep Past Days"),
                     value = t("$epgRetentionDays 天", "$epgRetentionDays days"),
                     textScale = textScale,
                     focusRequester = requesterOf("settings_epg_retention"),
@@ -960,7 +963,7 @@ private fun SettingsEpgPage(
                 )
                 RowGap()
                 SettingsChoiceRow(
-                    title = t("更新频率", "Update Interval"),
+                    title = t("自动更新", "Auto-update"),
                     value = autoUpdateEpgLabel,
                     textScale = textScale,
                     focusRequester = requesterOf("settings_auto_epg"),
@@ -970,7 +973,7 @@ private fun SettingsEpgPage(
                 )
                 RowGap()
                 SettingsChoiceRow(
-                    title = t("EPG 时区偏移", "EPG Timezone Offset"),
+                    title = t("时间偏移", "Time Offset"),
                     value = formatEpgOffsetLabel(epgOffsetMinutes, lang),
                     textScale = textScale,
                     focusRequester = requesterOf("settings_epg_offset"),
@@ -980,7 +983,7 @@ private fun SettingsEpgPage(
                 )
                 RowGap()
                 SettingsToggleRow(
-                    title = t("节目列表更改时更新", "Update on playlist change"),
+                    title = t("换源时自动更新", "Update on playlist change"),
                     checked = epgUpdateOnPlaylistChange,
                     textScale = textScale,
                     focusRequester = requesterOf("settings_epg_on_playlist_change"),
@@ -988,9 +991,9 @@ private fun SettingsEpgPage(
                     onFocused = onFocused,
                     onClick = { onToggleEpgOnPlaylistChange(!epgUpdateOnPlaylistChange) },
                 )
-                SettingsGroupHeader(t("手动更新", "Manual Update"))
+                RowGap()
                 SettingsItem(
-                    text = t("立即更新节目预告", "Update EPG Now"),
+                    text = t("立即更新节目单", "Update EPG Now"),
                     textScale = textScale,
                     focusRequester = requesterOf("settings_refresh_epg"),
                     tag = "settings_refresh_epg",
@@ -1047,7 +1050,7 @@ private fun SettingsAppearancePage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("语言与界面", "Language & UI"))
+            SettingsGroupHeader(t("界面", "Interface"))
         SettingsChoiceRow(
             title = "语言 / Language",
             value = lang.nativeName,
@@ -1069,7 +1072,7 @@ private fun SettingsAppearancePage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("用户界面透明度", "UI Transparency"),
+            title = t("界面透明度", "UI Transparency"),
             value = "$uiTransparencyPct%",
             textScale = textScale,
             focusRequester = requesterOf("settings_ui_transparency"),
@@ -1077,9 +1080,9 @@ private fun SettingsAppearancePage(
             onFocused = onFocused,
             onClick = onOpenTransparencyPicker,
         )
-        SettingsGroupHeader(t("播放器与信息面板", "Player & Info Panel"))
+        SettingsGroupHeader(t("信息卡与显示", "Info Card & Display"))
         SettingsChoiceRow(
-            title = t("信息面板消失时间", "Info Panel Timeout"),
+            title = t("信息卡显示时长", "Info Card Timeout"),
             value = t("${infoPanelTimeoutSec} 秒", "${infoPanelTimeoutSec}s"),
             textScale = textScale,
             focusRequester = requesterOf("settings_info_panel_timeout"),
@@ -1089,7 +1092,7 @@ private fun SettingsAppearancePage(
         )
         RowGap()
         SettingsToggleRow(
-            title = t("换台显示信息面板", "Show info panel on zap"),
+            title = t("换台显示信息卡", "Show info card on zap"),
             checked = showInfoOnZap,
             textScale = textScale,
             focusRequester = requesterOf("settings_show_info_on_zap"),
@@ -1099,7 +1102,7 @@ private fun SettingsAppearancePage(
         )
         RowGap()
         SettingsToggleRow(
-            title = t("播放器时钟显示", "Show clock in player"),
+            title = t("显示时钟", "Show clock"),
             checked = showClockInPlayer,
             textScale = textScale,
             focusRequester = requesterOf("settings_show_clock"),
@@ -1119,7 +1122,7 @@ private fun SettingsAppearancePage(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("信息卡 OK 行为", "Info Card OK Action"),
+            title = t("信息卡 OK 键", "Info Card OK Key"),
             value = infoOkModeLabel,
             textScale = textScale,
             focusRequester = requesterOf("settings_info_ok_mode"),
@@ -1127,9 +1130,9 @@ private fun SettingsAppearancePage(
             onFocused = onFocused,
             onClick = onOpenInfoOkPicker,
         )
-        SettingsGroupHeader(t("频道组与台标", "Groups & Logos"))
+        SettingsGroupHeader(t("分组与台标", "Groups & Logos"))
         SettingsToggleRow(
-            title = t("显示“收藏夹”分组", "Show Favorites group"),
+            title = t("显示「收藏夹」分组", "Show Favorites group"),
             checked = showFavoritesGroup,
             textScale = textScale,
             focusRequester = requesterOf("settings_show_favorites_group"),
@@ -1139,7 +1142,7 @@ private fun SettingsAppearancePage(
         )
         RowGap()
         SettingsToggleRow(
-            title = t("显示“全部频道”分组", "Show All Channels group"),
+            title = t("显示「全部」分组", "Show All Channels group"),
             checked = showAllChannelsGroup,
             textScale = textScale,
             focusRequester = requesterOf("settings_show_all_group"),
@@ -1150,7 +1153,7 @@ private fun SettingsAppearancePage(
         RowGap()
         SettingsToggleRow(
             tag = "settings_logo_prefetch",
-            title = t("台标预取", "Logo Prefetch"),
+            title = t("台标预加载", "Logo Prefetch"),
             checked = logoPrefetchEnabled,
             textScale = textScale,
             focusRequester = requesterOf("settings_logo_prefetch"),
@@ -1160,7 +1163,7 @@ private fun SettingsAppearancePage(
         RowGap()
         SettingsToggleRow(
             tag = "settings_logo_load",
-            title = t("台标显示", "Show Logos"),
+            title = t("显示台标", "Show Logos"),
             checked = logoLoadEnabled,
             textScale = textScale,
             focusRequester = requesterOf("settings_logo_load"),
@@ -1262,9 +1265,9 @@ private fun SettingsPlaybackPage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("解码与缓冲", "Decoder & Buffer"))
+            SettingsGroupHeader(t("画面与解码", "Video & Decoder"))
             SettingsChoiceRow(
-                title = t("默认画面比例", "Default Aspect Ratio"),
+                title = t("画面比例", "Aspect Ratio"),
                 value = videoAspectMode.localizedLabel(lang),
                 textScale = textScale,
                 focusRequester = requesterOf("settings_playback_aspect"),
@@ -1274,7 +1277,7 @@ private fun SettingsPlaybackPage(
             )
             RowGap()
             SettingsChoiceRow(
-                title = t("缓冲大小", "Buffer Size"),
+                title = t("起播缓冲", "Playback Buffer"),
                 value = bufferLabel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_playback_buffer"),
@@ -1284,7 +1287,7 @@ private fun SettingsPlaybackPage(
             )
             RowGap()
             SettingsChoiceRow(
-                title = t("视频解码器", "Video Decoder"),
+                title = t("视频解码", "Video Decoder"),
                 value = decoderLabel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_video_decoder"),
@@ -1294,7 +1297,7 @@ private fun SettingsPlaybackPage(
             )
             RowGap()
             SettingsChoiceRow(
-                title = if (currentChannelTitle.isNotBlank()) t("本频道解码：$currentChannelTitle", "Channel Decoder: $currentChannelTitle") else t("当前频道解码覆盖", "Channel Decoder Override"),
+                title = if (currentChannelTitle.isNotBlank()) t("本台解码：$currentChannelTitle", "Channel Decoder: $currentChannelTitle") else t("当前频道解码", "Channel Decoder"),
                 value = chDecLabel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_channel_decoder_override"),
@@ -1305,7 +1308,7 @@ private fun SettingsPlaybackPage(
             RowGap()
             SettingsToggleRow(
                 title = t("自动帧率匹配 (AFR)", "Auto Frame Rate (AFR)"),
-                subtitle = t("遵循系统帧率匹配设置，非无缝切换可能短暂黑屏", "Respects system matching settings. Non-seamless switches may briefly blank the screen"),
+                subtitle = t("切换时可能短暂黑屏", "May briefly blank screen"),
                 checked = autoFrameRateEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_auto_frame_rate"),
@@ -1316,7 +1319,7 @@ private fun SettingsPlaybackPage(
             RowGap()
             SettingsToggleRow(
                 title = t("4K 切台防花屏", "4K Anti-Artifacting"),
-                subtitle = t("仅在切换 4K 频道出现花屏或绿屏时开启", "Turn on only if switching 4K channels causes visual artifacts"),
+                subtitle = t("仅 4K 切台花屏时开启", "Enable only on 4K artifacts"),
                 checked = rebuildOn4kZap,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_rebuild_4k_zap"),
@@ -1324,7 +1327,7 @@ private fun SettingsPlaybackPage(
                 onFocused = onFocused,
                 onClick = { onToggleRebuild4kZap(!rebuildOn4kZap) },
             )
-            SettingsGroupHeader(t("音轨与字幕", "Audio & Subtitles"))
+            SettingsGroupHeader(t("音频与字幕", "Audio & Subtitles"))
             SettingsToggleRow(
                 title = t("默认加载字幕", "Auto-load subtitles"),
                 checked = defaultSubtitlesEnabled,
@@ -1358,7 +1361,7 @@ private fun SettingsPlaybackPage(
             }
             RowGap()
             SettingsChoiceRow(
-                title = t("音频直通 (Passthrough)", "Audio Passthrough"),
+                title = t("音频直通", "Audio Passthrough"),
                 value = audioPassthroughMode.localizedLabel(lang),
                 textScale = textScale,
                 focusRequester = requesterOf("settings_audio_passthrough"),
@@ -1407,10 +1410,10 @@ private fun SettingsPlaybackPage(
                     onClick = onQualityMenuClick,
                 )
             }
-            SettingsGroupHeader(t("高级优化", "Advanced"))
+            SettingsGroupHeader(t("高级", "Advanced"))
             SettingsToggleRow(
                 title = t("预连接相邻频道", "Neighbour Preconnect"),
-                subtitle = t("提前连接上下台加快换台，限流源建议关闭", "Pre-connects adjacent channels for faster zapping; keep off on strict servers"),
+                subtitle = t("加快换台，限流源建议关闭", "Faster zapping; off on strict servers"),
                 checked = zapPreconnectEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_zap_preconnect"),
@@ -1421,7 +1424,7 @@ private fun SettingsPlaybackPage(
             RowGap()
             SettingsToggleRow(
                 title = t("组播预热", "Multicast Prewarm"),
-                subtitle = t("仅家庭宽带内网组播源需要，普通网络请保持关闭", "Only for home ISP multicast streams; keep off for normal internet sources"),
+                subtitle = t("仅内网组播源使用", "Home ISP multicast only"),
                 checked = multicastPrewarmEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_multicast_prewarm"),
@@ -1441,7 +1444,7 @@ private fun SettingsPlaybackPage(
             )
             RowGap()
             SettingsToggleRow(
-                title = t("实时性能浮层 (HUD)", "Performance HUD Overlay"),
+                title = t("性能监控浮层", "Performance HUD"),
                 checked = perfHudEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_perf_hud"),
@@ -1451,7 +1454,7 @@ private fun SettingsPlaybackPage(
             )
             RowGap()
             SettingsItem(
-                text = t("实时码流诊断与日志", "Live Stream Diagnostics"),
+                text = t("码流诊断", "Stream Diagnostics"),
                 textScale = textScale,
                 focusRequester = requesterOf("settings_stream_diag"),
                 tag = "settings_stream_diag",
@@ -1494,9 +1497,9 @@ private fun SettingsRemotePage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("快捷预设与通用按键", "Quick Presets"))
+            SettingsGroupHeader(t("常用设置", "Quick Settings"))
             SettingsChoiceRow(
-                title = t("上下键预设", "Up / Down Preset"),
+                title = t("上下键", "Up / Down Keys"),
                 value = upDownLabel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_remote_updown"),
@@ -1521,7 +1524,7 @@ private fun SettingsRemotePage(
             )
             RowGap()
             SettingsChoiceRow(
-                title = t("OK 键预设", "OK Key Preset"),
+                title = t("OK 键", "OK Key"),
                 value = okLabel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_remote_ok"),
@@ -1531,7 +1534,7 @@ private fun SettingsRemotePage(
             )
             RowGap()
             SettingsChoiceRow(
-                title = t("数字键行为", "Numeric Keys"),
+                title = t("数字键", "Numeric Keys"),
                 value = digitsLabel,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_remote_digits"),
@@ -1541,7 +1544,7 @@ private fun SettingsRemotePage(
             )
             RowGap()
             SettingsToggleRow(
-                title = t("遥控器频道 +/- 键", "Remote Channel +/- Keys"),
+                title = t("遥控器频道 +/- 键", "Channel +/- Keys"),
                 checked = channelKeysEnabled,
                 textScale = textScale,
                 focusRequester = requesterOf("settings_remote_channel_keys"),
@@ -1550,7 +1553,7 @@ private fun SettingsRemotePage(
                 onClick = onToggleChannelKeys,
             )
 
-            SettingsGroupHeader(t("功能按键指定", "Key Assignments"))
+            SettingsGroupHeader(t("按键自定义", "Key Bindings"))
             for (action in RemoteBindings.CONFIGURABLE_ACTIONS) {
                 val binding = bindings.firstOrNull { it.action == action }
                 val shortStr = RemoteBindings.bindingSummary(binding, false, lang)
@@ -1574,21 +1577,21 @@ private fun SettingsRemotePage(
             }
 
             SettingsItem(
-                text = t("恢复默认遥控配置", "Restore Default Remote Settings"),
-                textScale = textScale,
-                focusRequester = requesterOf("settings_remote_reset"),
-                tag = "settings_remote_reset",
-                onFocused = onFocused,
-                onClick = onResetBindings,
-            )
-            RowGap()
-            SettingsItem(
-                text = t("重置全部自定义映射", "Reset Custom Key Bindings"),
+                text = t("重置自定义按键", "Reset Custom Keys"),
                 textScale = textScale,
                 focusRequester = requesterOf("settings_remote_bindings_reset"),
                 tag = "settings_remote_bindings_reset",
                 onFocused = onFocused,
                 onClick = onResetCustomBindings,
+            )
+            RowGap()
+            SettingsItem(
+                text = t("恢复全部默认", "Restore All Defaults"),
+                textScale = textScale,
+                focusRequester = requesterOf("settings_remote_reset"),
+                tag = "settings_remote_reset",
+                onFocused = onFocused,
+                onClick = onResetBindings,
             )
         }
     }
@@ -1638,7 +1641,6 @@ private fun SettingsAboutPage(
                 onFocused = onFocused,
                 onClick = { onToggleAutoCheckUpdate(!autoCheckUpdate) },
             )
-            HelpText(t("开启后每次打开应用会自动在后台检查 GitHub 新版本。", "Checks GitHub Releases automatically when launching the app."))
             RowGap()
 
         val primaryLabel: String

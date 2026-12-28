@@ -42,9 +42,9 @@ enum class UiScalePreset(
     val textScale: Float,
     val logoScale: Float,
 ) {
-    SMALL("small", "小", "Small", "紧凑排布，单屏展示更多频道与节目", "Compact layout fitting more channels & programs", 0.88f, 0.84f),
-    MEDIUM("medium", "中", "Medium", "默认推荐，兼顾清晰度与信息密度", "Recommended balance of clarity and density", 1.00f, 1.00f),
-    LARGE("large", "大", "Large", "大字与大台标，客厅远距观看更省力", "Larger text and channel logos for comfortable distance viewing", 1.15f, 1.18f);
+    SMALL("small", "小", "Small", "紧凑", "Compact", 0.88f, 0.84f),
+    MEDIUM("medium", "中", "Medium", "默认", "Default", 1.00f, 1.00f),
+    LARGE("large", "大", "Large", "醒目", "Large", 1.15f, 1.18f);
 
     fun localizedLabel(lang: AppLang): String = if (lang == AppLang.EN) labelEn else label
     fun localizedDescription(lang: AppLang): String = if (lang == AppLang.EN) descriptionEn else description

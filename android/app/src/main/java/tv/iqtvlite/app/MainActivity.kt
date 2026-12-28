@@ -127,7 +127,7 @@ fun MainScreen() {
         val trimmedUrl = url.trim()
         val trimmedEpg = requestedEpg.trim()
         if (trimmedUrl.isBlank()) {
-            Toast.makeText(context, AppStrings.tr("请输入直播源地址", "Please enter playlist URL"), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, AppStrings.tr("请输入播放源地址", "Please enter playlist URL"), Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -157,7 +157,7 @@ fun MainScreen() {
             try {
                 val expectedVersion = SourceStore.beginChange(context)
                 if (generation != requestGeneration) return@launch
-                if (save) Toast.makeText(context, AppStrings.tr("正在加载直播源...", "Loading playlist..."), Toast.LENGTH_SHORT).show()
+                if (save) Toast.makeText(context, AppStrings.tr("正在加载播放源...", "Loading playlist..."), Toast.LENGTH_SHORT).show()
                 val content = if (PlaylistSources.isLocalSourceUrl(trimmedUrl)) {
                     withContext(Dispatchers.IO) {
                         PlaylistCache.read(context, PlaylistCache.fileNameForSource(trimmedUrl))
@@ -213,7 +213,7 @@ fun MainScreen() {
             } catch (e: Exception) {
                 if (generation == requestGeneration) {
                     statusBanner = AppStrings.tr("加载失败：", "Load failed: ") + (e.message ?: AppStrings.tr("请检查网络或源地址", "Check network or URL"))
-                    Toast.makeText(context, AppStrings.tr("加载直播源失败", "Failed to load playlist"), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, AppStrings.tr("加载播放源失败", "Failed to load playlist"), Toast.LENGTH_SHORT).show()
                 }
             } finally {
                 if (generation == requestGeneration) {
@@ -326,7 +326,7 @@ fun MainScreen() {
                     color = TvDesignTokens.TextPrimary,
                 )
                 Text(
-                    text = tr("扫码或输入直播源后即可开始观看", "Scan QR code or enter a playlist URL to start watching"),
+                    text = tr("扫码或输入播放源即可开始观看", "Scan QR code or enter a playlist URL to start watching"),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
                     color = TvDesignTokens.TextMuted,
                 )
@@ -479,8 +479,8 @@ fun MainScreen() {
 
                     Text(
                         text = tr(
-                            "填写 M3U / TXT 直播源地址即可开播；进入播放器后可在「设置 → 通用」随时扫码管理多源与备份。",
-                            "Enter any M3U or TXT playlist URL to begin. You can manage multi-source lists and backups anytime in Settings → General.",
+                            "填写 M3U / TXT 地址即可开播；之后可在「设置 → 播放源」随时扫码管理。",
+                            "Enter any M3U or TXT playlist URL to begin. You can manage sources anytime in Settings → Playlists.",
                         ),
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = 12.5.sp,
@@ -494,7 +494,7 @@ fun MainScreen() {
                     SourceInputField(
                         value = liveSource,
                         onValueChange = { liveSource = it },
-                        label = tr("直播源地址（M3U / TXT）", "Playlist URL (M3U / TXT)"),
+                        label = tr("播放源地址（M3U / TXT）", "Playlist URL (M3U / TXT)"),
                         enabled = !isLoading,
                     )
 
@@ -503,7 +503,7 @@ fun MainScreen() {
                     SourceInputField(
                         value = epgSource,
                         onValueChange = { epgSource = it },
-                        label = tr("EPG 节目单地址（可选，留空自动识别 x-tvg-url）", "EPG XMLTV URL (optional, auto-detected)"),
+                        label = tr("节目单地址（可选，留空自动识别）", "EPG URL (optional, auto-detected)"),
                         enabled = !isLoading,
                     )
                 }

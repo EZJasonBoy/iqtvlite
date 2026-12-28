@@ -242,11 +242,11 @@ internal data class UaPreset(
 )
 
 internal val GLOBAL_UA_PRESETS: List<UaPreset> = listOf(
-    UaPreset("auto", "自动", "Auto", "跟随直播源配置，未指定时自动匹配通用标识", "Follows playlist setting when present"),
-    UaPreset("VLC/3.0.20 LibVLC/3.0.20", "VLC 播放器", "VLC Player", "兼容绝大多数常规直播源", "Compatible with most standard streams"),
-    UaPreset("aliplayer", "阿里云播放器", "Aliplayer", "适合部分需专用播放器标识的直播源", "For streams requiring aliplayer"),
-    UaPreset("AptvPlayer/1.4.2", "APTV 播放器", "APTV Player", "AptvPlayer/1.4.2", "AptvPlayer/1.4.2"),
-    UaPreset("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "Chrome 浏览器", "Chrome Browser", "适合校验浏览器访问的直链", "For streams requiring a browser User-Agent"),
+    UaPreset("auto", "自动", "Auto", "默认", "Default"),
+    UaPreset("VLC/3.0.20 LibVLC/3.0.20", "VLC", "VLC", "VLC/3.0.20", "VLC/3.0.20"),
+    UaPreset("aliplayer", "Aliplayer", "Aliplayer", "aliplayer", "aliplayer"),
+    UaPreset("AptvPlayer/1.4.2", "APTV", "APTV", "AptvPlayer/1.4.2", "AptvPlayer/1.4.2"),
+    UaPreset("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36", "Chrome", "Chrome", "桌面浏览器", "Desktop browser"),
 )
 
 

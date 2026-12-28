@@ -29,7 +29,7 @@ internal object PlayerSettingsOps {
         val target = sources.firstOrNull { it.id == id } ?: return
         val visibleCount = sources.count { it.enabled }
         if (target.enabled && visibleCount <= 1) {
-            notify(AppStrings.tr(appLanguage, "至少保留 1 个在选台列表显示的播放源", "Keep at least 1 visible source"))
+            notify(AppStrings.tr(appLanguage, "至少保留 1 个在频道列表显示的播放源", "Keep at least 1 visible source"))
             return
         }
         scope.launch {
@@ -44,9 +44,9 @@ internal object PlayerSettingsOps {
             onSourcesUpdated(Prefs.getSources(context))
             notify(
                 if (nowEnabled) {
-                    AppStrings.tr(appLanguage, "已在选台列表显示「${target.name}」", "Showing \"${target.name}\" in drawer")
+                    AppStrings.tr(appLanguage, "已在频道列表显示「${target.name}」", "Showing \"${target.name}\" in channel list")
                 } else {
-                    AppStrings.tr(appLanguage, "已在选台列表隐藏「${target.name}」", "Hidden \"${target.name}\" in drawer")
+                    AppStrings.tr(appLanguage, "已在频道列表隐藏「${target.name}」", "Hidden \"${target.name}\" in channel list")
                 },
             )
         }

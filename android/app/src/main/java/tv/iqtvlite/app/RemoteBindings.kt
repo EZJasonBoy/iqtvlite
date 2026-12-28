@@ -13,14 +13,14 @@ package tv.iqtvlite.app
  * - 未知/损坏的序列化串 → [DEFAULT]，不崩。
  */
 enum class RemoteAction(val label: String, val labelEn: String) {
-    CHANNEL_UP("上一个频道", "Previous channel"),
-    CHANNEL_DOWN("下一个频道", "Next channel"),
+    CHANNEL_UP("向上换台", "Channel up"),
+    CHANNEL_DOWN("向下换台", "Channel down"),
     OPEN_DRAWER("打开频道列表", "Open channel list"),
     OPEN_SEARCH("搜索频道", "Search channels"),
     OPEN_SETTINGS("打开设置", "Open settings"),
     SHOW_INFO("显示信息卡", "Show info card"),
     RECENT_CHANNELS("最近观看", "Recent channels"),
-    LAST_CHANNEL("切换上一频道", "Last watched channel"),
+    LAST_CHANNEL("返回上次频道", "Last channel"),
     RETURN_LIVE("返回直播", "Return to live"),
     SEEK_BACK("快退", "Seek back"),
     SEEK_FORWARD("快进", "Seek forward"),
@@ -442,9 +442,9 @@ object RemoteBindings {
         val isChStep = bindings.firstOrNull { it.action == RemoteAction.CHANNEL_UP }?.shortPressKeycodes?.contains(KEY_DPAD_UP) == true
         val isInfoOk = bindings.firstOrNull { it.action == RemoteAction.SHOW_INFO }?.shortPressKeycodes?.contains(KEY_DPAD_CENTER) == true
         return if (lang == AppLang.EN) {
-            (if (isChStep) "Zap" else "Drawer") to (if (isInfoOk) "Info card" else "Drawer")
+            (if (isChStep) "Zap" else "Channels") to (if (isInfoOk) "Info card" else "Channels")
         } else {
-            (if (isChStep) "换台" else "呼出频道列表") to (if (isInfoOk) "显示信息卡" else "打开频道列表")
+            (if (isChStep) "换台" else "打开频道列表") to (if (isInfoOk) "显示信息卡" else "打开频道列表")
         }
     }
 
@@ -484,7 +484,7 @@ object RemoteBindings {
         else b.copy(shortPressKeycodes = emptySet())
     }
 
-    /** 按键的人类可读摘要（用于设置行显示），例如 `↑ / 166 / 92`。 */
+    /** 按键的人类可读摘要（用于设置行显示），例如 `↑ / PgUp / CH+`。 */
     fun keyLabel(keycode: Int, lang: AppLang = AppLang.ZH): String = when (keycode) {
         KEY_DPAD_UP -> "↑"
         KEY_DPAD_DOWN -> "↓"
@@ -494,11 +494,24 @@ object RemoteBindings {
         KEY_ENTER, KEY_NUMPAD_ENTER -> "Enter"
         KEY_BACK -> "Back"
         KEY_MENU -> if (lang == AppLang.EN) "Menu" else "菜单"
-        KEY_CHANNEL_UP -> "166"
-        KEY_CHANNEL_DOWN -> "167"
-        KEY_PAGE_UP -> "92"
-        KEY_PAGE_DOWN -> "93"
-        KEY_LAST_CHANNEL -> if (lang == AppLang.EN) "Prev" else "切换上一频道"
+        KEY_SEARCH -> if (lang == AppLang.EN) "Search" else "搜索键"
+        KEY_CHANNEL_UP -> "CH+"
+        KEY_CHANNEL_DOWN -> "CH-"
+        KEY_PAGE_UP -> "PgUp"
+        KEY_PAGE_DOWN -> "PgDn"
+        KEY_LAST_CHANNEL -> if (lang == AppLang.EN) "Last" else "上次频道键"
+        KEY_BUTTON_1 -> if (lang == AppLang.EN) "Color Key" else "彩键"
+        85 -> if (lang == AppLang.EN) "Play/Pause" else "播放/暂停"
+        89 -> if (lang == AppLang.EN) "Rewind" else "快退"
+        90 -> if (lang == AppLang.EN) "Fast Forward" else "快进"
+        164 -> if (lang == AppLang.EN) "Mute" else "静音"
+        165 -> if (lang == AppLang.EN) "Info" else "信息键"
+        172 -> if (lang == AppLang.EN) "Guide" else "节目单键"
+        176 -> if (lang == AppLang.EN) "Settings" else "设置键"
+        183 -> if (lang == AppLang.EN) "Red" else "红键"
+        184 -> if (lang == AppLang.EN) "Green" else "绿键"
+        185 -> if (lang == AppLang.EN) "Yellow" else "黄键"
+        186 -> if (lang == AppLang.EN) "Blue" else "蓝键"
         else -> if (lang == AppLang.EN) "Key $keycode" else "键$keycode"
     }
 
@@ -506,6 +519,10 @@ object RemoteBindings {
         val emptyText = if (lang == AppLang.EN) "Unbound" else "未绑定"
         if (binding == null) return emptyText
         val codes = if (longPress) binding.longPressKeycodes else binding.shortPressKeycodes
-        return if (codes.isEmpty()) emptyText else codes.sorted().joinToString(" / ") { keyLabel(it, lang) }
+        return if (codes.isEmpty()) {
+            emptyText
+        } else {
+            codes.sorted().map { keyLabel(it, lang) }.distinct().joinToString(" / ")
+        }
     }
 }

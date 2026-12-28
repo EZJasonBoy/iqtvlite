@@ -144,7 +144,7 @@ internal fun SettingsBottomKeyHint(lang: AppLang) {
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (lang == AppLang.EN) "Prev Channel" else "切换上一频道",
+                    text = if (lang == AppLang.EN) "Last Channel" else "上次频道",
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Medium,

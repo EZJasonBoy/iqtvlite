@@ -11,8 +11,8 @@ package tv.iqtvlite.app
 /** 七个二级页（无家长控制）；[id] 同时用于 `settings_page_<id>` / `settings_root_<id>` testTag。 */
 enum class SettingsPage(val id: String, val title: String, val titleEn: String) {
     GENERAL("general", "通用", "General"),
-    PLAYLISTS("playlists", "节目列表", "Playlists"),
-    EPG("epg", "节目预告", "EPG"),
+    PLAYLISTS("playlists", "播放源", "Playlists"),
+    EPG("epg", "节目单", "EPG"),
     APPEARANCE("appearance", "外观", "Appearance"),
     PLAYBACK("playback", "播放解码", "Playback"),
     REMOTE("remote", "遥控设置", "Remote Control"),

@@ -12,7 +12,7 @@ object RemoteHabits {
 
     enum class UpDown(val label: String, val labelEn: String) {
         CHANNEL_STEP("换台", "Zap channels"),
-        OPEN_DRAWER("呼出频道列表", "Open channel list");
+        OPEN_DRAWER("打开频道列表", "Open channel list");
 
         fun localizedLabel(lang: AppLang): String = if (lang == AppLang.EN) labelEn else label
     }
@@ -32,15 +32,15 @@ object RemoteHabits {
     }
 
     enum class Back(val label: String, val labelEn: String) {
-        CLOSE_OVERLAY("关闭抽屉", "Close overlay"),
+        CLOSE_OVERLAY("关闭菜单", "Close menu"),
         EXIT("直接退出", "Exit directly");
 
         fun localizedLabel(lang: AppLang): String = if (lang == AppLang.EN) labelEn else label
     }
 
     enum class Digits(val label: String, val labelEn: String) {
-        DIRECT("直接跳台", "Auto-jump"),
-        NEEDS_CONFIRM("先显示输入条需OK", "Require OK");
+        DIRECT("自动跳转", "Auto-jump"),
+        NEEDS_CONFIRM("按 OK 确认", "Confirm with OK");
 
         fun localizedLabel(lang: AppLang): String = if (lang == AppLang.EN) labelEn else label
     }

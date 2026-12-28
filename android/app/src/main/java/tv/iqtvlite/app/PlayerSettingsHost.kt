@@ -113,9 +113,9 @@ internal fun PlayerSettingsHost(
             val epg = AutoUpdateConfig.lastSuccessLabel(Prefs.getLastEpgUpdateTime(context), now, prefs.appLanguage)
             val pl = AutoUpdateConfig.lastSuccessLabel(Prefs.getPlaylistLastSuccess(context), now, prefs.appLanguage)
             if (prefs.appLanguage == AppLang.EN) {
-                "Last updated: Playlist $pl · EPG $epg"
+                "Updated: Playlists $pl · EPG $epg"
             } else {
-                "上次更新：播放列表 $pl · EPG $epg"
+                "上次更新：播放源 $pl · 节目单 $epg"
             }
         }
     }
@@ -495,35 +495,14 @@ internal fun PlayerSettingsHost(
         onSelectIpStackPreference = { pref ->
             prefs.ipStackPreference = pref
             Prefs.setIpStackPreference(context, pref)
-            prefs.notifySettings(
-                AppStrings.tr(
-                    prefs.appLanguage,
-                    "网络协议栈已切换为「${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 优先" else "IPv4 优先"}」（支持自动回退）",
-                    "Network stack: ${if (pref == IpStackPreference.IPV6_FIRST) "IPv6 first" else "IPv4 first"} (with fallback)",
-                ),
-            )
         },
         onSelectDnsMode = { mode ->
             prefs.dnsMode = mode
             Prefs.setDnsMode(context, mode)
-            prefs.notifySettings(
-                AppStrings.tr(
-                    prefs.appLanguage,
-                    "DNS 解析模式：${mode.shortLabel(prefs.appLanguage)}",
-                    "DNS Mode: ${mode.shortLabel(prefs.appLanguage)}",
-                ),
-            )
         },
         onSelectEpgOffsetMinutes = { mins ->
             prefs.epgOffsetMinutes = mins
             Prefs.setEpgOffsetMinutes(context, mins)
-            prefs.notifySettings(
-                AppStrings.tr(
-                    prefs.appLanguage,
-                    "EPG 时区偏移已调整并立即生效",
-                    "EPG timezone offset updated",
-                ),
-            )
         },
         onSelectChannelDecoderOverride = { mode ->
             val ch = runtime.currentChannel ?: callbacks.selectedLiveNow()
@@ -730,10 +709,6 @@ internal fun PlayerSettingsHost(
         onToggleWebUiBackground = { enabled ->
             prefs.webuiBackgroundEnabled = enabled
             LanWebServerManager.setEnabled(context, enabled)
-            prefs.notifySettings(
-                if (enabled) AppStrings.tr(prefs.appLanguage, "后台局域网控制（WebUI）已常驻开启", "Background WebUI server enabled")
-                else AppStrings.tr(prefs.appLanguage, "后台局域网控制（WebUI）已关闭", "Background WebUI server disabled")
-            )
         },
         onSelectSleepTimerMinutes = { minutes ->
             prefs.sleepTimerMinutes = minutes

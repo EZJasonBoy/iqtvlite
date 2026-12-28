@@ -598,7 +598,7 @@
         <div class="card-hd">
           <div>
             <h2 class="card-title" id="secSourcesTitle">已配置播放源</h2>
-            <p class="card-hint" id="secSourcesHint">支持多播放源切换，可独立控制是否在电视选台列表显示。</p>
+            <p class="card-hint" id="secSourcesHint">支持多播放源切换，可独立控制是否在电视频道列表显示。</p>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button class="btn btn-secondary btn-sm" id="btnProbeAllSources">一键体检全部源</button>
@@ -622,15 +622,15 @@
           <input id="srcName" type="text" placeholder="例如：家庭宽带源 / Live TV" />
         </div>
         <div class="field">
-          <label for="srcUrl" id="lblSrcUrl">直播源地址 (URL)</label>
+          <label for="srcUrl" id="lblSrcUrl">播放源地址 (URL)</label>
           <input id="srcUrl" type="url" placeholder="支持 http(s):// M3U 或 TXT 播放列表地址" />
         </div>
         <div class="field">
-          <label for="srcEpg" id="lblSrcEpg">EPG 节目单地址（可选，留空自动识别列表内 x-tvg-url）</label>
+          <label for="srcEpg" id="lblSrcEpg">节目单地址（可选，留空自动识别）</label>
           <input id="srcEpg" type="url" placeholder="可选，留空自动识别 M3U 内 x-tvg-url" />
         </div>
         <div class="field">
-          <label for="srcUa" id="lblSrcUa">该源专属 User-Agent（可选，留空跟随全局设置）</label>
+          <label for="srcUa" id="lblSrcUa">专属 User-Agent（可选，留空跟随全局）</label>
           <input id="srcUa" type="text" placeholder="VLC/3.0.20 LibVLC/3.0.20 或 aliplayer" />
         </div>
         <div class="btn-row">
@@ -716,12 +716,12 @@
         <div class="card-hd">
           <div>
             <h2 class="card-title" id="syncTitle">手动同步数据</h2>
-            <p class="card-hint" id="syncHint">立即通知电视后台重新拉取当前播放列表或节目单。</p>
+            <p class="card-hint" id="syncHint">立即刷新电视端播放源或节目单。</p>
           </div>
         </div>
         <div class="btn-row" style="margin-top:0">
-          <button class="btn btn-secondary" id="btnRefreshPlaylist">刷新当前播放列表</button>
-          <button class="btn btn-secondary" id="btnRefreshEpg">立即更新 EPG</button>
+          <button class="btn btn-secondary" id="btnRefreshPlaylist">刷新当前播放源</button>
+          <button class="btn btn-secondary" id="btnRefreshEpg">更新节目单</button>
         </div>
       </div>
     </section>
@@ -784,49 +784,49 @@
     <!-- TAB 3: 显示与播放 -->
     <section id="pane-display" class="pane">
       <div class="card">
-        <h2 class="card-title" id="dispScaleTitle" style="margin-bottom:10px">文字与台标大小</h2>
+        <h2 class="card-title" id="dispScaleTitle" style="margin-bottom:10px">字体与台标大小</h2>
         <div class="seg-grid" id="uiScaleSeg">
-          <div class="seg-card" data-scale="small"><strong id="scaleSmT">小</strong><span id="scaleSmD">紧凑视野</span></div>
-          <div class="seg-card" data-scale="medium"><strong id="scaleMdT">中</strong><span id="scaleMdD">默认均衡</span></div>
-          <div class="seg-card" data-scale="large"><strong id="scaleLgT">大</strong><span id="scaleLgD">远距醒目</span></div>
+          <div class="seg-card" data-scale="small"><strong id="scaleSmT">小</strong><span id="scaleSmD">紧凑</span></div>
+          <div class="seg-card" data-scale="medium"><strong id="scaleMdT">中</strong><span id="scaleMdD">默认</span></div>
+          <div class="seg-card" data-scale="large"><strong id="scaleLgT">大</strong><span id="scaleLgD">醒目</span></div>
         </div>
       </div>
 
       <div class="card">
-        <h2 class="card-title" id="dispOkTitle" style="margin-bottom:10px">信息卡 OK 键行为</h2>
+        <h2 class="card-title" id="dispOkTitle" style="margin-bottom:10px">信息卡 OK 键</h2>
         <div class="seg-grid-2" id="infoOkSeg">
-          <div class="seg-card" data-ok="two_step"><strong id="okTwoT">两段式（推荐）</strong><span id="okTwoD">先出信息卡，再按 OK 快切</span></div>
-          <div class="seg-card" data-ok="direct"><strong id="okDirT">直达最近观看</strong><span id="okDirD">按一次 OK 直接聚焦最近台</span></div>
+          <div class="seg-card" data-ok="two_step"><strong id="okTwoT">先显示信息</strong><span id="okTwoD">默认 · 再按 OK 选台</span></div>
+          <div class="seg-card" data-ok="direct"><strong id="okDirT">直达操作栏</strong><span id="okDirD">直接聚焦最近观看</span></div>
         </div>
       </div>
 
       <div class="card">
-        <h2 class="card-title" id="dispIpTitle" style="margin-bottom:10px">网络协议优先级</h2>
+        <h2 class="card-title" id="dispIpTitle" style="margin-bottom:10px">网络协议</h2>
         <div class="seg-grid-2" id="ipStackSeg">
-          <div class="seg-card" data-ip="ipv6_first"><strong id="ipV6T">IPv6 优先（推荐）</strong><span id="ipV6D">默认优先 IPv6，不可用自动回退 IPv4</span></div>
-          <div class="seg-card" data-ip="ipv4_first"><strong id="ipV4T">IPv4 优先</strong><span id="ipV4D">优先 IPv4，不可用自动回退 IPv6</span></div>
+          <div class="seg-card" data-ip="ipv6_first"><strong id="ipV6T">IPv6 优先</strong><span id="ipV6D">默认</span></div>
+          <div class="seg-card" data-ip="ipv4_first"><strong id="ipV4T">IPv4 优先</strong><span id="ipV4D">回退 IPv6</span></div>
         </div>
       </div>
 
       <div class="card">
-        <h2 class="card-title" id="dispDnsTitle" style="margin-bottom:10px">加密 DNS (DoH)</h2>
+        <h2 class="card-title" id="dispDnsTitle" style="margin-bottom:10px">安全 DNS</h2>
         <div class="seg-grid-2" id="dnsModeSeg">
-          <div class="seg-card" data-dns="system"><strong id="dnsSysT">系统默认</strong><span id="dnsSysD">局域网最低延迟</span></div>
-          <div class="seg-card" data-dns="ali"><strong id="dnsAliT">阿里 DoH</strong><span id="dnsAliD">223.5.5.5 防劫持</span></div>
-          <div class="seg-card" data-dns="dnspod"><strong id="dnsTxT">腾讯 DoH</strong><span id="dnsTxD">doh.pub 加密解析</span></div>
-          <div class="seg-card" data-dns="cloudflare"><strong id="dnsCfT">Cloudflare</strong><span id="dnsCfD">1.1.1.1 加密解析</span></div>
+          <div class="seg-card" data-dns="system"><strong id="dnsSysT">系统默认</strong><span id="dnsSysD">默认</span></div>
+          <div class="seg-card" data-dns="ali"><strong id="dnsAliT">阿里 DNS</strong><span id="dnsAliD">223.5.5.5</span></div>
+          <div class="seg-card" data-dns="dnspod"><strong id="dnsTxT">腾讯 DNS</strong><span id="dnsTxD">doh.pub</span></div>
+          <div class="seg-card" data-dns="cloudflare"><strong id="dnsCfT">Cloudflare</strong><span id="dnsCfD">1.1.1.1</span></div>
         </div>
       </div>
 
       <div class="card">
         <h2 class="card-title" id="dispBufTitle" style="margin-bottom:10px">起播缓冲与自动更新</h2>
         <div class="seg-grid" id="bufferSeg" style="margin-bottom:14px">
-          <div class="seg-card" data-buf="300"><strong id="bufFastT">快</strong><span id="bufFastD">300ms 极速</span></div>
-          <div class="seg-card" data-buf="400"><strong id="bufBalT">均衡</strong><span id="bufBalD">400ms 平衡</span></div>
-          <div class="seg-card" data-buf="500"><strong id="bufStbT">稳</strong><span id="bufStbD">500ms 抗抖</span></div>
+          <div class="seg-card" data-buf="300"><strong id="bufFastT">快</strong><span id="bufFastD">300ms · 默认</span></div>
+          <div class="seg-card" data-buf="400"><strong id="bufBalT">均衡</strong><span id="bufBalD">400ms</span></div>
+          <div class="seg-card" data-buf="500"><strong id="bufStbT">稳</strong><span id="bufStbD">500ms</span></div>
         </div>
         <div class="field">
-          <label for="autoPlaylist" id="lblAutoPl">自动更新播放列表</label>
+          <label for="autoPlaylist" id="lblAutoPl">播放源自动更新</label>
           <select id="autoPlaylist">
             <option value="OFF">关闭</option>
             <option value="STARTUP">启动时</option>
@@ -843,20 +843,20 @@
         </div>
         <div class="toggle-row" style="margin-top:8px">
           <div>
-            <div style="font-size:14px;font-weight:600" id="lblEpgEnabled">启用 EPG 节目单</div>
+            <div style="font-size:14px;font-weight:600" id="lblEpgEnabled">启用节目单</div>
           </div>
           <label class="switch"><input type="checkbox" id="epgEnabled"/><span class="slider"></span></label>
         </div>
         <div class="field" id="drawerEpgModeField">
-          <label for="drawerEpgMode" id="lblDrawerEpgMode">选台列表节目单</label>
+          <label for="drawerEpgMode" id="lblDrawerEpgMode">右侧节目单</label>
           <select id="drawerEpgMode">
-            <option value="always">展开</option>
+            <option value="always">展开（默认）</option>
             <option value="on_demand">收起（按右键呼出）</option>
-            <option value="hidden">隐藏</option>
+            <option value="hidden">隐藏（保留台名下节目）</option>
           </select>
         </div>
         <div class="field">
-          <label for="autoEpg" id="lblAutoEpg">自动更新 EPG</label>
+          <label for="autoEpg" id="lblAutoEpg">节目单自动更新</label>
           <select id="autoEpg">
             <option value="OFF">关闭</option>
             <option value="STARTUP">启动时</option>
@@ -892,11 +892,11 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title" id="dispLogoTitle" style="margin-bottom:6px">台标渲染优化</h2>
+        <h2 class="card-title" id="dispLogoTitle" style="margin-bottom:6px">台标显示</h2>
         <div class="toggle-row">
           <div>
-            <div style="font-size:14px;font-weight:600" id="lblLogoPrefetch">台标预取</div>
-            <div class="card-hint" id="hintLogoPrefetch" style="margin:2px 0 0">关闭后仅加载当前可视行，更省低配盒子内存</div>
+            <div style="font-size:14px;font-weight:600" id="lblLogoPrefetch">台标预加载</div>
+            <div class="card-hint" id="hintLogoPrefetch" style="margin:2px 0 0">关闭后仅加载当前可见频道</div>
           </div>
           <label class="switch"><input type="checkbox" id="logoPrefetch"/><span class="slider"></span></label>
         </div>
@@ -925,7 +925,7 @@
         </div>
         <div id="nowPlayingBox" class="now-box"></div>
         <div class="btn-row" style="margin-top:10px">
-          <a class="btn btn-secondary btn-sm" href="/api/diag" target="_blank" id="btnCtrlDiag">查看 /api/diag 实时诊断</a>
+          <a class="btn btn-secondary btn-sm" href="/api/diag" target="_blank" id="btnCtrlDiag">查看实时诊断</a>
         </div>
       </div>
 
@@ -965,15 +965,15 @@
       <div class="card">
         <div class="card-hd">
           <div>
-            <h2 class="card-title" id="remTitle">遥控器快捷习惯</h2>
-            <p class="card-hint" id="remHint">精细的单功能短按/长按按键录制可在电视端「设置 → 遥控器与操作」完成。</p>
+            <h2 class="card-title" id="remTitle">常用遥控设置</h2>
+            <p class="card-hint" id="remHint">更多按键自定义可在电视端「设置 → 遥控设置」中完成。</p>
           </div>
         </div>
         <div class="field">
-          <label for="remUpDown" id="lblRemUpDown">全屏上下键</label>
+          <label for="remUpDown" id="lblRemUpDown">上下键</label>
           <select id="remUpDown">
-            <option value="CHANNEL_STEP">上下键直接换台</option>
-            <option value="OPEN_DRAWER">上下键呼出频道列表</option>
+            <option value="CHANNEL_STEP">换台</option>
+            <option value="OPEN_DRAWER">打开频道列表</option>
           </select>
         </div>
         <div class="toggle-row" style="margin-top:8px">
@@ -984,22 +984,22 @@
           <label class="switch"><input type="checkbox" id="remInvertUpDown"/><span class="slider"></span></label>
         </div>
         <div class="field">
-          <label for="remOk" id="lblRemOk">全屏 OK 键</label>
+          <label for="remOk" id="lblRemOk">OK 键</label>
           <select id="remOk">
-            <option value="CONFIRM">打开底部确认信息卡</option>
-            <option value="OPEN_DRAWER">直接打开频道列表</option>
+            <option value="CONFIRM">显示信息卡</option>
+            <option value="OPEN_DRAWER">打开频道列表</option>
           </select>
         </div>
         <div class="field">
-          <label for="remDigits" id="lblRemDigits">数字键换台</label>
+          <label for="remDigits" id="lblRemDigits">数字键</label>
           <select id="remDigits">
-            <option value="DIRECT">停顿后自动跳转</option>
-            <option value="NEEDS_CONFIRM">按 OK 确认后跳转</option>
+            <option value="DIRECT">自动跳转</option>
+            <option value="NEEDS_CONFIRM">按 OK 确认</option>
           </select>
         </div>
         <div class="toggle-row" style="margin-top:8px">
           <div>
-            <div style="font-size:14px;font-weight:600" id="lblRemChKeys">启用频道 +/- 实体键 (166/167)</div>
+            <div style="font-size:14px;font-weight:600" id="lblRemChKeys">启用频道 +/- 键</div>
           </div>
           <label class="switch"><input type="checkbox" id="remChKeys"/><span class="slider"></span></label>
         </div>
@@ -1068,7 +1068,7 @@
         ctrlNowHint: "WebUI 后台常驻运行，可边看电视边遥控或随时查看码流诊断。",
         ctrlPadTitle: "手机遥控器",
         btnRefreshNow: "刷新",
-        btnCtrlDiag: "查看 /api/diag 实时诊断",
+        btnCtrlDiag: "查看实时诊断",
         rcDrawer: "频道列表", rcInfo: "信息卡", rcBack: "返回", rcSettings: "设置",
         rcPlayPause: "播放 / 暂停", rcMute: "静音", rcBackLive: "回直播",
         btnRefreshSrc: "更新",
@@ -1077,29 +1077,29 @@
         tCtrlSent: "已发送遥控指令",
         nowIdle: "电视端尚未进入播放界面",
         secSourcesTitle: "已配置播放源",
-        secSourcesHint: "支持多播放源切换，可独立控制是否在电视选台列表显示。",
+        secSourcesHint: "支持多播放源切换，可独立控制是否在电视频道列表显示。",
         srcCount: function(n) { return n + " 个源"; },
         emptySources: "暂无播放源，请在下方新增。",
         badgeActive: "● 当前播放",
-        badgeVisible: "选台展示",
+        badgeVisible: "频道列表显示",
         badgeHidden: "已隐藏",
-        epgAuto: "EPG: 自动识别 / 跟随默认",
+        epgAuto: "节目单: 自动识别",
         btnReload: "重新加载播放",
         btnPlaySwitch: "切换并播放",
         btnEdit: "编辑",
         btnDelete: "删除",
-        visTitle: "是否在电视选台列表显示",
+        visTitle: "在电视频道列表显示",
         formAdd: "新增播放源",
         formEditPrefix: "编辑播放源：",
         formHint: "支持 M3U / TXT 列表，自动解析 x-tvg-url、#EXTINF 属性与 URL | 请求头。",
         btnCancelEdit: "取消编辑",
         lblSrcName: "播放源名称",
         phSrcName: "例如：家庭内网源 / 自定义播放源",
-        lblSrcUrl: "直播源地址 (URL)",
+        lblSrcUrl: "播放源地址 (URL)",
         phSrcUrl: "支持 http(s):// M3U 或 TXT 播放列表地址",
-        lblSrcEpg: "EPG 节目单地址（可选，留空自动识别 x-tvg-url）",
+        lblSrcEpg: "节目单地址（可选，留空自动识别）",
         phSrcEpg: "可选，留空自动识别 M3U 内 x-tvg-url",
-        lblSrcUa: "该源专属 User-Agent（可选，留空跟随全局设置）",
+        lblSrcUa: "专属 User-Agent（可选，留空跟随全局）",
         phSrcUa: "例如：VLC/3.0.20 LibVLC/3.0.20 或 aliplayer",
         btnSaveSource: "保存播放源",
         btnSaveAndPlay: "保存并切换播放",
@@ -1141,9 +1141,9 @@
         tChanEmpty: "未找到匹配频道",
         tPlayingChan: "已通知电视切换至 ",
         syncTitle: "手动同步数据",
-        syncHint: "立即通知电视后台重新拉取当前播放列表或节目单。",
-        btnRefreshPl: "刷新当前播放列表",
-        btnRefreshEpg: "立即更新 EPG",
+        syncHint: "立即刷新电视端播放源或节目单。",
+        btnRefreshPl: "刷新当前播放源",
+        btnRefreshEpg: "更新节目单",
         hdrUaTitle: "全局 User-Agent",
         hdrUaHint: "当频道 URL 或 #EXTINF 未指定 User-Agent 时使用。",
         lblGlobalUa: "User-Agent 字符串（留空表示自动默认 VLC）",
@@ -1157,33 +1157,33 @@
         btnSaveHeaders: "保存请求头配置",
         prioTitle: "自动识别与优先级规则",
         prioHtml: "<strong>匹配优先级（由高到低）：</strong><br/>1. 播放地址 <code>|</code> 后参数（如 <code>|User-Agent=VLC&amp;Referer=...</code>）<strong>最高优先</strong><br/>2. <code>#EXTINF</code> / <code>#EXTVLCOPT</code> / <code>#KODIPROP</code> 属性（如 <code>http-user-agent=\"VLC\"</code>）<br/>3. 本页配置的「全局 User-Agent」与「全局自定义 Header」<br/>4. 内置默认兼容头（<code>VLC/3.0.20 LibVLC/3.0.20</code>）",
-        dispScaleTitle: "文字与台标大小",
-        scaleSmT: "小", scaleSmD: "紧凑视野",
-        scaleMdT: "中", scaleMdD: "默认均衡",
-        scaleLgT: "大", scaleLgD: "远距醒目",
-        dispOkTitle: "信息卡 OK 键行为",
-        okTwoT: "两段式（推荐）", okTwoD: "先出信息卡，再按 OK 快切",
-        okDirT: "直达最近观看", okDirD: "按一次 OK 直接聚焦最近台",
-        dispIpTitle: "网络协议优先级",
-        ipV6T: "IPv6 优先（默认）", ipV6D: "优先 IPv6，失败自动回退 IPv4",
-        ipV4T: "IPv4 优先", ipV4D: "优先 IPv4，失败自动回退 IPv6",
-        dispDnsTitle: "加密 DNS (DoH)",
-        dnsSysT: "系统默认", dnsSysD: "局域网最低延迟",
-        dnsAliT: "阿里 DoH", dnsAliD: "223.5.5.5 防劫持",
-        dnsTxT: "腾讯 DoH", dnsTxD: "doh.pub 加密解析",
-        dnsCfT: "Cloudflare", dnsCfD: "1.1.1.1 加密解析",
+        dispScaleTitle: "字体与台标大小",
+        scaleSmT: "小", scaleSmD: "紧凑",
+        scaleMdT: "中", scaleMdD: "默认",
+        scaleLgT: "大", scaleLgD: "醒目",
+        dispOkTitle: "信息卡 OK 键",
+        okTwoT: "先显示信息", okTwoD: "默认 · 再按 OK 选台",
+        okDirT: "直达操作栏", okDirD: "直接聚焦最近观看",
+        dispIpTitle: "网络协议",
+        ipV6T: "IPv6 优先", ipV6D: "默认",
+        ipV4T: "IPv4 优先", ipV4D: "回退 IPv6",
+        dispDnsTitle: "安全 DNS",
+        dnsSysT: "系统默认", dnsSysD: "默认",
+        dnsAliT: "阿里 DNS", dnsAliD: "223.5.5.5",
+        dnsTxT: "腾讯 DNS", dnsTxD: "doh.pub",
+        dnsCfT: "Cloudflare", dnsCfD: "1.1.1.1",
         dispBufTitle: "起播缓冲与自动更新",
-        bufFastT: "快", bufFastD: "300ms 极速",
-        bufBalT: "均衡", bufBalD: "400ms 平衡",
-        bufStbT: "稳", bufStbD: "500ms 抗抖",
-        lblAutoPl: "自动更新播放列表",
-        lblEpgEnabled: "启用 EPG 节目单",
-        lblDrawerEpgMode: "选台列表节目单",
-        optDrawerEpgAlways: "展开",
+        bufFastT: "快", bufFastD: "300ms · 默认",
+        bufBalT: "均衡", bufBalD: "400ms",
+        bufStbT: "稳", bufStbD: "500ms",
+        lblAutoPl: "播放源自动更新",
+        lblEpgEnabled: "启用节目单",
+        lblDrawerEpgMode: "右侧节目单",
+        optDrawerEpgAlways: "展开（默认）",
         optDrawerEpgOnDemand: "收起（按右键呼出）",
-        optDrawerEpgHidden: "隐藏",
-        lblAutoEpg: "自动更新 EPG",
-        lblEpgOffset: "EPG 节目单时区偏移",
+        optDrawerEpgHidden: "隐藏（保留台名下节目）",
+        lblAutoEpg: "节目单自动更新",
+        lblEpgOffset: "节目单时间偏移",
         btnExportDiag: "导出播放诊断日志",
         backupTitle: "备份与恢复配置",
         btnExportBackup: "导出备份 JSON",
@@ -1195,38 +1195,38 @@
           H2: "每 2 小时", H4: "每 4 小时", H6: "每 6 小时", H8: "每 8 小时",
           H12: "每 12 小时", H16: "每 16 小时", H24: "每 24 小时", H48: "每 48 小时", H72: "每 72 小时"
         },
-        dispLogoTitle: "台标渲染优化",
-        lblLogoPrefetch: "台标预取",
-        hintLogoPrefetch: "关闭后仅加载当前可视行，更省低配盒子内存",
+        dispLogoTitle: "台标显示",
+        lblLogoPrefetch: "台标预加载",
+        hintLogoPrefetch: "关闭后仅加载当前可见频道",
         lblLogoLoad: "显示台标图片",
         hintLogoLoad: "关闭后仅显示文字首字占位",
         btnSaveDisplay: "应用显示与播放设置",
-        remTitle: "遥控器快捷习惯",
-        remHint: "精细的单功能短按/长按按键录制可在电视端「设置 → 遥控器与操作」完成。",
-        lblRemUpDown: "全屏上下键",
-        optUpDownStep: "上下键直接换台",
-        optUpDownDrawer: "上下键呼出频道列表",
+        remTitle: "常用遥控设置",
+        remHint: "更多按键自定义可在电视端「设置 → 遥控设置」中完成。",
+        lblRemUpDown: "上下键",
+        optUpDownStep: "换台",
+        optUpDownDrawer: "打开频道列表",
         lblRemInvertUpDown: "上下键换台反转",
         hintRemInvertUpDown: "↑ 频道+ · ↓ 频道-",
-        lblRemOk: "全屏 OK 键",
-        optOkConfirm: "打开底部确认信息卡",
-        optOkDrawer: "直接打开频道列表",
-        lblRemDigits: "数字键换台",
-        optDigDirect: "停顿后自动跳转",
-        optDigConfirm: "按 OK 确认后跳转",
-        lblRemChKeys: "启用频道 +/- 实体键 (166/167)",
+        lblRemOk: "OK 键",
+        optOkConfirm: "显示信息卡",
+        optOkDrawer: "打开频道列表",
+        lblRemDigits: "数字键",
+        optDigDirect: "自动跳转",
+        optDigConfirm: "按 OK 确认",
+        lblRemChKeys: "启用频道 +/- 键",
         btnSaveRemote: "保存遥控设置",
         btnResetRemote: "恢复默认",
         remMapTitle: "当前功能按键映射",
         thFunc: "功能", thShort: "短按", thLong: "长按",
         sysTitle: "电视设备信息",
         sysVer: "应用版本", sysPkg: "应用包名", sysModel: "电视型号", sysSdk: "Android API",
-        tMinOneVis: "至少保留 1 个在选台列表展示的源",
-        tVisOn: "已在选台列表展示", tVisOff: "已在选台列表隐藏",
+        tMinOneVis: "至少保留 1 个在频道列表显示的播放源",
+        tVisOn: "已在频道列表显示", tVisOff: "已在频道列表隐藏",
         tSwitching: "正在切换电视播放源…", tPushedPlay: "已推送到电视并开始播放",
-        tDeleted: "已删除播放源", tNeedUrl: "请输入直播源地址",
+        tDeleted: "已删除播放源", tNeedUrl: "请输入播放源地址",
         tSavedPlay: "已保存并在电视端切换播放", tSavedSrc: "播放源已保存",
-        tReqPl: "已通知电视刷新播放列表", tReqEpg: "已通知电视更新 EPG",
+        tReqPl: "已通知电视刷新播放源", tReqEpg: "已通知电视更新节目单",
         tSavedHdr: "全局请求头已保存，切台立即生效", tSavedDisp: "显示与播放设置已同步至电视",
         tSavedRem: "遥控设置已同步至电视", tResetRem: "已恢复默认遥控映射",
         tLoadErr: "加载电视配置失败：", tLangSwitched: "已切换为简体中文"
@@ -1244,7 +1244,7 @@
         ctrlNowHint: "WebUI runs continuously in the background for remote control and live diagnostics.",
         ctrlPadTitle: "Phone Remote Control",
         btnRefreshNow: "Refresh",
-        btnCtrlDiag: "Open /api/diag Diagnostics",
+        btnCtrlDiag: "Live Diagnostics",
         rcDrawer: "Channels", rcInfo: "Info", rcBack: "Back", rcSettings: "Settings",
         rcPlayPause: "Play / Pause", rcMute: "Mute", rcBackLive: "Live",
         btnRefreshSrc: "Update",
@@ -1333,33 +1333,33 @@
         btnSaveHeaders: "Save Headers",
         prioTitle: "Header Priority Rules",
         prioHtml: "<strong>Resolution Priority (High to Low):</strong><br/>1. Stream URL <code>|</code> parameters (e.g. <code>|User-Agent=VLC&amp;Referer=...</code>) <strong>highest</strong><br/>2. <code>#EXTINF</code> / <code>#EXTVLCOPT</code> / <code>#KODIPROP</code> attributes<br/>3. Global User-Agent &amp; Custom Headers configured on this page<br/>4. Built-in fallback (<code>VLC/3.0.20 LibVLC/3.0.20</code>)",
-        dispScaleTitle: "Text & Logo Size",
-        scaleSmT: "Small", scaleSmD: "Compact density",
-        scaleMdT: "Medium", scaleMdD: "Balanced default",
-        scaleLgT: "Large", scaleLgD: "Easy to read",
-        dispOkTitle: "Info Card OK Action",
-        okTwoT: "Two-step (Recommended)", okTwoD: "First OK shows card, second focuses recent",
-        okDirT: "Direct Recent Strip", okDirD: "First OK immediately focuses recent strip",
-        dispIpTitle: "IP Protocol Priority",
-        ipV6T: "IPv6 Preferred (Default)", ipV6D: "Try IPv6 first, fall back to IPv4",
-        ipV4T: "IPv4 Preferred", ipV4D: "Try IPv4 first, fall back to IPv6",
-        dispDnsTitle: "Encrypted DNS (DoH)",
-        dnsSysT: "System DNS", dnsSysD: "Lowest LAN latency",
-        dnsAliT: "AliDNS DoH", dnsAliD: "223.5.5.5 encrypted",
-        dnsTxT: "DNSPod DoH", dnsTxD: "doh.pub encrypted",
-        dnsCfT: "Cloudflare", dnsCfD: "1.1.1.1 encrypted",
+        dispScaleTitle: "Font & Logo Size",
+        scaleSmT: "Small", scaleSmD: "Compact",
+        scaleMdT: "Medium", scaleMdD: "Default",
+        scaleLgT: "Large", scaleLgD: "Large",
+        dispOkTitle: "Info Card OK Key",
+        okTwoT: "Info First", okTwoD: "Default · Press OK again for controls",
+        okDirT: "Direct Controls", okDirD: "Focus recent channels directly",
+        dispIpTitle: "IP Protocol",
+        ipV6T: "IPv6 First", ipV6D: "Default",
+        ipV4T: "IPv4 First", ipV4D: "Fallback IPv6",
+        dispDnsTitle: "Encrypted DNS",
+        dnsSysT: "System DNS", dnsSysD: "Default",
+        dnsAliT: "AliDNS", dnsAliD: "223.5.5.5",
+        dnsTxT: "DNSPod", dnsTxD: "doh.pub",
+        dnsCfT: "Cloudflare", dnsCfD: "1.1.1.1",
         dispBufTitle: "Startup Buffer & Auto Update",
-        bufFastT: "Fast", bufFastD: "300ms Quick zap",
-        bufBalT: "Balanced", bufBalD: "400ms Balanced",
-        bufStbT: "Stable", bufStbD: "500ms Steady",
-        lblAutoPl: "Auto-update Playlist",
+        bufFastT: "Fast", bufFastD: "300ms · Default",
+        bufBalT: "Balanced", bufBalD: "400ms",
+        bufStbT: "Stable", bufStbD: "500ms",
+        lblAutoPl: "Playlist Auto-update",
         lblEpgEnabled: "Enable EPG",
-        lblDrawerEpgMode: "Drawer EPG",
-        optDrawerEpgAlways: "Expanded",
+        lblDrawerEpgMode: "Right EPG Panel",
+        optDrawerEpgAlways: "Expanded (Default)",
         optDrawerEpgOnDemand: "Collapsed (Right to open)",
-        optDrawerEpgHidden: "Hidden",
-        lblAutoEpg: "Auto-update EPG",
-        lblEpgOffset: "EPG Timezone Offset",
+        optDrawerEpgHidden: "Hidden (Keep subtitle)",
+        lblAutoEpg: "EPG Auto-update",
+        lblEpgOffset: "EPG Time Offset",
         btnExportDiag: "Export Playback Diagnostics",
         backupTitle: "Backup & Restore",
         btnExportBackup: "Export Backup JSON",
@@ -1378,19 +1378,19 @@
         hintLogoLoad: "Disable to show channel initials only",
         btnSaveDisplay: "Apply Display & Playback",
         remTitle: "Remote Shortcuts",
-        remHint: "Per-action short/long press key assignment is available on TV under Settings → Remote & Controls.",
-        lblRemUpDown: "Full-screen Up / Down",
-        optUpDownStep: "Zap previous / next channel",
-        optUpDownDrawer: "Open channel drawer",
+        remHint: "Per-action short/long press key assignment is available on TV under Settings → Remote.",
+        lblRemUpDown: "Up / Down Keys",
+        optUpDownStep: "Zap channels",
+        optUpDownDrawer: "Open channel list",
         lblRemInvertUpDown: "Invert Up / Down Zap",
         hintRemInvertUpDown: "Up: CH+ · Down: CH-",
-        lblRemOk: "Full-screen OK",
-        optOkConfirm: "Show bottom info card",
-        optOkDrawer: "Open channel drawer",
+        lblRemOk: "OK Key",
+        optOkConfirm: "Show info card",
+        optOkDrawer: "Open channel list",
         lblRemDigits: "Numeric Keys",
-        optDigDirect: "Auto-jump after pause",
-        optDigConfirm: "Press OK to tune",
-        lblRemChKeys: "Enable Channel +/- Keys (166/167)",
+        optDigDirect: "Auto-jump",
+        optDigConfirm: "Confirm with OK",
+        lblRemChKeys: "Channel +/- Keys",
         btnSaveRemote: "Save Remote Settings",
         btnResetRemote: "Restore Defaults",
         remMapTitle: "Current Key Bindings",

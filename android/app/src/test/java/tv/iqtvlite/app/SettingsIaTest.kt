@@ -27,7 +27,7 @@ class SettingsIaTest {
             SettingsIA.ROOT_ORDER,
         )
         assertEquals(
-            listOf("通用", "节目列表", "节目预告", "外观", "播放解码", "遥控设置", "关于与更新"),
+            listOf("通用", "播放源", "节目单", "外观", "播放解码", "遥控设置", "关于与更新"),
             SettingsIA.ROOT_ORDER.map { it.title },
         )
     }

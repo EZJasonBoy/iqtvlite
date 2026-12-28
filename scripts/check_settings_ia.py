@@ -14,7 +14,7 @@ CONTROLLER = SRC / "PlayerUiController.kt"
 TOKENS = SRC / "TvDesignTokens.kt"
 
 EXPECTED_ROOT = ["GENERAL", "PLAYLISTS", "EPG", "APPEARANCE", "PLAYBACK", "REMOTE", "ABOUT"]
-EXPECTED_TITLES = ["通用", "节目列表", "节目预告", "外观", "播放解码", "遥控设置", "关于与更新"]
+EXPECTED_TITLES = ["通用", "播放源", "节目单", "外观", "播放解码", "遥控设置", "关于与更新"]
 RETIRED = {"settings_epg_source", "settings_remote_back"}
 
 LEGACY_TAGS = [

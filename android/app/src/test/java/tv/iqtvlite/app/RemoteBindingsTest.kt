@@ -168,7 +168,7 @@ class RemoteBindingsTest {
         assertEquals("换台", upDown)
         assertEquals("显示信息卡", ok)
         val migrated = RemoteBindings.migrate(RemoteHabits.DEFAULT.copy(upDown = RemoteHabits.UpDown.OPEN_DRAWER))
-        assertEquals("呼出频道列表", RemoteBindings.summaryLabels(migrated).first)
+        assertEquals("打开频道列表", RemoteBindings.summaryLabels(migrated).first)
     }
 
     // ── t10：任意键（F1=131）绑定后必须能被中央 router 解析（真机缺口回归） ──
@@ -267,5 +267,18 @@ class RemoteBindingsTest {
         val oldSubset = RemoteBindings.DEFAULT.filterNot { it.action == RemoteAction.OPEN_SEARCH }
         val reparsed = RemoteBindings.parse(RemoteBindings.serialize(oldSubset))
         assertTrue(reparsed.any { it.action == RemoteAction.OPEN_SEARCH })
+    }
+
+    @Test
+    fun keyLabelsAreHumanReadableAndDeduplicated() {
+        val search = RemoteBindings.DEFAULT.first { it.action == RemoteAction.OPEN_SEARCH }
+        assertEquals("搜索键", RemoteBindings.bindingSummary(search, longPress = false, lang = AppLang.ZH))
+        assertEquals("Search", RemoteBindings.bindingSummary(search, longPress = false, lang = AppLang.EN))
+
+        val info = RemoteBindings.DEFAULT.first { it.action == RemoteAction.SHOW_INFO }
+        assertEquals("OK / Enter", RemoteBindings.bindingSummary(info, longPress = false, lang = AppLang.ZH))
+
+        val chUp = RemoteBindings.DEFAULT.first { it.action == RemoteAction.CHANNEL_UP }
+        assertEquals("↑ / PgUp / CH+", RemoteBindings.bindingSummary(chUp, longPress = false, lang = AppLang.ZH))
     }
 }

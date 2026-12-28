@@ -279,7 +279,7 @@ internal fun SettingsPickerRouter(
             SettingsPickerOption(
                 id = optionLang.code,
                 title = optionLang.nativeName,
-                description = if (optionLang == AppLang.ZH) "使用简体中文显示菜单、节目单与网页控制台" else "Use English for TV UI, EPG badges & Web Console",
+                description = "",
                 selected = state.language == optionLang,
                 onSelect = {
                     actions.onSelectLanguage(optionLang)
@@ -287,7 +287,7 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_UI_SCALE -> t("文字与台标大小", "Text & Logo Size") to UiScalePreset.entries.map { preset ->
+        PICKER_UI_SCALE -> t("字体与台标大小", "Font & Logo Size") to UiScalePreset.entries.map { preset ->
             SettingsPickerOption(
                 id = preset.id,
                 title = preset.localizedLabel(lang),
@@ -299,11 +299,11 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_INFO_OK_MODE -> t("信息卡 OK 行为", "Info Card OK Action") to listOf(
+        PICKER_INFO_OK_MODE -> t("信息卡 OK 键", "Info Card OK Key") to listOf(
             SettingsPickerOption(
                 id = "two_step",
-                title = t("两段式", "Two-step"),
-                description = t("按一次确认键显示频道信息，再按一次进入最近观看快切", "First OK shows channel info, second OK opens recent channels"),
+                title = t("先显示信息", "Info First"),
+                description = t("默认 · 再按 OK 进入操作栏", "Default · Press OK again for controls"),
                 selected = state.infoOkMode == InfoCardPolicy.InfoOkMode.TWO_STEP,
                 onSelect = {
                     actions.onSelectInfoOkMode(InfoCardPolicy.InfoOkMode.TWO_STEP)
@@ -312,8 +312,8 @@ internal fun SettingsPickerRouter(
             ),
             SettingsPickerOption(
                 id = "direct",
-                title = t("直达最近观看", "Direct Recent Strip"),
-                description = t("按一次确认键直接聚焦最近观看与快捷控制", "Single OK jumps directly to recent channels and quick controls"),
+                title = t("直达操作栏", "Direct Controls"),
+                description = t("直接聚焦最近观看与快捷操作", "Focus recent channels & actions"),
                 selected = state.infoOkMode == InfoCardPolicy.InfoOkMode.DIRECT,
                 onSelect = {
                     actions.onSelectInfoOkMode(InfoCardPolicy.InfoOkMode.DIRECT)
@@ -323,9 +323,9 @@ internal fun SettingsPickerRouter(
         )
         PICKER_PLAYBACK_BUFFER -> t("起播缓冲", "Playback Buffer") to LoadControlTuning.TIERS.map { tier ->
             val desc = when (tier) {
-                LoadControlTuning.TIER_FAST_MS -> t("切台最快，适合高速稳定网络", "Fastest channel switching on stable networks")
-                LoadControlTuning.TIER_BALANCED_MS -> t("兼顾切台速度与播放稳定性", "Balanced speed and stability")
-                else -> t("弱网或高码率 4K 更不易卡顿", "More resilient on slower networks or 4K streams")
+                LoadControlTuning.TIER_FAST_MS -> t("默认 · 切台最快", "Default · Fastest zap")
+                LoadControlTuning.TIER_BALANCED_MS -> t("速度与稳定兼顾", "Balanced")
+                else -> t("弱网或高码率", "Slower networks / 4K")
             }
             SettingsPickerOption(
                 id = "buf_$tier",
@@ -338,14 +338,14 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_IP_STACK -> t("网络协议优先级", "IP Protocol Priority") to IpStackPreference.entries.map { pref ->
+        PICKER_IP_STACK -> t("网络协议", "IP Protocol") to IpStackPreference.entries.map { pref ->
             SettingsPickerOption(
                 id = pref.id,
                 title = pref.shortLabel(lang),
                 description = if (pref == IpStackPreference.IPV6_FIRST) {
-                    t("默认优先 IPv6 连接，不可用时自动回退 IPv4", "Prefer IPv6 first and automatically fall back to IPv4")
+                    t("默认 · 失败回退 IPv4", "Default · Fallback to IPv4")
                 } else {
-                    t("优先 IPv4 连接，不可用时自动回退 IPv6", "Prefer IPv4 first and automatically fall back to IPv6")
+                    t("失败回退 IPv6", "Fallback to IPv6")
                 },
                 selected = state.ipStackPreference == pref,
                 onSelect = {
@@ -354,7 +354,7 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_DNS_MODE -> t("加密 DNS (DoH)", "Encrypted DNS (DoH)") to DnsMode.entries.map { mode ->
+        PICKER_DNS_MODE -> t("安全 DNS", "Encrypted DNS") to DnsMode.entries.map { mode ->
             SettingsPickerOption(
                 id = mode.id,
                 title = mode.shortLabel(lang),
@@ -366,13 +366,13 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_EPG_OFFSET -> t("EPG 时区偏移", "EPG Timezone Offset") to listOf(
+        PICKER_EPG_OFFSET -> t("时间偏移", "Time Offset") to listOf(
             -720, -480, -240, -120, -60, -30, 0, 30, 60, 120, 240, 480, 720
         ).map { mins ->
             SettingsPickerOption(
                 id = "epg_off_$mins",
                 title = formatEpgOffsetLabel(mins, lang),
-                description = if (mins == 0) t("使用节目单原始时间戳", "Use original EPG timestamps") else t("整体平移 EPG 显示与当前节目匹配窗口", "Shift displayed EPG schedule times"),
+                description = if (mins == 0) t("默认", "Default") else "",
                 selected = state.epgOffsetMinutes == mins,
                 onSelect = {
                     actions.onSelectEpgOffsetMinutes(mins)
@@ -383,9 +383,9 @@ internal fun SettingsPickerRouter(
         PICKER_CHANNEL_DECODER -> {
             val chName = state.currentChannelTitle.ifBlank { t("当前频道", "Current Channel") }
             val opts = listOf(
-                Triple("auto", t("跟随全局设置", "Follow Global Setting"), t("使用全局视频解码偏好", "Use global decoder setting")),
-                Triple("HARDWARE", t("仅此频道强制硬解", "Force Hardware (This Channel)"), t("即使失败也不降级，直接优先 MediaCodec 硬解", "Prefer MediaCodec hardware decoder for this channel")),
-                Triple("SOFTWARE", t("仅此频道强制软解", "Force Software (This Channel)"), t("切到此频道立即启用软件/FFmpeg 解码，免除等待", "Use software/FFmpeg decoder directly for this channel")),
+                Triple("auto", t("跟随全局", "Follow Global"), t("默认", "Default")),
+                Triple("HARDWARE", t("强制硬解", "Force Hardware"), ""),
+                Triple("SOFTWARE", t("强制软解", "Force Software"), ""),
             ).map { (modeId, titleTxt, descTxt) ->
                 SettingsPickerOption(
                     id = "ch_dec_$modeId",
@@ -398,9 +398,9 @@ internal fun SettingsPickerRouter(
                     },
                 )
             }
-            t("当前频道解码：$chName", "Channel Decoder: $chName") to opts
+            t("本台解码：$chName", "Channel Decoder: $chName") to opts
         }
-        PICKER_AUDIO_PASSTHROUGH -> t("音频直通 (Passthrough)", "Audio Passthrough") to AudioPassthroughMode.entries.map { mode ->
+        PICKER_AUDIO_PASSTHROUGH -> t("音频直通", "Audio Passthrough") to AudioPassthroughMode.entries.map { mode ->
             SettingsPickerOption(
                 id = "audio_pt_${mode.id}",
                 title = mode.localizedLabel(lang),
@@ -428,7 +428,7 @@ internal fun SettingsPickerRouter(
             SettingsPickerOption(
                 id = "boost_$pct",
                 title = if (pct == 100) t("关闭", "Off") else "$pct%",
-                description = if (pct == 100) t("原声旁路，零额外音频处理", "Bypass, zero DSP overhead") else t("软限幅响度增强，防止爆音", "Soft-clipped PCM gain boost"),
+                description = if (pct == 100) t("默认", "Default") else "",
                 selected = state.audioBoostPct == pct,
                 onSelect = {
                     actions.onSelectAudioBoostPct(pct)
@@ -449,9 +449,9 @@ internal fun SettingsPickerRouter(
                     id = "delay_$ms",
                     title = label,
                     description = when {
-                        ms > 0 -> t("声音比画面快时选正值", "Delay audio when sound leads video")
-                        ms < 0 -> t("声音比画面慢时选负值", "Advance audio when sound lags video")
-                        else -> t("保持原始音画同步时间轴", "Keep original A/V sync")
+                        ms > 0 -> t("声音延后", "Delay audio")
+                        ms < 0 -> t("声音提前", "Advance audio")
+                        else -> t("默认", "Default")
                     },
                     selected = state.audioDelayMs == ms,
                     onSelect = {
@@ -471,9 +471,9 @@ internal fun SettingsPickerRouter(
                     id = mode.id,
                     title = mode.localizedLabel(lang),
                     description = if (mode == JingcaiExperiment.Mode.OFF) {
-                        t("常规频道保持关闭即可", "Keep off for normal channels")
+                        t("默认", "Default")
                     } else {
-                        t("仅当个别频道只出声不出画或卡死时尝试，下次切台生效", "Try only if a stream has audio without video or freezes; applies on next tune")
+                        t("仅播放异常时尝试", "Use only on playback issues")
                     },
                     selected = state.jingcaiExperiment == mode,
                     onSelect = {
@@ -482,10 +482,11 @@ internal fun SettingsPickerRouter(
                     },
                 )
             }
-        PICKER_AUTO_PLAYLIST -> t("自动更新列表", "Auto-update Playlist") to AutoUpdateConfig.Interval.entries.map { iv ->
+        PICKER_AUTO_PLAYLIST -> t("自动更新", "Auto-update") to AutoUpdateConfig.Interval.entries.map { iv ->
             SettingsPickerOption(
                 id = iv.name,
                 title = iv.localizedLabel(lang),
+                description = if (iv == AutoUpdateConfig.DEFAULT) t("默认", "Default") else "",
                 selected = state.autoUpdatePlaylist == iv,
                 onSelect = {
                     actions.onSelectPlaylistInterval(iv)
@@ -493,10 +494,11 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_AUTO_EPG -> t("更新频率", "Update Frequency") to AutoUpdateConfig.EPG_HOURS_ORDER.map { iv ->
+        PICKER_AUTO_EPG -> t("自动更新", "Auto-update") to AutoUpdateConfig.EPG_HOURS_ORDER.map { iv ->
             SettingsPickerOption(
                 id = iv.name,
                 title = iv.localizedLabel(lang),
+                description = if (iv == AutoUpdateConfig.DEFAULT) t("默认", "Default") else "",
                 selected = state.autoUpdateEpg == iv,
                 onSelect = {
                     actions.onSelectEpgInterval(iv)
@@ -504,7 +506,7 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_DRAWER_EPG_MODE -> t("选台列表节目单", "Channel Drawer EPG") to DrawerEpgMode.entries.map { mode ->
+        PICKER_DRAWER_EPG_MODE -> t("右侧节目单", "Right EPG Panel") to DrawerEpgMode.entries.map { mode ->
             SettingsPickerOption(
                 id = "drawer_epg_${mode.id}",
                 title = mode.localizedLabel(lang),
@@ -516,10 +518,11 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_EPG_RETENTION -> t("保存节目预告天数", "EPG Retention Days") to listOf(1, 3, 5, 7, 14, 21).map { d ->
+        PICKER_EPG_RETENTION -> t("保留历史天数", "Keep Past Days") to listOf(1, 3, 5, 7, 14, 21).map { d ->
             SettingsPickerOption(
                 id = "epg_days_$d",
                 title = t("$d 天", "$d days"),
+                description = if (d == 7) t("默认", "Default") else "",
                 selected = state.epgRetentionDays == d,
                 onSelect = {
                     actions.onSelectEpgRetentionDays(d)
@@ -527,11 +530,11 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_UI_TRANSPARENCY -> t("用户界面透明度", "UI Transparency") to listOf(0, 10, 18, 30, 45, 60).map { pct ->
+        PICKER_UI_TRANSPARENCY -> t("界面透明度", "UI Transparency") to listOf(0, 10, 18, 30, 45, 60).map { pct ->
             SettingsPickerOption(
                 id = "alpha_$pct",
                 title = "$pct%",
-                description = if (pct == 18) t("默认通透质感", "Default balanced opacity") else "",
+                description = if (pct == 18) t("默认", "Default") else "",
                 selected = state.uiTransparencyPct == pct,
                 onSelect = {
                     actions.onSelectUiTransparencyPct(pct)
@@ -539,10 +542,11 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_INFO_TIMEOUT -> t("信息面板消失时间", "Info Panel Timeout") to listOf(3, 5, 8, 12, 15).map { sec ->
+        PICKER_INFO_TIMEOUT -> t("信息卡显示时长", "Info Card Timeout") to listOf(3, 5, 8, 12, 15).map { sec ->
             SettingsPickerOption(
                 id = "timeout_$sec",
                 title = t("${sec} 秒", "${sec}s"),
+                description = if (sec == 5) t("默认", "Default") else "",
                 selected = state.infoPanelTimeoutSec == sec,
                 onSelect = {
                     actions.onSelectInfoPanelTimeoutSec(sec)
@@ -550,11 +554,11 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_VIDEO_DECODER -> t("视频解码器", "Video Decoder") to listOf(
+        PICKER_VIDEO_DECODER -> t("视频解码", "Video Decoder") to listOf(
             SettingsPickerOption(
                 id = "HARDWARE",
                 title = t("硬件解码", "Hardware"),
-                description = t("省电流畅，适合绝大多数电视与盒子", "Smooth and power-efficient for most devices"),
+                description = t("默认", "Default"),
                 selected = state.videoDecoderMode != "SOFTWARE",
                 onSelect = {
                     actions.onSelectVideoDecoderMode("HARDWARE")
@@ -564,7 +568,7 @@ internal fun SettingsPickerRouter(
             SettingsPickerOption(
                 id = "SOFTWARE",
                 title = t("软件解码", "Software"),
-                description = t("兼容极少数特殊视频格式，耗电与占用较高", "Fallback for uncommon video formats; higher CPU usage"),
+                description = t("仅异常或黑屏时使用", "Fallback for playback issues"),
                 selected = state.videoDecoderMode == "SOFTWARE",
                 onSelect = {
                     actions.onSelectVideoDecoderMode("SOFTWARE")
@@ -576,6 +580,7 @@ internal fun SettingsPickerRouter(
             SettingsPickerOption(
                 id = "auto",
                 title = t("自动", "Auto"),
+                description = t("默认", "Default"),
                 selected = state.subtitlePreferredLang == "auto",
                 onSelect = { actions.onSelectSubtitlePreferredLang("auto"); actions.onClosePicker() },
             ),
@@ -592,14 +597,15 @@ internal fun SettingsPickerRouter(
                 onSelect = { actions.onSelectSubtitlePreferredLang("en"); actions.onClosePicker() },
             ),
         )
-        PICKER_GROUP_SORT -> t("频道组排序方式", "Group Sorting") to listOf(
-            "DEFAULT" to t("按节目列表顺序", "Playlist Order"),
-            "NAME" to t("按名称排序", "By Name"),
-            "MANUAL" to t("手动排序", "Manual Order"),
-        ).map { (mode, label) ->
+        PICKER_GROUP_SORT -> t("分组排序", "Group Sorting") to listOf(
+            Triple("DEFAULT", t("按播放源顺序", "Playlist Order"), t("默认", "Default")),
+            Triple("NAME", t("按名称排序", "By Name"), ""),
+            Triple("MANUAL", t("手动排序", "Manual Order"), t("←/→ 调整顺序", "←/→ to reorder")),
+        ).map { (mode, label, desc) ->
             SettingsPickerOption(
                 id = mode,
                 title = label,
+                description = desc,
                 selected = state.activeGroupConfig.sortMode == mode,
                 onSelect = {
                     val sid = state.activeSourceId ?: "default"
@@ -612,15 +618,15 @@ internal fun SettingsPickerRouter(
             val sid = state.activeSourceId ?: "default"
             val cfg = state.activeGroupConfig
             val sortLabel = when (cfg.sortMode) {
-                "NAME" -> t("按名称排序", "By Name")
-                "MANUAL" -> t("手动排序", "Manual Order")
-                else -> t("按节目列表顺序", "Playlist Order")
+                "NAME" -> t("按名称", "By Name")
+                "MANUAL" -> t("手动排序", "Manual")
+                else -> t("默认", "Default")
             }
             val opts = buildList {
                 add(
                     SettingsPickerOption(
                         id = "grp_sort_mode",
-                        title = t("分组排序：$sortLabel", "Sort: $sortLabel"),
+                        title = t("排序方式：$sortLabel", "Sort: $sortLabel"),
                         selected = false,
                         onSelect = { actions.onOpenPicker(PICKER_GROUP_SORT) },
                     )
@@ -628,7 +634,7 @@ internal fun SettingsPickerRouter(
                 add(
                     SettingsPickerOption(
                         id = "grp_show_all",
-                        title = t("显示所有频道组", "Show All Groups"),
+                        title = t("全部显示", "Show All"),
                         selected = cfg.hiddenGroups.isEmpty(),
                         onSelect = {
                             actions.onUpdateSourceGroupConfig(sid, cfg.copy(hiddenGroups = emptySet()))
@@ -638,7 +644,7 @@ internal fun SettingsPickerRouter(
                 add(
                     SettingsPickerOption(
                         id = "grp_hide_all",
-                        title = t("隐藏所有频道组", "Hide All Groups"),
+                        title = t("全部隐藏", "Hide All"),
                         selected = state.allGroupNames.isNotEmpty() && cfg.hiddenGroups.containsAll(state.allGroupNames),
                         onSelect = {
                             actions.onUpdateSourceGroupConfig(sid, cfg.copy(hiddenGroups = state.allGroupNames.toSet()))
@@ -654,10 +660,10 @@ internal fun SettingsPickerRouter(
                 orderedNames.forEach { gName ->
                     val visible = gName !in cfg.hiddenGroups
                     val desc = if (cfg.sortMode == "MANUAL") {
-                        val visLabel = if (visible) t("可见 · OK 隐藏", "Visible · OK hide") else t("已隐藏 · OK 显示", "Hidden · OK show")
-                        "$visLabel · ${t("←/→ 调整顺序", "←/→ Reorder")}"
+                        val visLabel = if (visible) t("显示", "Visible") else t("隐藏", "Hidden")
+                        "$visLabel · ${t("←/→ 排序", "←/→ Move")}"
                     } else {
-                        if (visible) t("可见", "Visible") else t("已隐藏", "Hidden")
+                        if (visible) t("显示", "Visible") else t("隐藏", "Hidden")
                     }
                     add(
                         SettingsPickerOption(
@@ -673,17 +679,13 @@ internal fun SettingsPickerRouter(
                     )
                 }
             }
-            t("管理频道组", "Manage Channel Groups") to opts
+            t("频道分组管理", "Channel Groups") to opts
         }
-        PICKER_REMOTE_UPDOWN -> t("上下键预设", "Up / Down Preset") to RemoteHabits.UpDown.entries.map { h ->
+        PICKER_REMOTE_UPDOWN -> t("上下键", "Up / Down Keys") to RemoteHabits.UpDown.entries.map { h ->
             SettingsPickerOption(
                 id = h.name,
                 title = h.localizedLabel(lang),
-                description = if (h == RemoteHabits.UpDown.CHANNEL_STEP) {
-                    t("全屏按 ↑ / ↓ 直接切上一台 / 下一台", "Up / Down zaps previous / next channel")
-                } else {
-                    t("全屏按 ↑ / ↓ 呼出频道列表", "Up / Down opens channel list drawer")
-                },
+                description = if (h == RemoteHabits.UpDown.CHANNEL_STEP) t("默认", "Default") else "",
                 selected = remoteUpDownHabit == h,
                 onSelect = {
                     actions.onSelectRemoteUpDown(h)
@@ -691,15 +693,11 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_REMOTE_OK -> t("OK 键预设", "OK Key Preset") to RemoteHabits.Ok.entries.map { h ->
+        PICKER_REMOTE_OK -> t("OK 键", "OK Key") to RemoteHabits.Ok.entries.map { h ->
             SettingsPickerOption(
                 id = h.name,
                 title = h.localizedLabel(lang),
-                description = if (h == RemoteHabits.Ok.CONFIRM) {
-                    t("全屏按 OK 显示底部信息卡", "OK opens bottom info card")
-                } else {
-                    t("全屏按 OK 直接打开频道列表", "OK opens channel list drawer")
-                },
+                description = if (h == RemoteHabits.Ok.CONFIRM) t("默认", "Default") else "",
                 selected = remoteOkHabit == h,
                 onSelect = {
                     actions.onSelectRemoteOk(h)
@@ -707,14 +705,14 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
-        PICKER_REMOTE_DIGITS -> t("数字键行为", "Numeric Keys") to RemoteHabits.Digits.entries.map { h ->
+        PICKER_REMOTE_DIGITS -> t("数字键", "Numeric Keys") to RemoteHabits.Digits.entries.map { h ->
             SettingsPickerOption(
                 id = h.name,
                 title = h.localizedLabel(lang),
                 description = if (h == RemoteHabits.Digits.DIRECT) {
-                    t("输入频道号后停顿自动跳转", "Auto-tune shortly after typing digits")
+                    t("默认 · 停顿后跳台", "Default · Jump after pause")
                 } else {
-                    t("输入频道号后需按 OK 确认跳转", "Press OK to confirm channel number")
+                    t("输入后按 OK 跳台", "Press OK after typing")
                 },
                 selected = state.remoteDigits == h,
                 onSelect = {
@@ -745,17 +743,17 @@ internal fun SettingsPickerRouter(
                     SettingsPickerOption(
                         id = "ua_custom",
                         title = t("自定义：$current", "Custom: $current"),
-                        description = t("通过扫码网页配置的全局 User-Agent", "Configured via Web Console"),
+                        description = "",
                         selected = true,
                         onSelect = { actions.onClosePicker() },
                     )
                 ) + baseOpts
             } else baseOpts
-            t("全局 User-Agent", "Global User-Agent") to allOpts
+            "User-Agent" to allOpts
         }
         PICKER_SLEEP_TIMER -> {
             val curMinutes = state.sleepTimerMinutes
-            t("定时休眠关闭", "Sleep Timer") to SleepTimerPolicy.PRESETS_MINUTES.map { mins ->
+            t("定时关闭", "Sleep Timer") to SleepTimerPolicy.PRESETS_MINUTES.map { mins ->
                 SettingsPickerOption(
                     id = "sleep_$mins",
                     title = SleepTimerPolicy.presetLabel(mins, lang),
@@ -852,12 +850,14 @@ private fun SettingsSourcesManageView(
             .verticalScroll(scroll)
             .testTag(SETTINGS_LIST_TAG)
     ) {
-        SettingsTopTitle(title = t("播放源管理", "Playlist Sources"), tag = "settings_picker_title", textScale = textScale)
+        SettingsTopTitle(title = t("管理播放源", "Manage Playlists"), tag = "settings_picker_title", textScale = textScale)
         sources.forEachIndexed { index, src ->
             val isActive = src.id == activeSourceId
-            val statusText = buildString {
-                if (isActive) append(t("● 当前播放 · ", "● Active · "))
-                append(if (src.enabled) t("选台列表显示", "Visible in drawer") else t("已在选台列表隐藏", "Hidden in drawer"))
+            val statusText = when {
+                isActive && src.enabled -> t("● 当前使用", "● Active")
+                isActive -> t("● 当前使用 · 已隐藏", "● Active · Hidden")
+                src.enabled -> t("显示中", "Visible")
+                else -> t("已隐藏", "Hidden")
             }
             SettingsChoiceRow(
                 title = src.name,
@@ -870,10 +870,10 @@ private fun SettingsSourcesManageView(
             )
             RowGap()
         }
-        SettingsGroupHeader(t("添加播放源", "Add Playlist Source"))
+        SettingsGroupHeader(t("添加播放源", "Add Playlist"))
         SettingsChoiceRow(
-            title = t("手动输入添加播放源", "Add Manually (URL Input)"),
-            value = t("直接输入名称、直播源与 EPG 地址", "Enter name, playlist URL & EPG directly"),
+            title = t("手动添加", "Add Manually"),
+            value = t("输入播放源链接", "Enter playlist URL"),
             textScale = textScale,
             focusRequester = requesterOf("picker_opt_${sources.size}"),
             tag = "picker_opt_${sources.size}",
@@ -881,8 +881,8 @@ private fun SettingsSourcesManageView(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("扫码网页添加 / 编辑播放源", "Scan QR · Web Console"),
-            value = t("手机扫码浏览器批量维护", "Use phone browser via QR code"),
+            title = t("手机扫码添加", "Scan QR"),
+            value = t("手机浏览器导入与管理", "Import via phone browser"),
             textScale = textScale,
             focusRequester = requesterOf("picker_opt_${sources.size + 1}"),
             tag = "picker_opt_${sources.size + 1}",
@@ -993,7 +993,7 @@ private fun SettingsSourceManualEditorView(
             value = name,
             onValueChange = { name = it },
             label = t("名称（可选，留空自动识别）", "Name (optional)"),
-            placeholder = t("例如：家庭直播源", "e.g. Home IPTV"),
+            placeholder = t("例如：家庭宽带", "e.g. Home IPTV"),
             singleLine = true,
             textScale = textScale,
             focusRequester = requesterOf("picker_opt_0"),
@@ -1006,7 +1006,7 @@ private fun SettingsSourceManualEditorView(
                 url = it
                 if (errorMsg != null) errorMsg = null
             },
-            label = t("直播源地址（M3U / TXT URL）", "Playlist URL (M3U / TXT)"),
+            label = t("播放源地址（M3U / TXT）", "Playlist URL (M3U / TXT)"),
             placeholder = "http://.../playlist.m3u",
             singleLine = true,
             textScale = textScale,
@@ -1017,7 +1017,7 @@ private fun SettingsSourceManualEditorView(
         SettingsTextInputField(
             value = epgUrl,
             onValueChange = { epgUrl = it },
-            label = t("EPG 节目单地址（可选）", "EPG XMLTV URL (optional)"),
+            label = t("节目单地址（可选）", "EPG URL (optional)"),
             placeholder = "http://.../epg.xml.gz",
             singleLine = true,
             textScale = textScale,
@@ -1039,7 +1039,7 @@ private fun SettingsSourceManualEditorView(
             onClick = {
                 val trimmedUrl = url.trim()
                 if (trimmedUrl.isBlank()) {
-                    errorMsg = t("请输入有效的直播源 URL", "Please enter a valid playlist URL")
+                    errorMsg = t("请输入有效的播放源地址", "Please enter a valid playlist URL")
                 } else {
                     onSave(name.trim(), trimmedUrl, epgUrl.trim())
                 }
@@ -1086,7 +1086,7 @@ private fun SettingsSourceDetailView(
         SettingsTopTitle(title = source.name, tag = "settings_picker_title", textScale = textScale)
         val switchTag = nextTag()
         SettingsRadioRow(
-            title = if (isActive) t("当前正在使用此源", "Currently active") else t("切换为此播放源", "Switch to this source"),
+            title = if (isActive) t("当前使用中", "Active") else t("设为当前播放源", "Set as Active"),
             description = source.url,
             selected = isActive,
             textScale = textScale,
@@ -1097,8 +1097,8 @@ private fun SettingsSourceDetailView(
         RowGap()
         val visTag = nextTag()
         SettingsChoiceRow(
-            title = t("在选台列表显示", "Show in channel drawer"),
-            value = if (source.enabled) t("已展示", "Visible") else t("已隐藏", "Hidden"),
+            title = t("在频道列表显示", "Show in Channel List"),
+            value = if (source.enabled) t("显示", "Visible") else t("隐藏", "Hidden"),
             valueColor = if (source.enabled) TvDesignTokens.BrandLiteBlue else null,
             showChevron = false,
             textScale = textScale,
@@ -1109,10 +1109,8 @@ private fun SettingsSourceDetailView(
         if (!isLocalSource) {
             RowGap()
             val refreshTag = nextTag()
-            SettingsChoiceRow(
-                title = t("更新此节目列表", "Update This Playlist"),
-                value = t("立即从网络拉取最新频道", "Fetch latest channels now"),
-                showChevron = false,
+            SettingsItem(
+                text = t("立即更新", "Update Now"),
                 textScale = textScale,
                 focusRequester = requesterOf(refreshTag),
                 tag = refreshTag,
@@ -1121,9 +1119,8 @@ private fun SettingsSourceDetailView(
         }
         RowGap()
         val editTag = nextTag()
-        SettingsChoiceRow(
-            title = t("手动编辑此播放源", "Edit Source Manually"),
-            value = t("直接修改名称 / URL / EPG", "Modify name, URL or EPG here"),
+        SettingsItem(
+            text = t("编辑", "Edit"),
             textScale = textScale,
             focusRequester = requesterOf(editTag),
             tag = editTag,
@@ -1131,9 +1128,8 @@ private fun SettingsSourceDetailView(
         )
         RowGap()
         val webTag = nextTag()
-        SettingsChoiceRow(
-            title = t("扫码网页编辑", "Scan QR · Web Console"),
-            value = t("手机浏览器编辑或备份", "Edit via phone browser"),
+        SettingsItem(
+            text = t("手机扫码编辑", "Edit via QR"),
             textScale = textScale,
             focusRequester = requesterOf(webTag),
             tag = webTag,
@@ -1143,7 +1139,7 @@ private fun SettingsSourceDetailView(
             RowGap()
             val delTag = nextTag()
             SettingsItem(
-                text = t("删除此播放源", "Delete Source"),
+                text = t("删除", "Delete"),
                 textScale = textScale,
                 focusRequester = requesterOf(delTag),
                 tag = delTag,
@@ -1197,7 +1193,7 @@ private fun SettingsWebQrView(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        SettingsTopTitle(title = t("扫码网页配置", "Scan QR · WebUI"), tag = "settings_picker_title", textScale = textScale)
+        SettingsTopTitle(title = t("手机扫码配置", "Phone QR Setup"), tag = "settings_picker_title", textScale = textScale)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -1223,11 +1219,11 @@ private fun SettingsWebQrView(
                     )
                 }
             } else if (!webuiBackgroundEnabled) {
-                HelpText(t("后台局域网服务已关闭，开启下方开关后即可使用手机遥控与电脑调试。", "Background WebUI service is off. Turn it on below to use remote control and diagnostics."), start = 4.dp)
+                HelpText(t("后台网页服务已关闭", "Background web service is off"), start = 4.dp)
             } else if (lanError != null) {
                 HelpText(lanError, color = Color(0xFFFCA5A5), start = 4.dp)
             } else {
-                HelpText(t("正在启动局域网配置服务…", "Starting LAN WebUI server…"), start = 4.dp)
+                HelpText(t("正在启动…", "Starting…"), start = 4.dp)
             }
 
             if (webuiBackgroundEnabled && !lanUrl.isNullOrBlank()) {
@@ -1246,15 +1242,15 @@ private fun SettingsWebQrView(
 
             HelpText(
                 text = t(
-                    "WebUI 随应用默认常驻后台，退出此向导页后依然可以一边看电视一边用手机遥控换台、管理源或电脑访问 /api/diag 调试。",
-                    "WebUI stays running in the background while the app is open. You can close this guide and keep using your phone as a remote or inspect /api/diag anytime.",
+                    "手机扫码管理播放源、遥控与备份",
+                    "Scan to manage playlists, remote & backup",
                 ),
                 start = 4.dp,
             )
             Spacer(modifier = Modifier.height(10.dp))
             SettingsChoiceRow(
-                title = t("后台局域网控制（WebUI）", "Background WebUI Server"),
-                value = if (webuiBackgroundEnabled) t("常驻开启", "Always On") else t("已关闭", "Off"),
+                title = t("后台网页服务", "Background Web Service"),
+                value = if (webuiBackgroundEnabled) t("开启", "On") else t("关闭", "Off"),
                 valueColor = if (webuiBackgroundEnabled) TvDesignTokens.BrandLiteBlue else null,
                 showChevron = false,
                 textScale = textScale,
@@ -1264,7 +1260,7 @@ private fun SettingsWebQrView(
             )
             RowGap()
             SettingsItem(
-                text = t("返回上一级", "Back"),
+                text = t("返回", "Back"),
                 textScale = textScale,
                 focusRequester = requesterOf("picker_opt_1"),
                 tag = "picker_opt_1",
@@ -1294,7 +1290,7 @@ private fun SettingsResetDefaultsView(
         SettingsTopTitle(title = t("还原默认设置", "Restore Default Settings"), tag = "settings_picker_title", textScale = textScale)
         HelpText(
             text = t(
-                "将外观、播放解码、遥控按键等全部设置恢复为出厂默认状态。已添加的节目列表、收藏与观看记录不会被删除。",
+                "恢复外观、播放解码、遥控等设置为默认。已添加的播放源、收藏与观看记录不受影响。",
                 "Resets appearance, playback, and remote settings back to defaults. Your playlists, favorites, and watch history will be kept.",
             ),
             color = TvDesignTokens.TextSecondary,
@@ -1398,10 +1394,10 @@ private fun SettingsGlobalHeadersView(
             .verticalScroll(scroll)
             .testTag(SETTINGS_LIST_TAG)
     ) {
-        SettingsTopTitle(title = t("全局自定义 Header", "Global Custom Headers"), tag = "settings_picker_title", textScale = textScale)
+        SettingsTopTitle(title = t("自定义请求头", "Custom Headers"), tag = "settings_picker_title", textScale = textScale)
         SettingsChoiceRow(
-            title = t("手动输入自定义 Header", "Edit Headers Manually"),
-            value = t("按行填写 Key: Value", "Enter Key: Value per line"),
+            title = t("手动输入", "Edit Manually"),
+            value = t("每行一条 Key: Value", "One Key: Value per line"),
             textScale = textScale,
             focusRequester = requesterOf("picker_opt_0"),
             tag = "picker_opt_0",
@@ -1409,8 +1405,8 @@ private fun SettingsGlobalHeadersView(
         )
         RowGap()
         SettingsChoiceRow(
-            title = t("扫码网页编辑自定义 Header", "Scan QR · Web Console"),
-            value = t("手机浏览器编辑更快捷", "Edit via phone browser"),
+            title = t("手机扫码编辑", "Scan QR"),
+            value = t("手机浏览器编辑", "Edit via phone browser"),
             textScale = textScale,
             focusRequester = requesterOf("picker_opt_1"),
             tag = "picker_opt_1",
@@ -1419,20 +1415,17 @@ private fun SettingsGlobalHeadersView(
         if (parsed.isNotEmpty()) {
             RowGap()
             SettingsItem(
-                text = t("清空全局 Header · ${parsed.size} 条", "Clear global headers · ${parsed.size}"),
+                text = t("清空全部 · ${parsed.size} 条", "Clear all · ${parsed.size}"),
                 textScale = textScale,
                 focusRequester = requesterOf("picker_opt_2"),
                 tag = "picker_opt_2",
                 onClick = onClearAll,
             )
-            SettingsGroupHeader(t("当前已配置", "Configured"))
+            SettingsGroupHeader(t("已配置", "Configured"))
             parsed.forEach { (k, v) ->
                 HelpText("$k: $v")
             }
-        } else {
-            HelpText(t("当前未配置全局自定义 Header。", "No global custom headers configured."))
         }
-        HelpText(t("优先级：播放地址 | 后参数 > #EXTINF 属性 > 全局 Header。支持 Referer、Origin、Cookie 等任意字段。", "Priority: stream | params > #EXTINF attributes > global headers."))
     }
 }
 
@@ -1608,7 +1601,7 @@ private fun SettingsStreamDiagView(
                 HelpText("[${ev.tag}] ${ev.message}", start = 4.dp)
             }
         }
-        HelpText(t("也可在手机浏览器打开局域网控制台导出完整 /api/diag JSON 日志。", "Full /api/diag JSON export is also available in LAN WebUI."), start = 4.dp)
+        HelpText(t("也可在手机浏览器打开局域网控制台导出完整诊断日志。", "Full diagnostic logs can also be exported from the LAN WebUI."), start = 4.dp)
         RowGap()
         SettingsItem(
             text = t("返回", "Back"),

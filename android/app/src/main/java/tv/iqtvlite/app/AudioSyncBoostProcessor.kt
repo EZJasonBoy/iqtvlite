@@ -58,26 +58,14 @@ enum class AudioPassthroughMode(val id: String) {
 
     fun localizedLabel(lang: AppLang): String = when (this) {
         AUTO -> if (lang == AppLang.EN) "Auto" else "自动"
-        FORCE -> if (lang == AppLang.EN) "Force Passthrough (HDMI/eARC)" else "强制直通 (HDMI/eARC)"
-        OFF -> if (lang == AppLang.EN) "Off (PCM)" else "关闭 (PCM 解码)"
+        FORCE -> if (lang == AppLang.EN) "Force Passthrough" else "强制直通"
+        OFF -> if (lang == AppLang.EN) "Off (PCM)" else "关闭 (PCM)"
     }
 
     fun description(lang: AppLang): String = when (this) {
-        AUTO -> if (lang == AppLang.EN) {
-            "Follow HDMI/eARC receiver capabilities to passthrough or decode to PCM"
-        } else {
-            "跟随功放/回音壁设备能力自动决定源码直通或解码"
-        }
-        FORCE -> if (lang == AppLang.EN) {
-            "Pass raw AC-3/EAC-3/Atmos/DTS/TrueHD bitstreams to HDMI/eARC; volume boost and delay are bypassed"
-        } else {
-            "将 AC-3/EAC-3/Atmos/DTS/TrueHD 原始码流直通给 HDMI/eARC 设备；直通时音量增益与延迟不生效"
-        }
-        OFF -> if (lang == AppLang.EN) {
-            "Decode all audio locally to PCM for max compatibility, volume boost, and delay control"
-        } else {
-            "强制本机解码输出 PCM，适合兼容性排查或需要音量增益与音画延迟时使用"
-        }
+        AUTO -> if (lang == AppLang.EN) "Default" else "默认"
+        FORCE -> if (lang == AppLang.EN) "HDMI / eARC receiver" else "HDMI / eARC 功放"
+        OFF -> if (lang == AppLang.EN) "Decode locally to PCM" else "本机解码"
     }
 
     companion object {
@@ -96,26 +84,14 @@ enum class AudioDecoderMode(val id: String) {
 
     fun localizedLabel(lang: AppLang): String = when (this) {
         AUTO -> if (lang == AppLang.EN) "Auto" else "自动"
-        SOFTWARE -> if (lang == AppLang.EN) "Software (FFmpeg)" else "软件解码 (FFmpeg)"
+        SOFTWARE -> if (lang == AppLang.EN) "Software" else "软件解码"
         HARDWARE -> if (lang == AppLang.EN) "System" else "系统解码"
     }
 
     fun description(lang: AppLang): String = when (this) {
-        AUTO -> if (lang == AppLang.EN) {
-            "Prefer system decoder and fall back to FFmpeg when unsupported"
-        } else {
-            "系统解码优先，不支持的格式自动回退 FFmpeg 软解"
-        }
-        SOFTWARE -> if (lang == AppLang.EN) {
-            "Prefer bundled FFmpeg audio decoder for multi-channel or legacy formats"
-        } else {
-            "优先使用内置 FFmpeg 软解多声道或冷门音频格式"
-        }
-        HARDWARE -> if (lang == AppLang.EN) {
-            "Use system MediaCodec audio decoders only"
-        } else {
-            "仅使用系统 MediaCodec 音频解码"
-        }
+        AUTO -> if (lang == AppLang.EN) "Default" else "默认"
+        SOFTWARE -> "FFmpeg"
+        HARDWARE -> ""
     }
 
     companion object {
