@@ -841,6 +841,21 @@
             <option value="H72">每 72 小时</option>
           </select>
         </div>
+        <div class="toggle-row" style="margin-top:8px">
+          <div>
+            <div style="font-size:14px;font-weight:600" id="lblEpgEnabled">启用 EPG 节目单</div>
+            <div class="card-hint" id="hintEpgEnabled" style="margin:2px 0 0">关闭后停止后台抓取与解析，并隐藏全部节目单展示</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="epgEnabled"/><span class="slider"></span></label>
+        </div>
+        <div class="field" id="drawerEpgModeField">
+          <label for="drawerEpgMode" id="lblDrawerEpgMode">选台列表右侧节目单</label>
+          <select id="drawerEpgMode">
+            <option value="always">默认展开</option>
+            <option value="on_demand">收起（按右键呼出）</option>
+            <option value="hidden">隐藏（保留台名下节目小字）</option>
+          </select>
+        </div>
         <div class="field">
           <label for="autoEpg" id="lblAutoEpg">自动更新 EPG</label>
           <select id="autoEpg">
@@ -961,6 +976,13 @@
             <option value="CHANNEL_STEP">上下键直接换台</option>
             <option value="OPEN_DRAWER">上下键呼出频道列表</option>
           </select>
+        </div>
+        <div class="toggle-row" style="margin-top:8px">
+          <div>
+            <div style="font-size:14px;font-weight:600" id="lblRemInvertUpDown">反转上下键换台方向</div>
+            <div class="card-hint" id="hintRemInvertUpDown" style="margin:2px 0 0">开启后全屏按 ↑ 频道号+1、按 ↓ 频道号-1（不影响菜单列表滚动）</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="remInvertUpDown"/><span class="slider"></span></label>
         </div>
         <div class="field">
           <label for="remOk" id="lblRemOk">全屏 OK 键</label>
@@ -1156,6 +1178,12 @@
         bufBalT: "均衡", bufBalD: "400ms 平衡",
         bufStbT: "稳", bufStbD: "500ms 抗抖",
         lblAutoPl: "自动更新播放列表",
+        lblEpgEnabled: "启用 EPG 节目单",
+        hintEpgEnabled: "关闭后停止后台抓取与解析，并隐藏全部节目单展示",
+        lblDrawerEpgMode: "选台列表右侧节目单",
+        optDrawerEpgAlways: "默认展开",
+        optDrawerEpgOnDemand: "收起（按右键呼出）",
+        optDrawerEpgHidden: "隐藏（保留台名下节目小字）",
         lblAutoEpg: "自动更新 EPG",
         lblEpgOffset: "EPG 节目单时区偏移",
         btnExportDiag: "导出播放诊断日志",
@@ -1180,6 +1208,8 @@
         lblRemUpDown: "全屏上下键",
         optUpDownStep: "上下键直接换台",
         optUpDownDrawer: "上下键呼出频道列表",
+        lblRemInvertUpDown: "反转上下键换台方向",
+        hintRemInvertUpDown: "开启后全屏按 ↑ 频道号+1、按 ↓ 频道号-1（不影响菜单列表滚动）",
         lblRemOk: "全屏 OK 键",
         optOkConfirm: "打开底部确认信息卡",
         optOkDrawer: "直接打开频道列表",
@@ -1325,6 +1355,12 @@
         bufBalT: "Balanced", bufBalD: "400ms Balanced",
         bufStbT: "Stable", bufStbD: "500ms Steady",
         lblAutoPl: "Auto-update Playlist",
+        lblEpgEnabled: "Enable EPG",
+        hintEpgEnabled: "Stops background fetching and hides all EPG info when off",
+        lblDrawerEpgMode: "Drawer EPG Panel",
+        optDrawerEpgAlways: "Always Expanded",
+        optDrawerEpgOnDemand: "Collapsed (Right to Expand)",
+        optDrawerEpgHidden: "Hidden (Keep Channel Subtitle)",
         lblAutoEpg: "Auto-update EPG",
         lblEpgOffset: "EPG Timezone Offset",
         btnExportDiag: "Export Playback Diagnostics",
@@ -1349,6 +1385,8 @@
         lblRemUpDown: "Full-screen Up / Down",
         optUpDownStep: "Zap previous / next channel",
         optUpDownDrawer: "Open channel drawer",
+        lblRemInvertUpDown: "Invert Up / Down Channel Zap",
+        hintRemInvertUpDown: "Up tunes +1 and Down tunes -1 in fullscreen (menus unchanged)",
         lblRemOk: "Full-screen OK",
         optOkConfirm: "Show bottom info card",
         optOkDrawer: "Open channel drawer",
@@ -1477,6 +1515,12 @@
       byId("bufBalT").textContent = L.bufBalT; byId("bufBalD").textContent = L.bufBalD;
       byId("bufStbT").textContent = L.bufStbT; byId("bufStbD").textContent = L.bufStbD;
       byId("lblAutoPl").textContent = L.lblAutoPl;
+      byId("lblEpgEnabled").textContent = L.lblEpgEnabled;
+      byId("hintEpgEnabled").textContent = L.hintEpgEnabled;
+      byId("lblDrawerEpgMode").textContent = L.lblDrawerEpgMode;
+      byId("drawerEpgMode").options[0].textContent = L.optDrawerEpgAlways;
+      byId("drawerEpgMode").options[1].textContent = L.optDrawerEpgOnDemand;
+      byId("drawerEpgMode").options[2].textContent = L.optDrawerEpgHidden;
       byId("lblAutoEpg").textContent = L.lblAutoEpg;
       byId("lblEpgOffset").textContent = L.lblEpgOffset;
       Array.prototype.forEach.call(byId("epgOffsetMinutes").options, function(opt) {
@@ -1510,6 +1554,8 @@
       byId("lblRemUpDown").textContent = L.lblRemUpDown;
       byId("remUpDown").options[0].textContent = L.optUpDownStep;
       byId("remUpDown").options[1].textContent = L.optUpDownDrawer;
+      byId("lblRemInvertUpDown").textContent = L.lblRemInvertUpDown;
+      byId("hintRemInvertUpDown").textContent = L.hintRemInvertUpDown;
       byId("lblRemOk").textContent = L.lblRemOk;
       byId("remOk").options[0].textContent = L.optOkConfirm;
       byId("remOk").options[1].textContent = L.optOkDrawer;
@@ -1965,11 +2011,24 @@
         c.classList.toggle("selected", Number(c.getAttribute("data-buf")) === selectedBuffer);
       });
       byId("autoPlaylist").value = (state && state.autoUpdatePlaylist) || "STARTUP";
+      var epgOn = state ? (state.epgEnabled !== false) : true;
+      byId("epgEnabled").checked = epgOn;
+      byId("drawerEpgMode").value = (state && state.drawerEpgMode) || "always";
       byId("autoEpg").value = (state && state.autoUpdateEpg) || "STARTUP";
       byId("epgOffsetMinutes").value = String((state && state.epgOffsetMinutes) || 0);
+      syncEpgControlDisabledState(epgOn);
       byId("logoPrefetch").checked = state ? !!state.logoPrefetch : true;
       byId("logoLoad").checked = state ? !!state.logoLoad : true;
     }
+    function syncEpgControlDisabledState(epgOn) {
+      ["drawerEpgMode", "autoEpg", "epgOffsetMinutes"].forEach(function(id) {
+        var el = byId(id);
+        if (el) el.disabled = !epgOn;
+      });
+    }
+    byId("epgEnabled").addEventListener("change", function() {
+      syncEpgControlDisabledState(byId("epgEnabled").checked);
+    });
     document.querySelectorAll("#uiScaleSeg .seg-card").forEach(function(c) {
       c.addEventListener("click", function() {
         selectedUiScale = c.getAttribute("data-scale");
@@ -2009,6 +2068,8 @@
           dnsMode: selectedDnsMode,
           playbackBufferMin: selectedBuffer,
           autoUpdatePlaylist: byId("autoPlaylist").value,
+          epgEnabled: byId("epgEnabled").checked,
+          drawerEpgMode: byId("drawerEpgMode").value,
           autoUpdateEpg: byId("autoEpg").value,
           epgOffsetMinutes: Number(byId("epgOffsetMinutes").value || 0),
           logoPrefetch: byId("logoPrefetch").checked,
@@ -2023,6 +2084,7 @@
     function renderRemote() {
       var L = tr();
       byId("remUpDown").value = (state && state.remoteUpDown) || "CHANNEL_STEP";
+      byId("remInvertUpDown").checked = state ? !!state.remoteInvertUpDown : false;
       byId("remOk").value = (state && state.remoteOk) || "CONFIRM";
       byId("remDigits").value = (state && state.remoteDigits) || "DIRECT";
       byId("remChKeys").checked = state ? !!state.remoteChannelKeys : true;
@@ -2048,6 +2110,7 @@
       try {
         var res = await api("/api/remote", {
           upDown: byId("remUpDown").value,
+          invertUpDown: byId("remInvertUpDown").checked,
           ok: byId("remOk").value,
           digits: byId("remDigits").value,
           channelKeys: byId("remChKeys").checked

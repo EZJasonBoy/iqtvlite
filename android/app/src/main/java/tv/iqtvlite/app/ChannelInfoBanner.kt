@@ -132,6 +132,7 @@ fun ChannelInfoBanner(
     uiScale: UiScalePreset = UiScalePreset.DEFAULT,
     uiAlpha: Float = TvDesignTokens.ALPHA_INFO_CARD,
     showExactResolution: Boolean = false,
+    showEpgInfo: Boolean = true,
     animate: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -404,147 +405,153 @@ fun ChannelInfoBanner(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    if (showEpgInfo || catchupConfiguration != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
 
-                    val nextText = nextProgramTitle?.trim().takeIf { !it.isNullOrBlank() && catchupConfiguration == null }
-                    val nextTimeText = InfoCardPolicy.formatClockTime(nextProgramStartMs)
-                    val hasNextColumn = nextText != null
+                        val nextText = nextProgramTitle?.trim().takeIf { !it.isNullOrBlank() && catchupConfiguration == null }
+                        val nextTimeText = InfoCardPolicy.formatClockTime(nextProgramStartMs)
+                        val hasNextColumn = nextText != null
 
-                    Row(
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        val currentColModifier = when {
-                            hasNextColumn -> Modifier.weight(0.56f)
-                            catchupConfiguration != null -> Modifier.fillMaxWidth()
-                            else -> Modifier.fillMaxWidth(0.68f)
-                        }
-                        Column(modifier = currentColModifier) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    text = programText,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontSize = (16.5f * tScale).sp,
-                                        lineHeight = (20f * tScale).sp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = if (programTitle.isNullOrBlank()) {
-                                        TvDesignTokens.TextMuted
-                                    } else {
-                                        Color(0xFFE4EAF4)
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .testTag("info_card_program"),
-                                )
-                                if (programTime.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    if (catchupCurrentTime.isNotEmpty() && programTime.startsWith(catchupCurrentTime)) {
-                                        val restTime = programTime.removePrefix(catchupCurrentTime)
-                                        val styledTime = buildAnnotatedString {
-                                            withStyle(
-                                                SpanStyle(
-                                                    color = if (seekOverlayVisible) TvDesignTokens.BrandLiteBlue else TvDesignTokens.TextPrimary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = (12.5f * tScale).sp,
-                                                )
-                                            ) {
-                                                append(catchupCurrentTime)
-                                            }
-                                            append(restTime)
-                                        }
-                                        Text(
-                                            text = styledTime,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = (11.5f * tScale).sp),
-                                            color = TvDesignTokens.TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.testTag("info_card_program_time"),
-                                        )
-                                    } else {
-                                        Text(
-                                            text = programTime,
-                                            style = MaterialTheme.typography.labelMedium.copy(fontSize = (11.5f * tScale).sp),
-                                            color = TvDesignTokens.TextSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.testTag("info_card_program_time"),
-                                        )
-                                    }
-                                } else {
-                                    Box(modifier = Modifier.testTag("info_card_program_time"))
-                                }
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            val currentColModifier = when {
+                                hasNextColumn -> Modifier.weight(0.56f)
+                                catchupConfiguration != null -> Modifier.fillMaxWidth()
+                                else -> Modifier.fillMaxWidth(0.68f)
                             }
-
-                            if (progressValue != null) {
-                                Spacer(modifier = Modifier.height(5.dp))
-                                BannerProgressBar(
-                                    progress = progressValue,
-                                    modifier = Modifier.testTag("info_card_progress"),
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.height(5.dp))
-                                Box(modifier = Modifier.height(3.dp).testTag("info_card_progress"))
-                            }
-                        }
-
-                        if (nextText != null) {
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(1.dp)
-                                    .height(26.dp)
-                                    .background(Color.White.copy(alpha = 0.12f))
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(0.44f)) {
+                            Column(modifier = currentColModifier) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
-                                        text = if (lang == AppLang.EN) "NEXT" else "下一节目",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = (11f * tScale).sp,
-                                            lineHeight = (13f * tScale).sp,
+                                        text = programText,
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontSize = (16.5f * tScale).sp,
+                                            lineHeight = (20f * tScale).sp,
                                             fontWeight = FontWeight.Medium,
                                         ),
-                                        color = Color(0xFF8C9BB0),
+                                        color = if (programTitle.isNullOrBlank()) {
+                                            TvDesignTokens.TextMuted
+                                        } else {
+                                            Color(0xFFE4EAF4)
+                                        },
                                         maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .testTag("info_card_program"),
                                     )
-                                    if (nextTimeText.isNotEmpty()) {
+                                    if (programTime.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        if (catchupCurrentTime.isNotEmpty() && programTime.startsWith(catchupCurrentTime)) {
+                                            val restTime = programTime.removePrefix(catchupCurrentTime)
+                                            val styledTime = buildAnnotatedString {
+                                                withStyle(
+                                                    SpanStyle(
+                                                        color = if (seekOverlayVisible) TvDesignTokens.BrandLiteBlue else TvDesignTokens.TextPrimary,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = (12.5f * tScale).sp,
+                                                    )
+                                                ) {
+                                                    append(catchupCurrentTime)
+                                                }
+                                                append(restTime)
+                                            }
+                                            Text(
+                                                text = styledTime,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = (11.5f * tScale).sp),
+                                                color = TvDesignTokens.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.testTag("info_card_program_time"),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = programTime,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontSize = (11.5f * tScale).sp),
+                                                color = TvDesignTokens.TextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.testTag("info_card_program_time"),
+                                            )
+                                        }
+                                    } else {
+                                        Box(modifier = Modifier.testTag("info_card_program_time"))
+                                    }
+                                }
+
+                                if (progressValue != null) {
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    BannerProgressBar(
+                                        progress = progressValue,
+                                        modifier = Modifier.testTag("info_card_progress"),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Box(modifier = Modifier.height(3.dp).testTag("info_card_progress"))
+                                }
+                            }
+
+                            if (nextText != null) {
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(26.dp)
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(0.44f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
                                         Text(
-                                            text = nextTimeText,
+                                            text = if (lang == AppLang.EN) "NEXT" else "下一节目",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontSize = (11f * tScale).sp,
                                                 lineHeight = (13f * tScale).sp,
+                                                fontWeight = FontWeight.Medium,
                                             ),
-                                            color = TvDesignTokens.TextSecondary,
+                                            color = Color(0xFF8C9BB0),
                                             maxLines = 1,
                                         )
+                                        if (nextTimeText.isNotEmpty()) {
+                                            Text(
+                                                text = nextTimeText,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = (11f * tScale).sp,
+                                                    lineHeight = (13f * tScale).sp,
+                                                ),
+                                                color = TvDesignTokens.TextSecondary,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = nextText,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontSize = (14.5f * tScale).sp,
+                                            lineHeight = (19f * tScale).sp,
+                                            fontWeight = FontWeight.Normal,
+                                        ),
+                                        color = Color(0xFFC5D0E0),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = nextText,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = (14.5f * tScale).sp,
-                                        lineHeight = (19f * tScale).sp,
-                                        fontWeight = FontWeight.Normal,
-                                    ),
-                                    color = Color(0xFFC5D0E0),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
                             }
                         }
+                    } else {
+                        Box(modifier = Modifier.testTag("info_card_program"))
+                        Box(modifier = Modifier.testTag("info_card_program_time"))
+                        Box(modifier = Modifier.testTag("info_card_progress"))
                     }
                 }
                 }

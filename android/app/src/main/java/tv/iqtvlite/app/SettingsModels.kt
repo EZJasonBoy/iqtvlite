@@ -50,6 +50,7 @@ data class SettingsUiState(
     val jingcaiExperiment: JingcaiExperiment.Mode,
     val remoteBindings: List<KeyBinding>,
     val remoteDigits: RemoteHabits.Digits,
+    val remoteInvertUpDown: Boolean = false,
     val captureRequest: Pair<RemoteAction, Boolean>?,
     val autoUpdatePlaylist: AutoUpdateConfig.Interval,
     val autoUpdateEpg: AutoUpdateConfig.Interval,
@@ -68,6 +69,8 @@ data class SettingsUiState(
     val doubleBackExitEnabled: Boolean = true,
     val epgRetentionDays: Int = 7,
     val epgUpdateOnPlaylistChange: Boolean = true,
+    val epgEnabled: Boolean = true,
+    val drawerEpgMode: DrawerEpgMode = DrawerEpgMode.DEFAULT,
     val uiTransparencyPct: Int = 18,
     val infoPanelTimeoutSec: Int = 5,
     val showInfoOnZap: Boolean = true,
@@ -115,6 +118,7 @@ data class SettingsActions(
     val onSelectPlaylistInterval: (AutoUpdateConfig.Interval) -> Unit,
     val onSelectEpgInterval: (AutoUpdateConfig.Interval) -> Unit,
     val onSelectRemoteUpDown: (RemoteHabits.UpDown) -> Unit,
+    val onToggleRemoteInvertUpDown: (Boolean) -> Unit = {},
     val onSelectRemoteOk: (RemoteHabits.Ok) -> Unit,
     val onSelectRemoteDigits: (RemoteHabits.Digits) -> Unit,
     val onSourceConfigClick: () -> Unit,
@@ -148,6 +152,8 @@ data class SettingsActions(
     val onToggleDoubleBackExit: (Boolean) -> Unit = {},
     val onSelectEpgRetentionDays: (Int) -> Unit = {},
     val onToggleEpgOnPlaylistChange: (Boolean) -> Unit = {},
+    val onToggleEpgEnabled: (Boolean) -> Unit = {},
+    val onSelectDrawerEpgMode: (DrawerEpgMode) -> Unit = {},
     val onSelectUiTransparencyPct: (Int) -> Unit = {},
     val onSelectInfoPanelTimeoutSec: (Int) -> Unit = {},
     val onToggleShowInfoOnZap: (Boolean) -> Unit = {},
@@ -206,6 +212,7 @@ internal const val PICKER_GLOBAL_UA = "global_ua"
 internal const val PICKER_GLOBAL_HEADERS = SettingsNavPolicy.PICKER_GLOBAL_HEADERS
 internal const val PICKER_GLOBAL_HEADERS_MANUAL = SettingsNavPolicy.PICKER_GLOBAL_HEADERS_MANUAL
 internal const val PICKER_EPG_RETENTION = "epg_retention"
+internal const val PICKER_DRAWER_EPG_MODE = "drawer_epg_mode"
 internal const val PICKER_UI_TRANSPARENCY = "ui_transparency"
 internal const val PICKER_INFO_TIMEOUT = "info_timeout"
 internal const val PICKER_VIDEO_DECODER = "video_decoder"

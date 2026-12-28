@@ -107,7 +107,7 @@ object AutoUpdateScheduler {
                         }
                     }
                     val epg = BackgroundSourceUpdater.resolveOrDetectEpgSource(appContext)
-                    if (epg.isNotBlank() && Prefs.isEpgUpdateOnPlaylistChange(appContext)) {
+                    if (epg.isNotBlank() && Prefs.isEpgEnabled(appContext) && Prefs.isEpgUpdateOnPlaylistChange(appContext)) {
                         attempted = true
                         val data = runCatching { BackgroundSourceUpdater.refreshEpg(appContext, epg) }.getOrNull()
                         onEpgResult(appContext, data?.isNetworkSuccess == true)
@@ -146,7 +146,7 @@ object AutoUpdateScheduler {
                     }
                     _events.tryEmit(msg)
                 }
-                if (epg) {
+                if (epg && Prefs.isEpgEnabled(appContext)) {
                     val source = BackgroundSourceUpdater.resolveOrDetectEpgSource(appContext)
                     val data = if (source.isBlank()) null else BackgroundSourceUpdater.refreshEpg(appContext, source)
                     val ok = data?.isNetworkSuccess == true
@@ -188,7 +188,7 @@ object AutoUpdateScheduler {
                 startupRefreshDone = !firstPass,
                 now = now,
             )
-            val epgDue = AutoUpdateConfig.shouldRefresh(
+            val epgDue = Prefs.isEpgEnabled(context) && AutoUpdateConfig.shouldRefresh(
                 interval = epgInterval,
                 lastSuccessAt = Prefs.getLastEpgUpdateTime(context),
                 lastFailureAt = Prefs.getEpgLastFailure(context),

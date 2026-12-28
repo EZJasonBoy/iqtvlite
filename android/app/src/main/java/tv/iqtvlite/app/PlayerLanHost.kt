@@ -23,6 +23,8 @@ internal class PlayerLanCallbacks(
     val onTogglePlayPause: () -> Boolean,
     val onBackToLive: () -> Boolean,
     val onSeek: (Long) -> Boolean,
+    val onPrepareDrawerOpen: () -> Unit = {},
+    val onAfterDrawerClose: () -> Unit = {},
 )
 
 /**
@@ -68,10 +70,11 @@ internal fun PlayerLanHost(
                 override fun seekForward(): Boolean = cbs.onSeek(10_000L)
                 override fun toggleDrawer(): Boolean {
                     if (uiController.isDrawerOpen) {
+                        cbs.onAfterDrawerClose()
                         sidebarController.closeDrawer()
                         uiController.closeDrawer()
                     } else {
-                        sidebarController.openDrawer()
+                        cbs.onPrepareDrawerOpen()
                         uiController.openDrawer()
                     }
                     return true

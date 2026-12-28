@@ -504,6 +504,18 @@ internal fun SettingsPickerRouter(
                 },
             )
         }
+        PICKER_DRAWER_EPG_MODE -> t("选台列表节目单", "Channel Drawer EPG") to DrawerEpgMode.entries.map { mode ->
+            SettingsPickerOption(
+                id = "drawer_epg_${mode.id}",
+                title = mode.localizedLabel(lang),
+                description = mode.localizedDescription(lang),
+                selected = state.drawerEpgMode == mode,
+                onSelect = {
+                    actions.onSelectDrawerEpgMode(mode)
+                    actions.onClosePicker()
+                },
+            )
+        }
         PICKER_EPG_RETENTION -> t("保存节目预告天数", "EPG Retention Days") to listOf(1, 3, 5, 7, 14, 21).map { d ->
             SettingsPickerOption(
                 id = "epg_days_$d",

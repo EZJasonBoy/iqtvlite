@@ -318,6 +318,15 @@ class SourceConfigLanServer(
                             payload.optInt("epgOffsetMinutes", 0)
                         )
                     }
+                    if (payload.has("epgEnabled")) {
+                        Prefs.setEpgEnabled(appContext, payload.optBoolean("epgEnabled", true))
+                    }
+                    if (payload.has("drawerEpgMode")) {
+                        Prefs.setDrawerEpgMode(
+                            appContext,
+                            DrawerEpgMode.parse(payload.optString("drawerEpgMode"))
+                        )
+                    }
                     onStateChanged()
                     jsonOk(JSONObject().put("ok", true).put("state", buildStateJson()).toString())
                 }
@@ -358,6 +367,9 @@ class SourceConfigLanServer(
                                 it.name.equals(payload.optString("digits"), ignoreCase = true)
                             }
                             if (habit != null) Prefs.setRemoteDigits(appContext, habit)
+                        }
+                        if (payload.has("invertUpDown")) {
+                            Prefs.setRemoteInvertUpDown(appContext, payload.optBoolean("invertUpDown", false))
                         }
                         Prefs.setRemoteBindings(appContext, bindings)
                     }
@@ -939,6 +951,8 @@ class SourceConfigLanServer(
                 put("ipStackPreference", Prefs.getIpStackPreference(appContext).id)
                 put("dnsMode", Prefs.getDnsMode(appContext).id)
                 put("epgOffsetMinutes", Prefs.getEpgOffsetMinutes(appContext))
+                put("epgEnabled", Prefs.isEpgEnabled(appContext))
+                put("drawerEpgMode", Prefs.getDrawerEpgMode(appContext).id)
                 put("infoOkMode", if (Prefs.getInfoOkMode(appContext) == InfoCardPolicy.InfoOkMode.DIRECT) "direct" else "two_step")
                 put("playbackBufferMin", Prefs.getPlaybackBufferMin(appContext))
                 put("autoUpdatePlaylist", Prefs.getAutoUpdatePlaylist(appContext).name)
@@ -947,6 +961,7 @@ class SourceConfigLanServer(
                 put("logoLoad", Prefs.isLogoLoadEnabled(appContext))
 
                 put("remoteUpDown", RemoteBindings.deriveUpDownHabit(bindings).name)
+                put("remoteInvertUpDown", remoteSettings.invertUpDown)
                 put("remoteOk", RemoteBindings.deriveOkHabit(bindings).name)
                 put("remoteDigits", remoteSettings.digits.name)
                 put("remoteChannelKeys", RemoteBindings.deriveChannelKeysEnabled(bindings))

@@ -69,6 +69,8 @@ object SettingsIA {
             "settings_recent_entry",
         ),
         SettingsPage.EPG to listOf(
+            "settings_epg_enabled",
+            "settings_drawer_epg_mode",
             "settings_epg_retention",
             "settings_auto_epg",
             "settings_epg_offset",
@@ -114,6 +116,7 @@ object SettingsIA {
         ),
         SettingsPage.REMOTE to listOf(
             "settings_remote_updown",
+            "settings_remote_invert_updown",
             "settings_remote_ok",
             "settings_remote_digits",
             "settings_remote_channel_keys",

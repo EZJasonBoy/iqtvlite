@@ -31,6 +31,7 @@ object Prefs {
     private const val KEY_REMOTE_BACK = "remote_back"
     private const val KEY_REMOTE_DIGITS = "remote_digits"
     private const val KEY_REMOTE_CHANNEL_KEYS = "remote_channel_keys"
+    private const val KEY_REMOTE_INVERT_UPDOWN = "remote_invert_updown"
     // FULLFIX §7：功能→按键全映射（与 RemoteBindings.PREFS_KEY 保持单源一致）。
     private const val KEY_REMOTE_ACTION_BINDINGS = RemoteBindings.PREFS_KEY
     // t205: start-up buffer tier (300/400/500 ms), default 稳/500.
@@ -65,6 +66,8 @@ object Prefs {
     private const val KEY_PLAYLIST_SORT_MODE = "pref_playlist_sort_mode"
     private const val KEY_EPG_RETENTION_DAYS = "pref_epg_retention_days"
     private const val KEY_EPG_UPDATE_ON_PLAYLIST_CHANGE = "pref_epg_update_on_playlist_change"
+    private const val KEY_EPG_ENABLED = "pref_epg_enabled"
+    private const val KEY_DRAWER_EPG_MODE = "pref_drawer_epg_mode"
     private const val KEY_UI_TRANSPARENCY_PCT = "pref_ui_transparency_pct"
     private const val KEY_INFO_PANEL_TIMEOUT_SEC = "pref_info_panel_timeout_sec"
     private const val KEY_SHOW_INFO_ON_ZAP = "pref_show_info_on_zap"
@@ -313,7 +316,15 @@ object Prefs {
             back = RemoteHabits.parseBack(p.getString(KEY_REMOTE_BACK, null)),
             digits = RemoteHabits.parseDigits(p.getString(KEY_REMOTE_DIGITS, null)),
             channelKeysEnabled = p.getBoolean(KEY_REMOTE_CHANNEL_KEYS, true),
+            invertUpDown = p.getBoolean(KEY_REMOTE_INVERT_UPDOWN, false),
         )
+    }
+
+    fun isRemoteInvertUpDown(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_REMOTE_INVERT_UPDOWN, false)
+
+    fun setRemoteInvertUpDown(context: Context, invert: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_REMOTE_INVERT_UPDOWN, invert).apply()
     }
 
     fun setRemoteUpDown(context: Context, value: RemoteHabits.UpDown) {
@@ -344,6 +355,7 @@ object Prefs {
             .remove(KEY_REMOTE_BACK)
             .remove(KEY_REMOTE_DIGITS)
             .remove(KEY_REMOTE_CHANNEL_KEYS)
+            .remove(KEY_REMOTE_INVERT_UPDOWN)
             .remove(KEY_REMOTE_ACTION_BINDINGS)
             .apply()
     }
@@ -830,6 +842,20 @@ object Prefs {
         getPrefs(context).edit().putInt(KEY_EPG_OFFSET_MINUTES, minutes.coerceIn(-720, 720)).apply()
     }
 
+    fun isEpgEnabled(context: Context): Boolean =
+        getPrefs(context).getBoolean(KEY_EPG_ENABLED, true)
+
+    fun setEpgEnabled(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_EPG_ENABLED, enabled).apply()
+    }
+
+    fun getDrawerEpgMode(context: Context): DrawerEpgMode =
+        DrawerEpgMode.parse(getPrefs(context).getString(KEY_DRAWER_EPG_MODE, null))
+
+    fun setDrawerEpgMode(context: Context, mode: DrawerEpgMode) {
+        getPrefs(context).edit().putString(KEY_DRAWER_EPG_MODE, mode.id).apply()
+    }
+
     /** Per-channel decoder override: `"auto"` (follow global), `"HARDWARE"`, or `"SOFTWARE"`. */
     fun getChannelDecoderOverride(context: Context, channelKey: String): String {
         if (channelKey.isBlank()) return "auto"
@@ -914,11 +940,13 @@ object Prefs {
         KEY_ZAP_PRECONNECT,
         KEY_MULTICAST_PREWARM,
         KEY_REMOTE_CHANNEL_KEYS,
+        KEY_REMOTE_INVERT_UPDOWN,
         KEY_AUTO_CHECK_UPDATE,
         KEY_AUTO_START_ON_BOOT,
         KEY_RESUME_LAST_CHANNEL,
         KEY_HOME_PIP_ENABLED,
         KEY_DOUBLE_BACK_EXIT,
+        KEY_EPG_ENABLED,
         KEY_EPG_UPDATE_ON_PLAYLIST_CHANGE,
         KEY_SHOW_INFO_ON_ZAP,
         KEY_SHOW_CLOCK_IN_PLAYER,

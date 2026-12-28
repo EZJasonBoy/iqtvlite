@@ -149,6 +149,7 @@ internal fun PlayerSettingsHost(
         jingcaiExperiment = prefs.jingcaiExperiment,
         remoteBindings = remoteCbs.remoteBindings,
         remoteDigits = prefs.remoteHabits.digits,
+        remoteInvertUpDown = prefs.remoteHabits.invertUpDown,
         captureRequest = runtime.captureRequest,
         autoUpdatePlaylist = prefs.autoUpdatePlaylist,
         autoUpdateEpg = prefs.autoUpdateEpg,
@@ -166,6 +167,8 @@ internal fun PlayerSettingsHost(
         doubleBackExitEnabled = prefs.doubleBackExitEnabled,
         epgRetentionDays = prefs.epgRetentionDays,
         epgUpdateOnPlaylistChange = prefs.epgUpdateOnPlaylistChange,
+        epgEnabled = prefs.epgEnabled,
+        drawerEpgMode = prefs.drawerEpgMode,
         uiTransparencyPct = prefs.uiTransparencyPct,
         infoPanelTimeoutSec = prefs.infoPanelTimeoutSec,
         showInfoOnZap = prefs.showInfoOnZap,
@@ -252,6 +255,18 @@ internal fun PlayerSettingsHost(
             val updated = RemoteBindings.applyUpDownHabit(remoteCbs.remoteBindings, habit, chKeys)
             Prefs.setRemoteUpDown(context, habit)
             remoteCbs.onBindingsChanged(updated)
+        },
+        onToggleRemoteInvertUpDown = { enabled ->
+            Prefs.setRemoteInvertUpDown(context, enabled)
+            prefs.remoteHabits = prefs.remoteHabits.copy(invertUpDown = enabled)
+            remoteCbs.onRemoteSettingsChanged(prefs.remoteHabits)
+            prefs.notifySettings(
+                if (enabled) {
+                    AppStrings.tr(prefs.appLanguage, "已反转上下键换台：↑ 频道号+1，↓ 频道号-1", "Inverted channel zap: Up = +1, Down = -1")
+                } else {
+                    AppStrings.tr(prefs.appLanguage, "已恢复默认换台方向：↑ 频道号-1，↓ 频道号+1", "Default channel zap: Up = -1, Down = +1")
+                },
+            )
         },
         onSelectRemoteOk = { habit ->
             var updated = RemoteBindings.applyOkHabit(remoteCbs.remoteBindings, habit)
@@ -604,6 +619,28 @@ internal fun PlayerSettingsHost(
         onToggleEpgOnPlaylistChange = { enabled ->
             prefs.epgUpdateOnPlaylistChange = enabled
             Prefs.setEpgUpdateOnPlaylistChange(context, enabled)
+        },
+        onToggleEpgEnabled = { enabled ->
+            prefs.epgEnabled = enabled
+            Prefs.setEpgEnabled(context, enabled)
+            prefs.notifySettings(
+                if (enabled) {
+                    AppStrings.tr(prefs.appLanguage, "已启用 EPG 节目单", "EPG enabled")
+                } else {
+                    AppStrings.tr(prefs.appLanguage, "已关闭 EPG 节目单，不再加载与展示", "EPG disabled")
+                },
+            )
+        },
+        onSelectDrawerEpgMode = { mode ->
+            prefs.drawerEpgMode = mode
+            Prefs.setDrawerEpgMode(context, mode)
+            prefs.notifySettings(
+                AppStrings.tr(
+                    prefs.appLanguage,
+                    "选台列表节目单：${mode.localizedLabel(prefs.appLanguage)}",
+                    "Drawer EPG: ${mode.localizedLabel(prefs.appLanguage)}",
+                ),
+            )
         },
         onSelectUiTransparencyPct = { pct ->
             prefs.uiTransparencyPct = pct

@@ -74,6 +74,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         val uiTransparencyPct: Int = 18,
         val lang: AppLang = AppLang.ZH,
         val favoriteUrls: Set<String> = emptySet(),
+        val epgEnabled: Boolean = true,
+        val drawerEpgMode: DrawerEpgMode = DrawerEpgMode.DEFAULT,
     )
 
     interface Listener {
@@ -97,6 +99,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private var activeColumn: DrawerColumn = DrawerColumn.Channels
     private var showGroups = false
     private var showDates = false
+    private var programsExpanded = false
+    private var focusProgramsOnLoadUrl: String? = null
 
     private var focusedSourceIndex = 0
     private var focusedGroupIndex = 0
@@ -554,6 +558,29 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         datesPanel.setBackgroundColor(translucent)
     }
 
+    private fun effectiveProgramsPanelVisible(): Boolean {
+        if (showGroups) return false
+        return when (EpgDisplayPolicy.effectiveDrawerMode(snapshot.epgEnabled, snapshot.drawerEpgMode)) {
+            DrawerEpgMode.ALWAYS_SHOW -> true
+            DrawerEpgMode.ON_DEMAND_RIGHT -> programsExpanded
+            DrawerEpgMode.HIDDEN -> false
+        }
+    }
+
+    private fun resolveEffectivePrograms(ch: Channel, programs: List<EpgProgram>): List<EpgProgram> {
+        val epgSettled = !snapshot.epgSourceConfigured || snapshot.epgLoadFailed || snapshot.epgVersion > 0
+        return if (programs.isEmpty() && epgSettled && CatchupHelper.supportsCatchup(ch)) {
+            CatchupHelper.generateHourlyFallbackPrograms(
+                channel = ch,
+                nowMs = System.currentTimeMillis(),
+                zoneId = ZoneId.systemDefault(),
+                lang = snapshot.lang,
+            )
+        } else {
+            programs
+        }
+    }
+
     fun updateSnapshot(newSnapshot: Snapshot) {
         val prev = snapshot
         snapshot = newSnapshot
@@ -587,6 +614,45 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             prev.selectedChannelUrl != newSnapshot.selectedChannelUrl
         val nowProgramsChanged = prev.nowProgramByChannelUrl !== newSnapshot.nowProgramByChannelUrl
         val favoritesChanged = prev.favoriteUrls != newSnapshot.favoriteUrls
+        val epgEnabledChanged = prev.epgEnabled != newSnapshot.epgEnabled
+        val drawerEpgModeChanged = prev.drawerEpgMode != newSnapshot.drawerEpgMode
+        val epgDisplayChanged = epgEnabledChanged || drawerEpgModeChanged
+
+        if (epgDisplayChanged) {
+            val mode = EpgDisplayPolicy.effectiveDrawerMode(newSnapshot.epgEnabled, newSnapshot.drawerEpgMode)
+            when (mode) {
+                DrawerEpgMode.HIDDEN -> {
+                    epgLoadJob?.cancel()
+                    epgPrefetchJob?.cancel()
+                    epgLoading = false
+                    focusProgramsOnLoadUrl = null
+                    programsExpanded = false
+                    showDates = false
+                    datesPanel.visibility = GONE
+                    programsPanel.visibility = GONE
+                    if (activeColumn == DrawerColumn.Programs || activeColumn == DrawerColumn.Dates) {
+                        setActiveColumnInternal(DrawerColumn.Channels)
+                        refreshColumnHighlights()
+                    }
+                }
+                DrawerEpgMode.ALWAYS_SHOW -> {
+                    programsExpanded = false
+                    focusProgramsOnLoadUrl = null
+                    if (isOpen && !showGroups) {
+                        programsPanel.visibility = VISIBLE
+                    }
+                }
+                DrawerEpgMode.ON_DEMAND_RIGHT -> {
+                    focusProgramsOnLoadUrl = null
+                    if (isOpen && activeColumn != DrawerColumn.Programs && activeColumn != DrawerColumn.Dates) {
+                        programsExpanded = false
+                        showDates = false
+                        datesPanel.visibility = GONE
+                        programsPanel.visibility = GONE
+                    }
+                }
+            }
+        }
 
         applyLocalizedStaticHeaders()
 
@@ -683,10 +749,16 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 channelsAdapter.notifyDataSetChanged()
                 scrollChannelBounded(focusedChannelIndex)
                 updateChannelCounter()
-                if (!showGroups) scheduleEpgLoad(immediate = true)
+                if (effectiveProgramsPanelVisible()) scheduleEpgLoad(immediate = true)
             } else {
                 channelsDirty = true
                 channelsMetaDirty = false
+            }
+        } else if (epgEnabledChanged) {
+            if (isOpen) {
+                channelsAdapter.notifyItemRangeChanged(0, newSnapshot.channels.size, PAYLOAD_NOW_OR_PLAYING)
+            } else {
+                channelsMetaDirty = true
             }
         } else if (playingChanged || nowProgramsChanged || favoritesChanged) {
             if (isOpen) {
@@ -710,8 +782,10 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             updateChannelCounter()
         }
 
-        if (isOpen && !showGroups &&
-            (prev.epgVersion != newSnapshot.epgVersion || prev.epgOffsetMinutes != newSnapshot.epgOffsetMinutes)
+        if (isOpen && effectiveProgramsPanelVisible() &&
+            (prev.epgVersion != newSnapshot.epgVersion ||
+                prev.epgOffsetMinutes != newSnapshot.epgOffsetMinutes ||
+                epgDisplayChanged)
         ) {
             scheduleEpgLoad(immediate = true)
         }
@@ -730,6 +804,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             pendingSourcePreviewJob?.cancel()
             pendingSourcePreviewJob = null
             pendingPreviewSource = null
+            focusProgramsOnLoadUrl = null
+            programsExpanded = false
+            epgLoading = false
             LogoLoader.logPerfCounters(drawerOpen = false)
             val tClose = SystemClock.elapsedRealtime()
             visibility = GONE
@@ -737,7 +814,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             showDates = false
             sourcesPanel.visibility = GONE
             groupsPanel.visibility = GONE
-            programsPanel.visibility = VISIBLE
+            programsPanel.visibility = GONE
             datesPanel.visibility = GONE
             setActiveColumnInternal(DrawerColumn.Channels)
             PerfTrace.d { "drawer_close ms=${SystemClock.elapsedRealtime() - tClose}" }
@@ -747,9 +824,11 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         perfOpenAtMs = SystemClock.elapsedRealtime()
         showGroups = false
         showDates = false
+        programsExpanded = false
+        focusProgramsOnLoadUrl = null
         sourcesPanel.visibility = GONE
         groupsPanel.visibility = GONE
-        programsPanel.visibility = VISIBLE
+        programsPanel.visibility = if (effectiveProgramsPanelVisible()) VISIBLE else GONE
         datesPanel.visibility = GONE
         setActiveColumnInternal(DrawerColumn.Channels)
 
@@ -758,17 +837,29 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         applyLocalizedStaticHeaders()
 
         val channels = snapshot.channels
-        val knownUrls = HashSet<String>(channels.size * 2).apply { for (c in channels) add(c.url) }
-        val targetUrl = PerfPolicy.drawerOpenPositionAnchor(
-            playingUrl = snapshot.selectedChannelUrl,
-            browseAnchor = snapshot.initialFocusUrl ?: snapshot.selectedChannelUrl,
-            knownUrls = knownUrls,
-        ) ?: channels.firstOrNull()?.url
+        val selKey = snapshot.selectedChannelKey
+        val selUrl = snapshot.selectedChannelUrl
+        val playingIdx = if (selKey != null || selUrl != null) {
+            channels.indexOfFirst { ch ->
+                (selKey != null && ChannelGrouper.channelIdentityKey(ch) == selKey) ||
+                    (selUrl != null && ch.url == selUrl)
+            }
+        } else -1
 
         val prevFocusedChannel = focusedChannelIndex
-        focusedChannelIndex = if (targetUrl != null) {
-            channels.indexOfFirst { it.url == targetUrl }.coerceAtLeast(0)
-        } else 0
+        focusedChannelIndex = if (playingIdx >= 0) {
+            playingIdx
+        } else {
+            val knownUrls = HashSet<String>(channels.size * 2).apply { for (c in channels) add(c.url) }
+            val targetUrl = PerfPolicy.drawerOpenPositionAnchor(
+                playingUrl = selUrl,
+                browseAnchor = snapshot.initialFocusUrl ?: selUrl,
+                knownUrls = knownUrls,
+            ) ?: channels.firstOrNull()?.url
+            if (targetUrl != null) {
+                channels.indexOfFirst { it.url == targetUrl }.coerceAtLeast(0)
+            } else 0
+        }
 
         visibility = VISIBLE
         when {
@@ -790,7 +881,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         scrollChannelBounded(focusedChannelIndex)
 
         currentFocusedChannel()?.let { listener?.onFocusedChannelChanged(it.url) }
-        scheduleEpgLoad(immediate = true)
+        if (effectiveProgramsPanelVisible()) {
+            scheduleEpgLoad(immediate = true)
+        }
         scheduleUrgentLogoPrefetch()
 
         post {
@@ -834,7 +927,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             groupsPanel.visibility = GONE
             showDates = false
             datesPanel.visibility = GONE
-            programsPanel.visibility = VISIBLE
+            programsExpanded = false
+            focusProgramsOnLoadUrl = null
+            programsPanel.visibility = if (effectiveProgramsPanelVisible()) VISIBLE else GONE
             val prev = focusedChannelIndex
             focusedChannelIndex = idx
             setActiveColumnInternal(DrawerColumn.Channels)
@@ -843,14 +938,16 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             channelsCountView.text = "${focusedChannelIndex + 1}/${snapshot.channels.size}"
             refreshColumnHighlights()
             currentFocusedChannel()?.let { listener?.onFocusedChannelChanged(it.url) }
-            scheduleEpgLoad(immediate = true)
+            if (effectiveProgramsPanelVisible()) scheduleEpgLoad(immediate = true)
             return true
         }
         // 若当前分类下不含在播频道，切回「全部」分组以定位
         if (snapshot.selectedGroup != SidebarState.ALL_GROUP && SidebarState.ALL_GROUP in snapshot.groups) {
             showGroups = false
             groupsPanel.visibility = GONE
-            programsPanel.visibility = VISIBLE
+            programsExpanded = false
+            focusProgramsOnLoadUrl = null
+            programsPanel.visibility = if (effectiveProgramsPanelVisible()) VISIBLE else GONE
             setActiveColumnInternal(DrawerColumn.Channels)
             listener?.onSelectGroup(SidebarState.ALL_GROUP, false)
             return true
@@ -911,10 +1008,12 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 if (chosen.id == shownId && snapshot.groups.size <= 1) {
                     showGroups = false
                     groupsPanel.visibility = GONE
-                    programsPanel.visibility = VISIBLE
+                    programsExpanded = false
+                    focusProgramsOnLoadUrl = null
+                    programsPanel.visibility = if (effectiveProgramsPanelVisible()) VISIBLE else GONE
                     setActiveColumnInternal(DrawerColumn.Channels)
                     refreshColumnHighlights()
-                    scheduleEpgLoad(immediate = true)
+                    if (effectiveProgramsPanelVisible()) scheduleEpgLoad(immediate = true)
                 } else {
                     setActiveColumnInternal(DrawerColumn.Groups)
                     refreshColumnHighlights()
@@ -981,10 +1080,12 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 showGroups = false
                 sourcesPanel.visibility = GONE
                 groupsPanel.visibility = GONE
-                programsPanel.visibility = VISIBLE
+                programsExpanded = false
+                focusProgramsOnLoadUrl = null
+                programsPanel.visibility = if (effectiveProgramsPanelVisible()) VISIBLE else GONE
                 setActiveColumnInternal(DrawerColumn.Channels)
                 refreshColumnHighlights()
-                scheduleEpgLoad(immediate = true)
+                if (effectiveProgramsPanelVisible()) scheduleEpgLoad(immediate = true)
                 true
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
@@ -1037,6 +1138,8 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                     // 逐级展开：先只展开分组列、收起节目单；再向左才展开播放源列
                     showGroups = true
                     showDates = false
+                    programsExpanded = false
+                    focusProgramsOnLoadUrl = null
                     sourcesPanel.visibility = GONE
                     groupsPanel.visibility = VISIBLE
                     programsPanel.visibility = GONE
@@ -1056,16 +1159,51 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
                 true
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                if (visibleDatePrograms.isNotEmpty()) {
-                    setActiveColumnInternal(DrawerColumn.Programs)
-                    refreshColumnHighlights()
-                    scrollProgramBounded(focusedProgramIndex)
-                } else if (epgLoading) {
-                    scheduleEpgLoad(immediate = true)
-                } else {
-                    Toast.makeText(context, t("当前频道暂无节目单", "No EPG for this channel"), Toast.LENGTH_SHORT).show()
+                val mode = EpgDisplayPolicy.effectiveDrawerMode(snapshot.epgEnabled, snapshot.drawerEpgMode)
+                when (mode) {
+                    DrawerEpgMode.HIDDEN -> true
+                    DrawerEpgMode.ALWAYS_SHOW -> {
+                        if (visibleDatePrograms.isNotEmpty()) {
+                            setActiveColumnInternal(DrawerColumn.Programs)
+                            refreshColumnHighlights()
+                            scrollProgramBounded(focusedProgramIndex)
+                        } else if (epgLoading) {
+                            currentFocusedChannel()?.let { focusProgramsOnLoadUrl = it.url }
+                            scheduleEpgLoad(immediate = true)
+                        } else {
+                            Toast.makeText(context, t("当前频道暂无节目单", "No EPG for this channel"), Toast.LENGTH_SHORT).show()
+                        }
+                        true
+                    }
+                    DrawerEpgMode.ON_DEMAND_RIGHT -> {
+                        val ch = currentFocusedChannel() ?: return true
+                        if (programsExpanded && loadedEpgChannelUrl == ch.url && visibleDatePrograms.isNotEmpty()) {
+                            setActiveColumnInternal(DrawerColumn.Programs)
+                            refreshColumnHighlights()
+                            scrollProgramBounded(focusedProgramIndex)
+                            return true
+                        }
+                        val cached = epgCache[ch.url]
+                        if (cached != null) {
+                            val effective = resolveEffectivePrograms(ch, cached)
+                            if (effective.isNotEmpty()) {
+                                programsExpanded = true
+                                programsPanel.visibility = VISIBLE
+                                applyLoadedPrograms(ch, cached)
+                                setActiveColumnInternal(DrawerColumn.Programs)
+                                refreshColumnHighlights()
+                                scrollProgramBounded(focusedProgramIndex)
+                                scheduleAdjacentEpgPrefetch(focusedChannelIndex)
+                            } else {
+                                Toast.makeText(context, t("当前频道暂无节目单", "No EPG for this channel"), Toast.LENGTH_SHORT).show()
+                            }
+                        } else {
+                            focusProgramsOnLoadUrl = ch.url
+                            scheduleEpgLoad(immediate = true, expandAndFocusOnLoad = true)
+                        }
+                        true
+                    }
                 }
-                true
             }
             KeyEvent.KEYCODE_MENU,
             KeyEvent.KEYCODE_BOOKMARK -> {
@@ -1104,6 +1242,11 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             KeyEvent.KEYCODE_DPAD_LEFT -> {
                 showDates = false
                 datesPanel.visibility = GONE
+                if (EpgDisplayPolicy.shouldCollapseProgramsOnLeft(snapshot.epgEnabled, snapshot.drawerEpgMode)) {
+                    programsExpanded = false
+                    focusProgramsOnLoadUrl = null
+                    programsPanel.visibility = GONE
+                }
                 setActiveColumnInternal(DrawerColumn.Channels)
                 refreshColumnHighlights()
                 true
@@ -1259,13 +1402,14 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         val clamped = newIndex.coerceIn(0, channels.lastIndex)
         val prev = focusedChannelIndex
         focusedChannelIndex = clamped
+        focusProgramsOnLoadUrl = null
         notifyFocusMove(channelsAdapter, prev, clamped)
         scrollChannelBounded(clamped)
         updateChannelCounter()
         channels.getOrNull(clamped)?.let { ch ->
             listener?.onFocusedChannelChanged(ch.url)
         }
-        if (!showGroups) scheduleEpgLoad(immediate = false)
+        if (effectiveProgramsPanelVisible()) scheduleEpgLoad(immediate = false)
         scheduleUrgentLogoPrefetch()
     }
 
@@ -1347,11 +1491,21 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         programsLm.scrollToPositionWithOffset(index.coerceIn(0, count - 1), offset)
     }
 
-    private fun scheduleEpgLoad(immediate: Boolean) {
+    private fun scheduleEpgLoad(immediate: Boolean, expandAndFocusOnLoad: Boolean = false) {
         epgLoadJob?.cancel()
+        val mode = EpgDisplayPolicy.effectiveDrawerMode(snapshot.epgEnabled, snapshot.drawerEpgMode)
+        if (mode == DrawerEpgMode.HIDDEN) {
+            epgLoading = false
+            focusProgramsOnLoadUrl = null
+            return
+        }
+        if (mode == DrawerEpgMode.ON_DEMAND_RIGHT && !programsExpanded && !expandAndFocusOnLoad) {
+            epgLoading = false
+            return
+        }
         val ch = currentFocusedChannel()
         if (ch == null) {
-            renderEpgEmpty(t("暂无节目单", "No EPG"))
+            if (!expandAndFocusOnLoad) renderEpgEmpty(t("暂无节目单", "No EPG"))
             return
         }
         programsChannelTitleView.text = ch.title
@@ -1359,13 +1513,35 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         val cached = epgCache[ch.url]
         if (cached != null) {
             epgLoading = false
+            val wantsFocus = focusProgramsOnLoadUrl == ch.url
+            focusProgramsOnLoadUrl = null
+            if (expandAndFocusOnLoad || (wantsFocus && mode == DrawerEpgMode.ON_DEMAND_RIGHT)) {
+                val effective = resolveEffectivePrograms(ch, cached)
+                if (effective.isNotEmpty()) {
+                    programsExpanded = true
+                    programsPanel.visibility = VISIBLE
+                    applyLoadedPrograms(ch, cached)
+                    setActiveColumnInternal(DrawerColumn.Programs)
+                    refreshColumnHighlights()
+                    scrollProgramBounded(focusedProgramIndex)
+                    scheduleAdjacentEpgPrefetch(focusedChannelIndex)
+                } else {
+                    Toast.makeText(context, t("当前频道暂无节目单", "No EPG for this channel"), Toast.LENGTH_SHORT).show()
+                }
+                return
+            }
             applyLoadedPrograms(ch, cached)
+            if (wantsFocus && visibleDatePrograms.isNotEmpty()) {
+                setActiveColumnInternal(DrawerColumn.Programs)
+                refreshColumnHighlights()
+                scrollProgramBounded(focusedProgramIndex)
+            }
             scheduleAdjacentEpgPrefetch(focusedChannelIndex)
             return
         }
 
         epgLoading = true
-        if (loadedEpgChannelUrl != ch.url) {
+        if (!expandAndFocusOnLoad && loadedEpgChannelUrl != ch.url) {
             loadedEpgChannelUrl = null
             loadedEpgAllPrograms = emptyList()
             visibleDatePrograms = emptyList()
@@ -1399,7 +1575,33 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             if (programs.isNotEmpty() || snapshot.epgVersion > 0) {
                 epgCache[ch.url] = programs
             }
+            val latestMode = EpgDisplayPolicy.effectiveDrawerMode(snapshot.epgEnabled, snapshot.drawerEpgMode)
+            val wantsFocus = focusProgramsOnLoadUrl == ch.url
+            focusProgramsOnLoadUrl = null
+            if (latestMode == DrawerEpgMode.HIDDEN || showGroups) return@launch
+            if (latestMode == DrawerEpgMode.ON_DEMAND_RIGHT && !programsExpanded) {
+                if (wantsFocus || expandAndFocusOnLoad) {
+                    val effective = resolveEffectivePrograms(ch, programs)
+                    if (effective.isNotEmpty()) {
+                        programsExpanded = true
+                        programsPanel.visibility = VISIBLE
+                        applyLoadedPrograms(ch, programs)
+                        setActiveColumnInternal(DrawerColumn.Programs)
+                        refreshColumnHighlights()
+                        scrollProgramBounded(focusedProgramIndex)
+                        scheduleAdjacentEpgPrefetch(focusedChannelIndex)
+                    } else {
+                        Toast.makeText(context, t("当前频道暂无节目单", "No EPG for this channel"), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                return@launch
+            }
             applyLoadedPrograms(ch, programs)
+            if (wantsFocus && visibleDatePrograms.isNotEmpty()) {
+                setActiveColumnInternal(DrawerColumn.Programs)
+                refreshColumnHighlights()
+                scrollProgramBounded(focusedProgramIndex)
+            }
             scheduleAdjacentEpgPrefetch(focusedChannelIndex)
         }
     }
@@ -1407,7 +1609,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private fun scheduleAdjacentEpgPrefetch(centerIndex: Int) {
         epgPrefetchJob?.cancel()
         val snap = snapshot
-        if (!isOpen || showGroups || snap.channels.isEmpty()) return
+        if (!isOpen || !effectiveProgramsPanelVisible() || snap.channels.isEmpty()) return
         val provider = snap.epgProgramProvider
         val data = snap.epgData
         if (provider == null && data == null) return
@@ -1445,17 +1647,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         loadedEpgChannelUrl = ch.url
         programsChannelTitleView.text = ch.title
 
-        val epgSettled = !snapshot.epgSourceConfigured || snapshot.epgLoadFailed || snapshot.epgVersion > 0
-        val effectivePrograms = if (programs.isEmpty() && epgSettled && CatchupHelper.supportsCatchup(ch)) {
-            CatchupHelper.generateHourlyFallbackPrograms(
-                channel = ch,
-                nowMs = System.currentTimeMillis(),
-                zoneId = ZoneId.systemDefault(),
-                lang = snapshot.lang,
-            )
-        } else {
-            programs
-        }
+        val effectivePrograms = resolveEffectivePrograms(ch, programs)
         loadedEpgAllPrograms = effectivePrograms
 
         if (effectivePrograms.isEmpty()) {
@@ -1912,6 +2104,11 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
 
         private fun bindNowProgram(holder: ChannelVH, ch: Channel) {
+            if (!EpgDisplayPolicy.shouldShowChannelRowSubtitle(snapshot.epgEnabled)) {
+                if (holder.programTv.visibility != GONE) holder.programTv.visibility = GONE
+                if (holder.progressTrack.visibility != GONE) holder.progressTrack.visibility = GONE
+                return
+            }
             val nowUi = snapshot.nowProgramByChannelUrl[ch.url]
             val progTitle = nowUi?.title
             if (progTitle.isNullOrBlank()) {

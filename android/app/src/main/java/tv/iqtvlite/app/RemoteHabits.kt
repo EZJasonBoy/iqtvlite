@@ -51,6 +51,7 @@ object RemoteHabits {
         val back: Back = Back.CLOSE_OVERLAY,
         val digits: Digits = Digits.DIRECT,
         val channelKeysEnabled: Boolean = true,
+        val invertUpDown: Boolean = false,
     )
 
     /**
@@ -129,4 +130,14 @@ object RemoteHabits {
 
     /** 166/167 (CHANNEL_UP/DOWN key codes) can be disabled entirely. */
     fun channelKeysEnabled(settings: Settings): Boolean = settings.channelKeysEnabled
+
+    /**
+     * 全屏上下换台步进方向（绝不影响抽屉/菜单列表滚动）：
+     * - `invertUpDown = false`（默认）：`↑` 上一台 (-1)，`↓` 下一台 (+1)；
+     * - `invertUpDown = true`（反转）：`↑` 下一台 (+1，传统电视 CH+)，`↓` 上一台 (-1，CH-)。
+     */
+    fun channelStepDelta(isChannelUp: Boolean, invertUpDown: Boolean): Int {
+        val base = if (isChannelUp) -1 else 1
+        return if (invertUpDown) -base else base
+    }
 }

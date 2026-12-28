@@ -59,6 +59,8 @@ internal class PlayerPrefsState(context: Context) {
     var doubleBackExitEnabled by mutableStateOf(initial.doubleBackExitEnabled)
     var epgRetentionDays by mutableIntStateOf(initial.epgRetentionDays)
     var epgUpdateOnPlaylistChange by mutableStateOf(initial.epgUpdateOnPlaylistChange)
+    var epgEnabled by mutableStateOf(initial.epgEnabled)
+    var drawerEpgMode by mutableStateOf(initial.drawerEpgMode)
     var videoDecoderMode by mutableStateOf(initial.videoDecoderMode)
     var rebuildOn4kZap by mutableStateOf(initial.rebuildOn4kZap)
     var defaultSubtitlesEnabled by mutableStateOf(initial.defaultSubtitlesEnabled)
@@ -167,6 +169,8 @@ internal class PlayerPrefsState(context: Context) {
         doubleBackExitEnabled = snap.doubleBackExitEnabled
         epgRetentionDays = snap.epgRetentionDays
         epgUpdateOnPlaylistChange = snap.epgUpdateOnPlaylistChange
+        epgEnabled = snap.epgEnabled
+        drawerEpgMode = snap.drawerEpgMode
         videoDecoderMode = snap.videoDecoderMode
         rebuildOn4kZap = snap.rebuildOn4kZap
         defaultSubtitlesEnabled = snap.defaultSubtitlesEnabled

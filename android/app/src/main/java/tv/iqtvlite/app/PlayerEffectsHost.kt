@@ -19,6 +19,8 @@ internal class PlayerActivityWiringCallbacks(
     val triggerQuickAction: (InfoCardQuickActionId) -> Unit,
     val swapInAppPip: () -> Boolean,
     val exitInAppPip: () -> Unit,
+    val prepareDrawerOpen: () -> Unit = {},
+    val afterDrawerClose: () -> Unit = {},
 )
 
 internal class PlayerActivityWiringState(
@@ -101,6 +103,8 @@ internal fun PlayerActivityCallbacksHost(
     DisposableEffect(Unit) {
         playback.setOnSwapPip { latestCbs.value.swapInAppPip() }
         playback.setOnExitPip { latestCbs.value.exitInAppPip() }
+        playback.setOnPrepareDrawerOpen { latestCbs.value.prepareDrawerOpen() }
+        playback.setOnAfterDrawerClose { latestCbs.value.afterDrawerClose() }
         playback.setOnExtraBack { false }
         playback.setOnNumberJump { number ->
             val gs = latestState.value.channelGroups
@@ -187,6 +191,8 @@ internal fun PlayerActivityCallbacksHost(
         onDispose {
             playback.setOnSwapPip(null)
             playback.setOnExitPip(null)
+            playback.setOnPrepareDrawerOpen(null)
+            playback.setOnAfterDrawerClose(null)
             playback.setOnExtraBack(null)
             playback.setOnNumberJump(null)
             playback.setOnChannelStep(null)
@@ -203,6 +209,7 @@ internal class PlayerDrawerCallbacks(
     val onBrowseSource: (PlaylistSource, Boolean) -> Unit,
     val onSelectChannel: (Channel) -> Unit,
     val onPlayProgram: (CatchupPlayRequest) -> Unit,
+    val onAfterClose: () -> Unit = {},
 )
 
 /**
@@ -261,6 +268,7 @@ internal fun PlayerDrawerBindingHost(
                 latestCallbacks.value.onPlayProgram(request)
             }
             override fun onClose() {
+                latestCallbacks.value.onAfterClose()
                 sidebarController.closeDrawer()
                 uiController.closeDrawer()
             }

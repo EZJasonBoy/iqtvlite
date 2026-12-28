@@ -127,6 +127,8 @@ class PlayerActivity : ComponentActivity() {
     private var isInAppPipActive by mutableStateOf(false)
     private var onSwapPip: (() -> Boolean)? = null
     private var onExitPip: (() -> Unit)? = null
+    private var onPrepareDrawerOpen: (() -> Unit)? = null
+    private var onAfterDrawerClose: (() -> Unit)? = null
     private lateinit var nativeDrawer: NativeChannelDrawerView
 
     private var isCatchupPlayback: Boolean = false
@@ -135,6 +137,7 @@ class PlayerActivity : ComponentActivity() {
     private var lastBackPressTimePip: Long = 0L
 
     private var digitsMode: RemoteHabits.Digits = RemoteHabits.DEFAULT.digits
+    private var invertUpDown: Boolean = RemoteHabits.DEFAULT.invertUpDown
     private var remoteBindings by mutableStateOf(RemoteBindings.DEFAULT)
 
     private var numberJob: Job? = null
@@ -151,7 +154,9 @@ class PlayerActivity : ComponentActivity() {
         super.onResume()
         AppStrings.set(Prefs.getAppLanguage(this))
         uiTransparencyPctState = Prefs.getUiTransparencyPct(this)
-        digitsMode = Prefs.getRemoteSettings(this).digits
+        val remoteSettings = Prefs.getRemoteSettings(this)
+        digitsMode = remoteSettings.digits
+        invertUpDown = remoteSettings.invertUpDown
         remoteBindings = Prefs.getRemoteBindings(this)
     }
 
@@ -223,7 +228,9 @@ class PlayerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppStrings.set(Prefs.getAppLanguage(this))
         uiTransparencyPctState = Prefs.getUiTransparencyPct(this)
-        digitsMode = Prefs.getRemoteSettings(this).digits
+        val remoteSettings = Prefs.getRemoteSettings(this)
+        digitsMode = remoteSettings.digits
+        invertUpDown = remoteSettings.invertUpDown
         remoteBindings = Prefs.getRemoteBindings(this)
 
         val videoUrl = intent.getStringExtra("VIDEO_URL") ?: ""
@@ -398,13 +405,18 @@ class PlayerActivity : ComponentActivity() {
                                 playbackError = err
                                 playbackErrorStageView?.render(if (isInPipMode) null else err)
                             },
+                            setOnPrepareDrawerOpen = { onPrepareDrawerOpen = it },
+                            setOnAfterDrawerClose = { onAfterDrawerClose = it },
                         ),
                         infoCard = InfoCardCallbacks(
                             setOpenInfoCardFromOkController = { onOpenInfoCardFromOk = it },
                             setInfoCardFocusedActionController = { onInfoCardFocusedAction = it },
                         ),
                         remoteCbs = RemoteCallbacks(
-                            onRemoteSettingsChanged = { settings -> digitsMode = settings.digits },
+                            onRemoteSettingsChanged = { settings ->
+                                digitsMode = settings.digits
+                                invertUpDown = settings.invertUpDown
+                            },
                             remoteBindings = remoteBindings,
                             onBindingsChanged = { bindings ->
                                 remoteBindings = bindings
@@ -546,11 +558,12 @@ class PlayerActivity : ComponentActivity() {
         if (isCatchupPlayback) UiContext.CATCHUP else UiContext.PLAYER_ONLY
 
     private fun openDrawerSynced() {
-        sidebarController.openDrawer()
+        onPrepareDrawerOpen?.invoke() ?: sidebarController.openDrawer()
         uiController.openDrawer()
     }
 
     private fun closeDrawerSynced() {
+        onAfterDrawerClose?.invoke()
         sidebarController.closeDrawer()
         uiController.closeDrawer()
     }
@@ -585,8 +598,8 @@ class PlayerActivity : ComponentActivity() {
     /** 统一动作执行器：任何键值（默认键或自定义键、短按或长按）均走同一入口，零固定键死角。 */
     private fun executePlayerAction(action: RemoteAction, repeatCount: Int): Boolean {
         return when (action) {
-            RemoteAction.CHANNEL_UP -> onChannelStep?.invoke(-1) == true
-            RemoteAction.CHANNEL_DOWN -> onChannelStep?.invoke(1) == true
+            RemoteAction.CHANNEL_UP -> onChannelStep?.invoke(RemoteHabits.channelStepDelta(isChannelUp = true, invertUpDown = invertUpDown)) == true
+            RemoteAction.CHANNEL_DOWN -> onChannelStep?.invoke(RemoteHabits.channelStepDelta(isChannelUp = false, invertUpDown = invertUpDown)) == true
             RemoteAction.OPEN_DRAWER -> {
                 openDrawerSynced()
                 true
@@ -1026,16 +1039,20 @@ fun VideoPlayerScreen(
     var browsingSourceJob by remember { mutableStateOf<Job?>(null) }
     val drawerChannelGroups = browsingGroups ?: channelGroups
 
+    fun clearDrawerSourcePreview() {
+        browsingSourceJob?.cancel()
+        browsingSourceJob = null
+        if (browsingSource != null || browsingGroups != null || browsingSourceLoading || browsingHeaderEpg.isNotEmpty()) {
+            browsingSource = null
+            browsingGroups = null
+            browsingHeaderEpg = ""
+            browsingSourceLoading = false
+        }
+    }
+
     LaunchedEffect(drawerOpen) {
         if (!drawerOpen) {
-            browsingSourceJob?.cancel()
-            browsingSourceJob = null
-            if (browsingSource != null || browsingGroups != null || browsingSourceLoading) {
-                browsingSource = null
-                browsingGroups = null
-                browsingHeaderEpg = ""
-                browsingSourceLoading = false
-            }
+            clearDrawerSourcePreview()
         }
     }
 
@@ -1881,10 +1898,11 @@ fun VideoPlayerScreen(
         }
     }
 
-    // EPG 加载（始终订阅刷新事件，避免初始无 EPG 切源后收不到更新；冷启仍等首帧后加载以防抢占起播 IO）
+    // EPG 刷新事件常驻订阅（受总开关门控，关闭后不接受新 EPG 写入）
     LaunchedEffect(Unit) {
         launch {
             BackgroundSourceUpdater.epgUpdated.collect { data ->
+                if (!prefs.epgEnabled) return@collect
                 epgData = data
                 epgVersion++
                 epgLoadFailed = false
@@ -1892,21 +1910,39 @@ fun VideoPlayerScreen(
         }
         launch {
             manualEpgRequests.collect {
+                if (!prefs.epgEnabled) return@collect
                 if (ManualRefreshPolicy.actionFor(true, false) == ManualRefreshPolicy.Action.CALL_SCHEDULER) {
                     AutoUpdateScheduler.requestManualEpg(context)
                 }
             }
         }
+    }
+
+    // EPG 按需加载与总开关热切换（开启时冷启仍等首帧后加载以防抢占起播 IO；关闭时立即清空内存与显示）
+    var epgPreviouslyDisabled by remember { mutableStateOf(false) }
+    LaunchedEffect(prefs.epgEnabled) {
+        if (!prefs.epgEnabled) {
+            epgPreviouslyDisabled = true
+            epgData = null
+            nowProgramByUrl = emptyMap()
+            epgLoadFailed = false
+            epgVersion++
+            return@LaunchedEffect
+        }
+        val wasDisabled = epgPreviouslyDisabled
+        epgPreviouslyDisabled = false
         val epgSource = withContext(Dispatchers.IO) {
             BackgroundSourceUpdater.resolveOrDetectEpgSource(context)
         }
         if (epgSource.isNotBlank()) {
             prefs.epgSourceConfigured = true
-            withTimeoutOrNull(ColdStartPolicy.EPG_CACHE_FALLBACK_MS) {
-                snapshotFlow { firstFrameRendered }.first { it }
-            }
-            if (ColdStartPolicy.EPG_POST_FIRST_FRAME_DELAY_MS > 0L) {
-                delay(ColdStartPolicy.EPG_POST_FIRST_FRAME_DELAY_MS)
+            if (!wasDisabled) {
+                withTimeoutOrNull(ColdStartPolicy.EPG_CACHE_FALLBACK_MS) {
+                    snapshotFlow { firstFrameRendered }.first { it }
+                }
+                if (ColdStartPolicy.EPG_POST_FIRST_FRAME_DELAY_MS > 0L) {
+                    delay(ColdStartPolicy.EPG_POST_FIRST_FRAME_DELAY_MS)
+                }
             }
             val t0 = System.currentTimeMillis()
             val cachedEpg = withContext(Dispatchers.IO) {
@@ -1919,6 +1955,8 @@ fun VideoPlayerScreen(
             if (cachedEpg != null && BackgroundSourceUpdater.isEffectiveEpgMatch(context, epgSource)) {
                 epgData = cachedEpg
                 epgVersion++
+            } else if (wasDisabled) {
+                requestManualEpg()
             }
         }
     }
@@ -1931,7 +1969,11 @@ fun VideoPlayerScreen(
             else -> emptyList()
         }
     }
-    LaunchedEffect(epgData, epgVersion, nowMillis, guideGroups, prefs.epgOffsetMinutes) {
+    LaunchedEffect(epgData, epgVersion, nowMillis, guideGroups, prefs.epgOffsetMinutes, prefs.epgEnabled) {
+        if (!prefs.epgEnabled) {
+            nowProgramByUrl = emptyMap()
+            return@LaunchedEffect
+        }
         if (guideGroups.isEmpty()) return@LaunchedEffect
         val data = epgData
         if (data == null || guideGroups.isEmpty()) {
@@ -1973,7 +2015,8 @@ fun VideoPlayerScreen(
         nowProgramByUrl = map
     }
 
-    val epgProgramProvider: (suspend (Channel) -> List<EpgProgram>)? = remember(epgData, epgVersion, prefs.epgOffsetMinutes) {
+    val epgProgramProvider: (suspend (Channel) -> List<EpgProgram>)? = remember(epgData, epgVersion, prefs.epgOffsetMinutes, prefs.epgEnabled) {
+        if (!prefs.epgEnabled) return@remember null
         val d = epgData
         if (d != null && EpgRepository.isSqlBacked(d)) {
             { ch -> withContext(Dispatchers.IO) { EpgSqlStore.queryChannelPrograms(context, ch) } }
@@ -2446,6 +2489,22 @@ fun VideoPlayerScreen(
         return true
     }
 
+    fun prepareDrawerOpen() {
+        clearDrawerSourcePreview()
+        val activeGroups = ChannelGrouper.sortedDrawerGroups(
+            channelGroups = channelGroups,
+            favoriteUrls = prefs.favoriteUrls,
+            showFavorites = prefs.showFavoritesGroup,
+            showAll = prefs.showAllChannelsGroup,
+            groupConfig = Prefs.getSourceGroupConfig(context, prefs.activeSourceId ?: "default"),
+        )
+        sidebarController.openDrawer(
+            availableGroups = activeGroups,
+            playingGroup = playingGroup,
+            favoriteUrls = prefs.favoriteUrls,
+        )
+    }
+
     PlayerActivityCallbacksHost(
         context = context,
         uiController = uiController,
@@ -2469,6 +2528,8 @@ fun VideoPlayerScreen(
             triggerQuickAction = ::triggerQuickAction,
             swapInAppPip = ::swapInAppPip,
             exitInAppPip = ::exitInAppPip,
+            prepareDrawerOpen = ::prepareDrawerOpen,
+            afterDrawerClose = ::clearDrawerSourcePreview,
         ),
     )
 
@@ -2535,6 +2596,13 @@ fun VideoPlayerScreen(
     }
 
     fun syncEpgAfterSourceActivation(prevRawEpg: String, effectiveEpg: String) {
+        if (!prefs.epgEnabled) {
+            epgData = null
+            nowProgramByUrl = emptyMap()
+            epgLoadFailed = false
+            epgVersion++
+            return
+        }
         val prevEffectiveEpg = BackgroundSourceUpdater.selectEffectiveEpgUrl(prevRawEpg, null)
         val resolvedEpg = BackgroundSourceUpdater.selectEffectiveEpgUrl(effectiveEpg, null)
         prefs.epgSourceConfigured = true
@@ -2839,12 +2907,15 @@ fun VideoPlayerScreen(
             uiTransparencyPct = prefs.uiTransparencyPct,
             lang = prefs.appLanguage,
             favoriteUrls = prefs.favoriteUrls,
+            epgEnabled = prefs.epgEnabled,
+            drawerEpgMode = prefs.drawerEpgMode,
         ),
         drawerOpen = drawerOpen,
         callbacks = PlayerDrawerCallbacks(
             onBrowseSource = ::browseSourceInDrawer,
             onSelectChannel = ::selectChannelFromDrawer,
             onPlayProgram = ::playProgramFromDrawer,
+            onAfterClose = ::clearDrawerSourcePreview,
         ),
     )
 
@@ -2973,6 +3044,8 @@ fun VideoPlayerScreen(
                 },
                 onBackToLive = { catchupRequest?.let { returnFromCatchupToLive(it) } ?: false },
                 onSeek = ::handleCatchupSeek,
+                onPrepareDrawerOpen = ::prepareDrawerOpen,
+                onAfterDrawerClose = ::clearDrawerSourcePreview,
             ),
         )
 
@@ -3135,6 +3208,7 @@ fun VideoPlayerScreen(
                     uiScale = prefs.uiScale,
                     uiTransparencyPct = prefs.uiTransparencyPct,
                     showExactResolution = prefs.showExactResolution,
+                    showEpgInfo = EpgDisplayPolicy.shouldShowBannerEpg(prefs.epgEnabled, catchupRequest != null),
                 ),
                 actions = PlayerInfoBannerActions(
                     onMoveFocus = { delta ->

@@ -134,7 +134,11 @@ fun SettingsDrawer(
 
     fun availableTags(target: SettingsPage): List<String> =
         SettingsIA.focusableTags(target).filter { tag ->
-            tag != "settings_quality_menu" || state.qualityMenuEnabled
+            when {
+                tag == "settings_quality_menu" -> state.qualityMenuEnabled
+                target == SettingsPage.EPG && !state.epgEnabled -> tag == "settings_epg_enabled"
+                else -> true
+            }
         }
 
     fun focusTagFor(target: SettingsPage): String {
@@ -184,6 +188,8 @@ fun SettingsDrawer(
         playbackBufferLabel,
         state.homePipEnabled,
         state.sources,
+        state.epgEnabled,
+        state.drawerEpgMode,
         state.epgRetentionDays,
         state.uiTransparencyPct,
         state.rebuildOn4kZap,
@@ -191,6 +197,7 @@ fun SettingsDrawer(
         state.multicastPrewarmEnabled,
         state.jingcaiExperiment,
         remoteUpDownHabit,
+        state.remoteInvertUpDown,
         remoteOkHabit,
         state.audioSummary,
         state.autoUpdatePlaylist,
@@ -212,7 +219,13 @@ fun SettingsDrawer(
                 "${state.sources.count { it.enabled }}/${state.sources.size} · ${state.autoUpdatePlaylist.localizedLabel(lang)}"
             ),
             SettingsPage.EPG to SettingsSummary.clamp(
-                s("保留 ${state.epgRetentionDays} 天 · ${state.autoUpdateEpg.localizedLabel(lang)}", "Keep ${state.epgRetentionDays}d · ${state.autoUpdateEpg.localizedLabel(lang)}")
+                if (!state.epgEnabled) {
+                    s("已关闭", "Off")
+                } else if (state.drawerEpgMode != DrawerEpgMode.ALWAYS_SHOW) {
+                    "${state.drawerEpgMode.localizedLabel(lang)} · ${state.autoUpdateEpg.localizedLabel(lang)}"
+                } else {
+                    s("保留 ${state.epgRetentionDays} 天 · ${state.autoUpdateEpg.localizedLabel(lang)}", "Keep ${state.epgRetentionDays}d · ${state.autoUpdateEpg.localizedLabel(lang)}")
+                }
             ),
             SettingsPage.APPEARANCE to SettingsSummary.clamp(
                 "${lang.nativeName} · ${state.uiScale.localizedLabel(lang)} · ${state.uiTransparencyPct}%"
@@ -222,7 +235,14 @@ fun SettingsDrawer(
                 anyExperimentOn = state.rebuildOn4kZap || state.zapPreconnectEnabled || state.multicastPrewarmEnabled || state.jingcaiExperiment != JingcaiExperiment.Mode.OFF,
                 lang = lang,
             ),
-            SettingsPage.REMOTE to SettingsSummary.remote(remoteUpDownHabit.localizedLabel(lang), remoteOkHabit.localizedLabel(lang)),
+            SettingsPage.REMOTE to SettingsSummary.remote(
+                if (state.remoteInvertUpDown) {
+                    s("${remoteUpDownHabit.localizedLabel(lang)}(反转)", "${remoteUpDownHabit.localizedLabel(lang)} (Inv)")
+                } else {
+                    remoteUpDownHabit.localizedLabel(lang)
+                },
+                remoteOkHabit.localizedLabel(lang),
+            ),
             SettingsPage.ABOUT to aboutSummary,
         )
     }
@@ -409,11 +429,15 @@ fun SettingsDrawer(
                     )
                     page == SettingsPage.EPG -> SettingsEpgPage(
                         lang = lang,
+                        epgEnabled = state.epgEnabled,
+                        drawerEpgMode = state.drawerEpgMode,
                         epgRetentionDays = state.epgRetentionDays,
                         autoUpdateEpgLabel = state.autoUpdateEpg.localizedLabel(lang),
                         epgOffsetMinutes = state.epgOffsetMinutes,
                         epgUpdateOnPlaylistChange = state.epgUpdateOnPlaylistChange,
                         lastUpdateSummary = state.lastUpdateSummary,
+                        onToggleEpgEnabled = actions.onToggleEpgEnabled,
+                        onOpenDrawerEpgModePicker = { actions.onOpenPicker(PICKER_DRAWER_EPG_MODE) },
                         onOpenRetentionPicker = { actions.onOpenPicker(PICKER_EPG_RETENTION) },
                         onOpenEpgIntervalPicker = { actions.onOpenPicker(PICKER_AUTO_EPG) },
                         onOpenOffsetPicker = { actions.onOpenPicker(PICKER_EPG_OFFSET) },
@@ -508,10 +532,12 @@ fun SettingsDrawer(
                     page == SettingsPage.REMOTE -> SettingsRemotePage(
                         lang = lang,
                         upDownLabel = remoteUpDownHabit.localizedLabel(lang),
+                        invertUpDown = state.remoteInvertUpDown,
                         okLabel = remoteOkHabit.localizedLabel(lang),
                         digitsLabel = state.remoteDigits.localizedLabel(lang),
                         channelKeysEnabled = remoteChannelKeysEnabled,
                         onOpenUpDownPicker = { actions.onOpenPicker(PICKER_REMOTE_UPDOWN) },
+                        onToggleInvertUpDown = actions.onToggleRemoteInvertUpDown,
                         onOpenOkPicker = { actions.onOpenPicker(PICKER_REMOTE_OK) },
                         onOpenDigitsPicker = { actions.onOpenPicker(PICKER_REMOTE_DIGITS) },
                         onToggleChannelKeys = actions.onToggleRemoteChannelKeys,
@@ -872,11 +898,15 @@ private fun SettingsPlaylistsPage(
 @Composable
 private fun SettingsEpgPage(
     lang: AppLang,
+    epgEnabled: Boolean,
+    drawerEpgMode: DrawerEpgMode,
     epgRetentionDays: Int,
     autoUpdateEpgLabel: String,
     epgOffsetMinutes: Int,
     epgUpdateOnPlaylistChange: Boolean,
     lastUpdateSummary: String,
+    onToggleEpgEnabled: (Boolean) -> Unit,
+    onOpenDrawerEpgModePicker: () -> Unit,
     onOpenRetentionPicker: () -> Unit,
     onOpenEpgIntervalPicker: () -> Unit,
     onOpenOffsetPicker: () -> Unit,
@@ -897,56 +927,87 @@ private fun SettingsEpgPage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("节目预告策略", "EPG Schedule & Retention"))
-            SettingsChoiceRow(
-                title = t("保存之前节目预告的天数", "Past Days to Keep EPG"),
-                value = t("$epgRetentionDays 天", "$epgRetentionDays days"),
-                textScale = textScale,
-                focusRequester = requesterOf("settings_epg_retention"),
-                tag = "settings_epg_retention",
-                onFocused = onFocused,
-                onClick = onOpenRetentionPicker,
-            )
-            RowGap()
-            SettingsChoiceRow(
-                title = t("更新频率", "Update Interval"),
-                value = autoUpdateEpgLabel,
-                textScale = textScale,
-                focusRequester = requesterOf("settings_auto_epg"),
-                tag = "settings_auto_epg",
-                onFocused = onFocused,
-                onClick = onOpenEpgIntervalPicker,
-            )
-            RowGap()
-            SettingsChoiceRow(
-                title = t("EPG 时区偏移", "EPG Timezone Offset"),
-                value = formatEpgOffsetLabel(epgOffsetMinutes, lang),
-                textScale = textScale,
-                focusRequester = requesterOf("settings_epg_offset"),
-                tag = "settings_epg_offset",
-                onFocused = onFocused,
-                onClick = onOpenOffsetPicker,
-            )
-            RowGap()
+            SettingsGroupHeader(t("显示与开关", "Display & Toggle"))
             SettingsToggleRow(
-                title = t("节目列表更改时更新", "Update on playlist change"),
-                checked = epgUpdateOnPlaylistChange,
+                title = t("启用 EPG 节目单", "Enable EPG"),
+                subtitle = t("关闭后停止抓取与解析，并隐藏全部节目单信息", "Stops EPG updates and hides all EPG UI when off"),
+                checked = epgEnabled,
                 textScale = textScale,
-                focusRequester = requesterOf("settings_epg_on_playlist_change"),
-                tag = "settings_epg_on_playlist_change",
+                focusRequester = requesterOf("settings_epg_enabled"),
+                tag = "settings_epg_enabled",
                 onFocused = onFocused,
-                onClick = { onToggleEpgOnPlaylistChange(!epgUpdateOnPlaylistChange) },
+                onClick = { onToggleEpgEnabled(!epgEnabled) },
             )
-            SettingsGroupHeader(t("手动更新", "Manual Update"))
-            SettingsItem(
-                text = t("立即更新节目预告", "Update EPG Now"),
-                textScale = textScale,
-                focusRequester = requesterOf("settings_refresh_epg"),
-                tag = "settings_refresh_epg",
-                onFocused = onFocused,
-                onClick = onRefreshEpgNow,
-            )
-            HelpText(lastUpdateSummary, start = 4.dp)
+            if (epgEnabled) {
+                RowGap()
+                SettingsChoiceRow(
+                    title = t("选台列表节目单", "Channel Drawer EPG"),
+                    value = drawerEpgMode.localizedLabel(lang),
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_drawer_epg_mode"),
+                    tag = "settings_drawer_epg_mode",
+                    onFocused = onFocused,
+                    onClick = onOpenDrawerEpgModePicker,
+                )
+                SettingsGroupHeader(t("节目预告策略", "EPG Schedule & Retention"))
+                SettingsChoiceRow(
+                    title = t("保存之前节目预告的天数", "Past Days to Keep EPG"),
+                    value = t("$epgRetentionDays 天", "$epgRetentionDays days"),
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_epg_retention"),
+                    tag = "settings_epg_retention",
+                    onFocused = onFocused,
+                    onClick = onOpenRetentionPicker,
+                )
+                RowGap()
+                SettingsChoiceRow(
+                    title = t("更新频率", "Update Interval"),
+                    value = autoUpdateEpgLabel,
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_auto_epg"),
+                    tag = "settings_auto_epg",
+                    onFocused = onFocused,
+                    onClick = onOpenEpgIntervalPicker,
+                )
+                RowGap()
+                SettingsChoiceRow(
+                    title = t("EPG 时区偏移", "EPG Timezone Offset"),
+                    value = formatEpgOffsetLabel(epgOffsetMinutes, lang),
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_epg_offset"),
+                    tag = "settings_epg_offset",
+                    onFocused = onFocused,
+                    onClick = onOpenOffsetPicker,
+                )
+                RowGap()
+                SettingsToggleRow(
+                    title = t("节目列表更改时更新", "Update on playlist change"),
+                    checked = epgUpdateOnPlaylistChange,
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_epg_on_playlist_change"),
+                    tag = "settings_epg_on_playlist_change",
+                    onFocused = onFocused,
+                    onClick = { onToggleEpgOnPlaylistChange(!epgUpdateOnPlaylistChange) },
+                )
+                SettingsGroupHeader(t("手动更新", "Manual Update"))
+                SettingsItem(
+                    text = t("立即更新节目预告", "Update EPG Now"),
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_refresh_epg"),
+                    tag = "settings_refresh_epg",
+                    onFocused = onFocused,
+                    onClick = onRefreshEpgNow,
+                )
+                HelpText(lastUpdateSummary, start = 4.dp)
+            } else {
+                HelpText(
+                    t(
+                        "已关闭 EPG 节目单：不再自动拉取节目数据，并隐藏选台右侧节目单、频道行节目小字与信息卡节目信息（回看/时移不受影响）。",
+                        "EPG is off: background updates are paused and all EPG info is hidden (catchup/timeshift unaffected).",
+                    ),
+                    start = 4.dp,
+                )
+            }
         }
     }
 }
@@ -1414,10 +1475,12 @@ private fun SettingsPlaybackPage(
 private fun SettingsRemotePage(
     lang: AppLang,
     upDownLabel: String,
+    invertUpDown: Boolean,
     okLabel: String,
     digitsLabel: String,
     channelKeysEnabled: Boolean,
     onOpenUpDownPicker: () -> Unit,
+    onToggleInvertUpDown: (Boolean) -> Unit,
     onOpenOkPicker: () -> Unit,
     onOpenDigitsPicker: () -> Unit,
     onToggleChannelKeys: () -> Unit,
@@ -1440,87 +1503,102 @@ private fun SettingsRemotePage(
                 .verticalScroll(scroll)
                 .testTag(SETTINGS_LIST_TAG)
         ) {
-            SettingsGroupHeader(t("功能按键指定", "Key Assignments"))
-        for (action in RemoteBindings.CONFIGURABLE_ACTIONS) {
-            val binding = bindings.firstOrNull { it.action == action }
-            val shortStr = RemoteBindings.bindingSummary(binding, false, lang)
-            val longStr = RemoteBindings.bindingSummary(binding, true, lang)
-            val hasLong = binding?.longPressKeycodes?.isNotEmpty() == true
-            val summary = if (!hasLong) {
-                t("短按：$shortStr", "Short: $shortStr")
-            } else {
-                t("短按：$shortStr · 长按：$longStr", "Short: $shortStr · Long: $longStr")
-            }
+            SettingsGroupHeader(t("快捷预设与通用按键", "Quick Presets"))
             SettingsChoiceRow(
-                title = action.localizedLabel(lang),
-                value = summary,
+                title = t("上下键预设", "Up / Down Preset"),
+                value = upDownLabel,
                 textScale = textScale,
-                focusRequester = requesterOf("settings_remote_action_${action.name}"),
-                tag = "settings_remote_action_${action.name}",
+                focusRequester = requesterOf("settings_remote_updown"),
+                tag = "settings_remote_updown",
                 onFocused = onFocused,
-                onClick = { onOpenActionPicker(action) },
+                onClick = onOpenUpDownPicker,
             )
             RowGap()
-        }
+            SettingsToggleRow(
+                title = t("反转上下键换台方向", "Invert Up / Down Channel Zap"),
+                subtitle = if (invertUpDown) {
+                    t("已开启：全屏按 ↑ 频道号+1，按 ↓ 频道号-1（不影响菜单滚动）", "On: Up tunes +1, Down tunes -1 (menus unchanged)")
+                } else {
+                    t("默认：全屏按 ↑ 频道号-1，按 ↓ 频道号+1（不影响菜单滚动）", "Default: Up tunes -1, Down tunes +1 (menus unchanged)")
+                },
+                checked = invertUpDown,
+                textScale = textScale,
+                focusRequester = requesterOf("settings_remote_invert_updown"),
+                tag = "settings_remote_invert_updown",
+                onFocused = onFocused,
+                onClick = { onToggleInvertUpDown(!invertUpDown) },
+            )
+            RowGap()
+            SettingsChoiceRow(
+                title = t("OK 键预设", "OK Key Preset"),
+                value = okLabel,
+                textScale = textScale,
+                focusRequester = requesterOf("settings_remote_ok"),
+                tag = "settings_remote_ok",
+                onFocused = onFocused,
+                onClick = onOpenOkPicker,
+            )
+            RowGap()
+            SettingsChoiceRow(
+                title = t("数字键行为", "Numeric Keys"),
+                value = digitsLabel,
+                textScale = textScale,
+                focusRequester = requesterOf("settings_remote_digits"),
+                tag = "settings_remote_digits",
+                onFocused = onFocused,
+                onClick = onOpenDigitsPicker,
+            )
+            RowGap()
+            SettingsToggleRow(
+                title = t("遥控器频道 +/- 键", "Remote Channel +/- Keys"),
+                checked = channelKeysEnabled,
+                textScale = textScale,
+                focusRequester = requesterOf("settings_remote_channel_keys"),
+                tag = "settings_remote_channel_keys",
+                onFocused = onFocused,
+                onClick = onToggleChannelKeys,
+            )
 
-        SettingsGroupHeader(t("快捷预设与通用按键", "Quick Presets"))
-        SettingsChoiceRow(
-            title = t("上下键预设", "Up / Down Preset"),
-            value = upDownLabel,
-            textScale = textScale,
-            focusRequester = requesterOf("settings_remote_updown"),
-            tag = "settings_remote_updown",
-            onFocused = onFocused,
-            onClick = onOpenUpDownPicker,
-        )
-        RowGap()
-        SettingsChoiceRow(
-            title = t("OK 键预设", "OK Key Preset"),
-            value = okLabel,
-            textScale = textScale,
-            focusRequester = requesterOf("settings_remote_ok"),
-            tag = "settings_remote_ok",
-            onFocused = onFocused,
-            onClick = onOpenOkPicker,
-        )
-        RowGap()
-        SettingsChoiceRow(
-            title = t("数字键行为", "Numeric Keys"),
-            value = digitsLabel,
-            textScale = textScale,
-            focusRequester = requesterOf("settings_remote_digits"),
-            tag = "settings_remote_digits",
-            onFocused = onFocused,
-            onClick = onOpenDigitsPicker,
-        )
-        RowGap()
-        SettingsToggleRow(
-            title = t("遥控器频道 +/- 键", "Remote Channel +/- Keys"),
-            checked = channelKeysEnabled,
-            textScale = textScale,
-            focusRequester = requesterOf("settings_remote_channel_keys"),
-            tag = "settings_remote_channel_keys",
-            onFocused = onFocused,
-            onClick = onToggleChannelKeys,
-        )
-        RowGap()
-        SettingsItem(
-            text = t("恢复默认遥控配置", "Restore Default Remote Settings"),
-            textScale = textScale,
-            focusRequester = requesterOf("settings_remote_reset"),
-            tag = "settings_remote_reset",
-            onFocused = onFocused,
-            onClick = onResetBindings,
-        )
-        RowGap()
-        SettingsItem(
-            text = t("重置全部自定义映射", "Reset Custom Key Bindings"),
-            textScale = textScale,
-            focusRequester = requesterOf("settings_remote_bindings_reset"),
-            tag = "settings_remote_bindings_reset",
-            onFocused = onFocused,
-            onClick = onResetCustomBindings,
-        )
+            SettingsGroupHeader(t("功能按键指定", "Key Assignments"))
+            for (action in RemoteBindings.CONFIGURABLE_ACTIONS) {
+                val binding = bindings.firstOrNull { it.action == action }
+                val shortStr = RemoteBindings.bindingSummary(binding, false, lang)
+                val longStr = RemoteBindings.bindingSummary(binding, true, lang)
+                val hasLong = binding?.longPressKeycodes?.isNotEmpty() == true
+                val summary = if (!hasLong) {
+                    t("短按：$shortStr", "Short: $shortStr")
+                } else {
+                    t("短按：$shortStr · 长按：$longStr", "Short: $shortStr · Long: $longStr")
+                }
+                SettingsChoiceRow(
+                    title = action.localizedLabel(lang),
+                    value = summary,
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_remote_action_${action.name}"),
+                    tag = "settings_remote_action_${action.name}",
+                    onFocused = onFocused,
+                    onClick = { onOpenActionPicker(action) },
+                )
+                RowGap()
+            }
+
+            SettingsItem(
+                text = t("恢复默认遥控配置", "Restore Default Remote Settings"),
+                textScale = textScale,
+                focusRequester = requesterOf("settings_remote_reset"),
+                tag = "settings_remote_reset",
+                onFocused = onFocused,
+                onClick = onResetBindings,
+            )
+            RowGap()
+            SettingsItem(
+                text = t("重置全部自定义映射", "Reset Custom Key Bindings"),
+                textScale = textScale,
+                focusRequester = requesterOf("settings_remote_bindings_reset"),
+                tag = "settings_remote_bindings_reset",
+                onFocused = onFocused,
+                onClick = onResetCustomBindings,
+            )
         }
     }
 }

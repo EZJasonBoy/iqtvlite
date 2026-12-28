@@ -89,6 +89,7 @@ internal class PlayerInfoBannerState(
     val uiScale: UiScalePreset,
     val uiTransparencyPct: Int,
     val showExactResolution: Boolean,
+    val showEpgInfo: Boolean = true,
 )
 
 internal class PlayerInfoBannerActions(
@@ -302,6 +303,7 @@ internal fun PlayerInfoBannerHost(
         uiScale = state.uiScale,
         uiAlpha = Prefs.uiSurfaceAlpha(state.uiTransparencyPct),
         showExactResolution = state.showExactResolution,
+        showEpgInfo = state.showEpgInfo,
         animate = true,
         modifier = modifier.fillMaxWidth(),
     )

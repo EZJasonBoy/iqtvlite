@@ -81,18 +81,84 @@ class SidebarController {
     // ---- drawer visibility / single-Back ----
 
     /**
-     * t59 ⑤：从播放器按 LEFT/OK 打开抽屉时，以**当前播放台 URL**为定位锚点（不从头）。
-     * 播放台 URL 有效则优先；否则退回仍有效的上次浏览焦点。切组/分组记忆逻辑不回退。
+     * 判断分组 [groupName] 是否包含 [playingGroup]。
      */
-    fun openDrawer() = _state.update { s ->
-        val playing = s.selectedChannelUrl?.takeIf { url ->
-            s.channelGroups.any { group -> group.variants.any { it.channel.url == url } }
+    private fun groupContainsPlaying(
+        groupName: String,
+        playingGroup: ChannelGroup,
+        favoriteUrls: Set<String>,
+    ): Boolean = when (groupName) {
+        SidebarState.ALL_GROUP -> true
+        SidebarState.FAVORITES_GROUP -> playingGroup.variants.any { it.channel.url in favoriteUrls }
+        else -> groupName in ChannelGrouper.groupNames(playingGroup)
+    }
+
+    /**
+     * Issue #7：再次打开频道列表时，确保选中的分组包含当前正在播放的频道：
+     * - 当前分组已包含在播频道 → 保留原分组（不打断用户在当前分组内的上下文）；
+     * - 当前分组不含在播频道（跨分组只浏览未确认就返回 / 全屏换台跨组 / 预览别源后返回）→
+     *   优先切回在播频道所属分组，其次回退「全部」或首个包含该台的可见分组。
+     */
+    fun resolveGroupForPlayingChannel(
+        currentGroup: String,
+        availableGroups: List<String>,
+        playingGroup: ChannelGroup?,
+        favoriteUrls: Set<String> = emptySet(),
+    ): String {
+        if (availableGroups.isEmpty()) return SidebarState.ALL_GROUP
+        if (playingGroup == null) {
+            return if (currentGroup in availableGroups) currentGroup else availableGroups.first()
         }
+        if (currentGroup in availableGroups && groupContainsPlaying(currentGroup, playingGroup, favoriteUrls)) {
+            return currentGroup
+        }
+        val ownGroup = ChannelGrouper.groupNames(playingGroup).firstOrNull { it in availableGroups }
+        if (ownGroup != null) return ownGroup
+        if (SidebarState.ALL_GROUP in availableGroups) return SidebarState.ALL_GROUP
+        val anyMatch = availableGroups.firstOrNull { groupContainsPlaying(it, playingGroup, favoriteUrls) }
+        return anyMatch ?: availableGroups.first()
+    }
+
+    /**
+     * t59 ⑤ & Issue #7：从播放器打开抽屉时，始终以**当前播放台**为定位锚点；
+     * 若上次只浏览了其它分组（未点确认直接返回）或全屏换台已跨组，自动切回包含当前播放台的分组。
+     */
+    fun openDrawer(
+        availableGroups: List<String>? = null,
+        playingGroup: ChannelGroup? = null,
+        favoriteUrls: Set<String> = emptySet(),
+    ) = _state.update { s ->
+        val resolvedPlayingGroup = playingGroup
+            ?: if (s.selectedChannelUrl != null) {
+                s.channelGroups.firstOrNull { g -> g.variants.any { it.channel.url == s.selectedChannelUrl } }
+            } else {
+                s.channelGroups.getOrNull(s.currentGroupIndex)
+            }
+        val playing = playingGroup?.defaultChannelOrNull()?.url?.takeIf { it.isNotBlank() }
+            ?: s.selectedChannelUrl?.takeIf { url ->
+                s.channelGroups.any { group -> group.variants.any { it.channel.url == url } }
+            }
+            ?: resolvedPlayingGroup?.defaultChannelOrNull()?.url?.takeIf { it.isNotBlank() }
         val existingFocus = s.focusedChannelUrl?.takeIf { url ->
             s.channelGroups.any { group -> group.variants.any { it.channel.url == url } }
         }
+        val nextGroup = when {
+            !availableGroups.isNullOrEmpty() -> resolveGroupForPlayingChannel(
+                currentGroup = s.selectedGroup,
+                availableGroups = availableGroups,
+                playingGroup = resolvedPlayingGroup,
+                favoriteUrls = favoriteUrls,
+            )
+            resolvedPlayingGroup != null &&
+                s.selectedGroup != SidebarState.ALL_GROUP &&
+                !groupContainsPlaying(s.selectedGroup, resolvedPlayingGroup, favoriteUrls) -> {
+                ChannelGrouper.groupNames(resolvedPlayingGroup).firstOrNull() ?: SidebarState.ALL_GROUP
+            }
+            else -> s.selectedGroup
+        }
         s.copy(
             drawerOpen = true,
+            selectedGroup = nextGroup,
             focusedChannelUrl = playing ?: existingFocus,
             activeColumn = DrawerColumn.Channels,
             showGroups = false,
