@@ -47,6 +47,11 @@
             android:screenOrientation="landscape"
             android:theme="@style/Theme.IqtvLite" />
         <activity
+            android:name="tv.iqtvlite.app.WebViewTestActivity"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+        <activity
             android:name="tv.iqtvlite.app.PlayerActivity"
             android:exported="false"
             android:launchMode="singleTop"
