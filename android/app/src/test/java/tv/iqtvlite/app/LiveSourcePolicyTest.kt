@@ -147,10 +147,10 @@ class LiveSourcePolicyTest {
 
     @Test fun liveLoadErrorPolicyFailsFastOnTerminalHttpCodesAndRetriesTransient() {
         for (code in listOf(401, 403, 404, 410, 605)) {
-            assertTrue("HTTP $code should fail fast", StreamPlayback.LiveLoadErrorHandlingPolicy.isTerminalHttpStatus(code))
+            assertTrue("HTTP $code should fail fast", LiveLoadErrorHandlingPolicy.isTerminalHttpStatus(code))
         }
         for (code in listOf(408, 429, 500, 502, 503, 504)) {
-            assertFalse("HTTP $code should allow retry backoff", StreamPlayback.LiveLoadErrorHandlingPolicy.isTerminalHttpStatus(code))
+            assertFalse("HTTP $code should allow retry backoff", LiveLoadErrorHandlingPolicy.isTerminalHttpStatus(code))
         }
     }
 

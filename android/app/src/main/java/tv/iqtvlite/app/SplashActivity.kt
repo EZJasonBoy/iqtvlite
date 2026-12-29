@@ -29,7 +29,7 @@ class SplashActivity : ComponentActivity() {
             if (isFinishing || isDestroyed) return@postDelayed
             if (!Prefs.hasSelectedLanguage(this)) {
                 startActivity(Intent(this, LanguageSelectActivity::class.java))
-            } else if (liveSource.isNotBlank() && (!lastUrl.isNullOrBlank() || !resumeLast)) {
+            } else if (liveSource.isNotBlank()) {
                 val intent = Intent(this, PlayerActivity::class.java).apply {
                     putExtra("VIDEO_URL", lastUrl ?: "")
                     putExtra("VIDEO_TITLE", if (lastUrl.isNullOrBlank()) "" else (lastTitle ?: "Live"))

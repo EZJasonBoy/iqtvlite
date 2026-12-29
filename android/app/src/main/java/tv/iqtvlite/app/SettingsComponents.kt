@@ -1,27 +1,17 @@
 package tv.iqtvlite.app
 
-import android.graphics.Bitmap
-import android.os.Handler
-import android.os.Looper
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,16 +20,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,18 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
@@ -79,14 +52,62 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
+private val SettingsRowShape = RoundedCornerShape(6.dp)
+private val SettingsKeycapShape = RoundedCornerShape(6.dp)
+private val SettingsPillShape = RoundedCornerShape(50)
+private val SettingsStatusBoxShape = RoundedCornerShape(8.dp)
+
+/**
+ * 统一的设置行交互容器：收敛聚焦高亮、BringIntoView 滚动保持、无障碍语义与点击回焦，
+ * 避免 5 种设置行组件重复样板。
+ */
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+internal fun SettingsRowContainer(
+    contentDesc: String,
+    focusRequester: FocusRequester?,
+    onClick: () -> Unit,
+    tag: String? = null,
+    verticalPadding: Dp = 8.dp,
+    onFocused: (() -> Unit)? = null,
+    content: @Composable RowScope.(focused: Boolean) -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    val bg = if (focused) BrandFocus.FocusBgColor else Color.Transparent
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .let { m -> if (tag != null) m.testTag(tag) else m }
+            .semantics { contentDescription = contentDesc }
+            .let { m -> if (focusRequester != null) m.focusRequester(focusRequester) else m }
+            .bringIntoViewRequester(bringIntoView)
+            .background(bg, SettingsRowShape)
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) {
+                    onFocused?.invoke()
+                    scope.launch { runCatching { bringIntoView.bringIntoView() } }
+                }
+            }
+            .focusable()
+            .clickable {
+                onClick()
+                runCatching { focusRequester?.requestFocus() }
+            }
+            .padding(horizontal = 14.dp, vertical = verticalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        content(focused)
+    }
+}
 
 @Composable
 internal fun SettingsBottomKeyHint(lang: AppLang) {
-    val keycapShape = remember { RoundedCornerShape(6.dp) }
     val keycapBg = Color(0x28FFFFFF)
 
     Column(
@@ -113,7 +134,7 @@ internal fun SettingsBottomKeyHint(lang: AppLang) {
                     modifier = Modifier
                         .widthIn(min = 38.dp)
                         .height(30.dp)
-                        .background(keycapBg, keycapShape)
+                        .background(keycapBg, SettingsKeycapShape)
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -136,7 +157,7 @@ internal fun SettingsBottomKeyHint(lang: AppLang) {
                     modifier = Modifier
                         .widthIn(min = 38.dp)
                         .height(30.dp)
-                        .background(keycapBg, keycapShape)
+                        .background(keycapBg, SettingsKeycapShape)
                         .padding(horizontal = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -159,6 +180,7 @@ internal fun SettingsBottomKeyHint(lang: AppLang) {
 
 @Composable
 private fun SettingsKeyArrowIcon(directionLeft: Boolean, color: Color) {
+    val headPath = remember { Path() }
     Canvas(modifier = Modifier.size(16.dp)) {
         val w = size.width
         val h = size.height
@@ -175,13 +197,12 @@ private fun SettingsKeyArrowIcon(directionLeft: Boolean, color: Color) {
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
-        val head = Path().apply {
-            moveTo(wingX, h * 0.22f)
-            lineTo(tipX, cy)
-            lineTo(wingX, h * 0.78f)
-        }
+        headPath.reset()
+        headPath.moveTo(wingX, h * 0.22f)
+        headPath.lineTo(tipX, cy)
+        headPath.lineTo(wingX, h * 0.78f)
         drawPath(
-            path = head,
+            path = headPath,
             color = color,
             style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
@@ -189,7 +210,6 @@ private fun SettingsKeyArrowIcon(directionLeft: Boolean, color: Color) {
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 internal fun SettingsRootItem(
     lang: AppLang,
     entry: SettingsRootEntry,
@@ -200,36 +220,14 @@ internal fun SettingsRootItem(
     onFocus: () -> Unit,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val bringIntoView = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
-    val bg = if (focused) BrandFocus.FocusBgColor else Color.Transparent
-    val shape = remember { RoundedCornerShape(6.dp) }
     val pageTitle = entry.page.localizedTitle(lang)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(entry.tag)
-            .semantics { contentDescription = "$pageTitle ${entry.summary}" }
-            .focusRequester(focusRequester)
-            .bringIntoViewRequester(bringIntoView)
-            .background(bg, shape)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) {
-                    if (!selected) onFocus()
-                    scope.launch { runCatching { bringIntoView.bringIntoView() } }
-                }
-            }
-            .focusable()
-            .clickable {
-                onClick()
-                runCatching { focusRequester.requestFocus() }
-            }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    SettingsRowContainer(
+        contentDesc = "$pageTitle ${entry.summary}",
+        focusRequester = focusRequester,
+        onClick = onClick,
+        tag = entry.tag,
+        onFocused = { if (!selected) onFocus() },
+    ) { focused ->
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = pageTitle,
@@ -239,7 +237,7 @@ internal fun SettingsRootItem(
                 ),
                 color = if (focused) TvDesignTokens.TextPrimary else TvDesignTokens.TextPrimary.copy(alpha = 0.88f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = entry.summary,
@@ -250,13 +248,13 @@ internal fun SettingsRootItem(
                     else -> TvDesignTokens.TextMuted
                 },
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Text(
             text = "›",
             style = MaterialTheme.typography.titleMedium.copy(fontSize = (18f * textScale).sp),
-            color = if (focused) TvDesignTokens.TextPrimary else TvDesignTokens.TextMuted
+            color = if (focused) TvDesignTokens.TextPrimary else TvDesignTokens.TextMuted,
         )
     }
 }
@@ -313,7 +311,7 @@ internal fun InlineUpdateStatusBox(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 10.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(SettingsStatusBoxShape)
             .background(bg)
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
@@ -349,7 +347,6 @@ internal fun SettingsTopTitle(title: String, tag: String, textScale: Float) {
 
 @Composable
 internal fun SettingsPageHeader(page: SettingsPage, lang: AppLang, textScale: Float) {
-    // 与设置根页保持 100% 相同的顶部标题基线
     SettingsTopTitle(title = page.localizedTitle(lang), tag = SettingsIA.pageTitleTag(page), textScale = textScale)
 }
 
@@ -403,7 +400,6 @@ internal fun SettingsGroupHeader(text: String) {
 
 /** 标准 Android TV 右对齐胶囊式开关行。 */
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 internal fun SettingsToggleRow(
     title: String,
     checked: Boolean,
@@ -414,36 +410,14 @@ internal fun SettingsToggleRow(
     onFocused: ((String) -> Unit)? = null,
     subtitle: String = "",
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val bringIntoView = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
-    val bg = if (focused) BrandFocus.FocusBgColor else Color.Transparent
-    val shape = remember { RoundedCornerShape(6.dp) }
     val trackColor = if (checked) TvDesignTokens.BrandLiteBlue else Color.White.copy(alpha = 0.24f)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .let { m -> if (tag != null) m.testTag(tag) else m }
-            .semantics { contentDescription = "$title ${if (checked) "开" else "关"}" }
-            .let { m -> if (focusRequester != null) m.focusRequester(focusRequester) else m }
-            .bringIntoViewRequester(bringIntoView)
-            .background(bg, shape)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) {
-                    if (tag != null && onFocused != null) onFocused(tag)
-                    scope.launch { runCatching { bringIntoView.bringIntoView() } }
-                }
-            }
-            .focusable()
-            .clickable {
-                onClick()
-                runCatching { focusRequester?.requestFocus() }
-            }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    SettingsRowContainer(
+        contentDesc = "$title ${if (checked) "开" else "关"}",
+        focusRequester = focusRequester,
+        onClick = onClick,
+        tag = tag,
+        onFocused = if (tag != null && onFocused != null) { { onFocused(tag) } } else null,
+    ) { focused ->
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -470,7 +444,7 @@ internal fun SettingsToggleRow(
             modifier = Modifier
                 .width(42.dp)
                 .height(22.dp)
-                .clip(RoundedCornerShape(50))
+                .clip(SettingsPillShape)
                 .background(trackColor)
                 .padding(horizontal = 3.dp),
             contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
@@ -487,7 +461,6 @@ internal fun SettingsToggleRow(
 
 /** 点击展开选项列表的两行设置项（标题 + 当前值 + 右箭头）。 */
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 internal fun SettingsChoiceRow(
     title: String,
     value: String,
@@ -499,35 +472,14 @@ internal fun SettingsChoiceRow(
     valueColor: Color? = null,
     showChevron: Boolean = true,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val bringIntoView = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
-    val bg = if (focused) BrandFocus.FocusBgColor else Color.Transparent
-    val shape = remember { RoundedCornerShape(6.dp) }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .let { m -> if (tag != null) m.testTag(tag) else m }
-            .semantics { contentDescription = "$title $value" }
-            .let { m -> if (focusRequester != null) m.focusRequester(focusRequester) else m }
-            .bringIntoViewRequester(bringIntoView)
-            .background(bg, shape)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) {
-                    if (tag != null && onFocused != null) onFocused(tag)
-                    scope.launch { runCatching { bringIntoView.bringIntoView() } }
-                }
-            }
-            .focusable()
-            .clickable {
-                onClick()
-                runCatching { focusRequester?.requestFocus() }
-            }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val chevronPath = remember { Path() }
+    SettingsRowContainer(
+        contentDesc = "$title $value",
+        focusRequester = focusRequester,
+        onClick = onClick,
+        tag = tag,
+        onFocused = if (tag != null && onFocused != null) { { onFocused(tag) } } else null,
+    ) { focused ->
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -556,13 +508,12 @@ internal fun SettingsChoiceRow(
             ) {
                 val w = size.width
                 val h = size.height
-                val p = Path().apply {
-                    moveTo(w * 0.34f, h * 0.22f)
-                    lineTo(w * 0.66f, h * 0.50f)
-                    lineTo(w * 0.34f, h * 0.78f)
-                }
+                chevronPath.reset()
+                chevronPath.moveTo(w * 0.34f, h * 0.22f)
+                chevronPath.lineTo(w * 0.66f, h * 0.50f)
+                chevronPath.lineTo(w * 0.34f, h * 0.78f)
                 drawPath(
-                    path = p,
+                    path = chevronPath,
                     color = chevronColor,
                     style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
@@ -573,7 +524,6 @@ internal fun SettingsChoiceRow(
 
 /** 三级选项选择器单选行（对称高亮 + 品牌蓝当前选中点）。 */
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 internal fun SettingsRadioRow(
     title: String,
     description: String,
@@ -584,35 +534,13 @@ internal fun SettingsRadioRow(
     onFocus: () -> Unit = {},
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val bringIntoView = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
-    val bg = if (focused) BrandFocus.FocusBgColor else Color.Transparent
-    val shape = remember { RoundedCornerShape(6.dp) }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(tag)
-            .semantics { contentDescription = "$title ${if (selected) "已选中" else ""}" }
-            .let { m -> if (focusRequester != null) m.focusRequester(focusRequester) else m }
-            .bringIntoViewRequester(bringIntoView)
-            .background(bg, shape)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) {
-                    onFocus()
-                    scope.launch { runCatching { bringIntoView.bringIntoView() } }
-                }
-            }
-            .focusable()
-            .clickable {
-                onClick()
-                runCatching { focusRequester?.requestFocus() }
-            }
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    SettingsRowContainer(
+        contentDesc = "$title ${if (selected) "已选中" else ""}",
+        focusRequester = focusRequester,
+        onClick = onClick,
+        tag = tag,
+        onFocused = onFocus,
+    ) { focused ->
         Text(
             text = if (selected) "●" else "○",
             style = MaterialTheme.typography.titleMedium.copy(fontSize = (14f * textScale).sp),
@@ -648,7 +576,6 @@ internal fun SettingsRadioRow(
 }
 
 @Composable
-@OptIn(ExperimentalFoundationApi::class)
 internal fun SettingsItem(
     text: String,
     textScale: Float = 1f,
@@ -657,42 +584,21 @@ internal fun SettingsItem(
     tag: String? = null,
     onFocused: ((String) -> Unit)? = null,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val bringIntoView = remember { BringIntoViewRequester() }
-    val scope = rememberCoroutineScope()
-    val bg = if (focused) BrandFocus.FocusBgColor else Color.Transparent
-    val shape = remember { RoundedCornerShape(6.dp) }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .let { m -> if (tag != null) m.testTag(tag) else m }
-            .semantics { contentDescription = text }
-            .let { m -> if (focusRequester != null) m.focusRequester(focusRequester) else m }
-            .bringIntoViewRequester(bringIntoView)
-            .background(bg, shape)
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) {
-                    if (tag != null && onFocused != null) onFocused(tag)
-                    scope.launch { runCatching { bringIntoView.bringIntoView() } }
-                }
-            }
-            .focusable()
-            .clickable {
-                onClick()
-                runCatching { focusRequester?.requestFocus() }
-            }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    SettingsRowContainer(
+        contentDesc = text,
+        focusRequester = focusRequester,
+        onClick = onClick,
+        tag = tag,
+        verticalPadding = 12.dp,
+        onFocused = if (tag != null && onFocused != null) { { onFocused(tag) } } else null,
+    ) { focused ->
         Text(
             text = text,
             style = MaterialTheme.typography.titleMedium.copy(
                 fontSize = (15.5f * textScale).sp,
                 fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
             ),
-            color = if (focused) TvDesignTokens.TextPrimary else TvDesignTokens.TextPrimary.copy(alpha = 0.86f)
+            color = if (focused) TvDesignTokens.TextPrimary else TvDesignTokens.TextPrimary.copy(alpha = 0.86f),
         )
     }
 }

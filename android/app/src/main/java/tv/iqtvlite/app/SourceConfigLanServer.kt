@@ -858,9 +858,10 @@ class SourceConfigLanServer(
 
         private fun handleChannelsSearch(session: IHTTPSession): Response {
             val query = session.parameters["q"]?.firstOrNull().orEmpty().trim()
+            val returnAll = session.parameters["all"]?.firstOrNull().let { it == "1" || it.equals("true", ignoreCase = true) }
             val version = SourceStore.currentVersion(appContext)
             val liveSource = Prefs.getLiveSource(appContext)
-            val results = searchSession.search(liveSource, version, query) {
+            val results = searchSession.search(liveSource, version, query, returnAllWhenBlank = returnAll) {
                 SourcePlaylistCache.getIfFresh(appContext, liveSource)?.groups?.takeIf { it.isNotEmpty() }?.let { return@search it }
                 val fileName = liveSource.takeIf { it.isNotBlank() }?.let(PlaylistCache::fileNameForSource)
                     ?: Prefs.getPlaylistFileName(appContext) ?: return@search emptyList()
@@ -884,7 +885,7 @@ class SourceConfigLanServer(
                     )
                 }
             }
-            return jsonOk(JSONObject().put("ok", true).put("channels", arr).toString())
+            return jsonOk(JSONObject().put("ok", true).put("total", results.size).put("channels", arr).toString())
         }
 
         private fun buildStateJson(): JSONObject {

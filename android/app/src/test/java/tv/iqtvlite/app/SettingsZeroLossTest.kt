@@ -111,7 +111,7 @@ class SettingsZeroLossTest {
 
     @Test
     fun newLogoRefreshTagExists() {
-        val drawer = code("SettingsDrawer.kt")
+        val drawer = settingsUiCode()
         assertTrue("新增 tag settings_logo_refresh", drawer.contains("\"settings_logo_refresh\""))
         assertTrue("settings_logo_refresh" in SettingsIA.itemTags(SettingsPage.APPEARANCE))
     }
@@ -123,8 +123,8 @@ class SettingsZeroLossTest {
             SettingsPage.PLAYLISTS,
             SettingsIA.LEGACY_TAG_PAGE.getValue(RecentDialogTags.SETTINGS_ENTRY),
         )
-        val drawer = read("SettingsDrawer.kt")
-        assertTrue("最近观看对话框入口仍在（节目列表 → 观看记录）", drawer.contains("onOpenRecent"))
+        val drawer = settingsUiCode()
+        assertTrue("最近观看对话框入口仍在（播放源 → 最近观看）", drawer.contains("onOpenRecent"))
     }
 
     @Test

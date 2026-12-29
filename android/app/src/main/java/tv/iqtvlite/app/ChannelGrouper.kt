@@ -94,9 +94,25 @@ object ChannelGrouper {
 
     fun findGroupIndexByUrl(groups: List<ChannelGroup>, url: String?): Int? {
         if (url.isNullOrBlank()) return null
-        return groups.indexOfFirst { group ->
+        val exact = groups.indexOfFirst { group ->
             group.variants.any { it.channel.url == url }
-        }.takeIf { it >= 0 }
+        }
+        if (exact >= 0) return exact
+
+        // 兜底匹配：对于带动态签名参数（如 auth_key / msisdn / txSecret）的直播地址，
+        // 后台刷新列表轮换 Token 后，只要去参数路径在当前列表内唯一对应 1 个频道即安全命中，
+        // 若多频道共享路径仅靠参数区分（如 ?id=1 / ?id=2）则拒绝模糊匹配避免误切台。
+        if ('?' !in url) return null
+        val base = url.substringBefore('?')
+        if (base.isBlank()) return null
+        var uniqueMatch = -1
+        for (i in groups.indices) {
+            if (groups[i].variants.any { it.channel.url.substringBefore('?') == base }) {
+                if (uniqueMatch >= 0) return null
+                uniqueMatch = i
+            }
+        }
+        return uniqueMatch.takeIf { it >= 0 }
     }
 
     /** Resolve the small window against today's playlist before either player is stopped. */

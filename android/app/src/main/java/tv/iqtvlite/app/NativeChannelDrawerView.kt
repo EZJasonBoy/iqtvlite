@@ -49,7 +49,7 @@ import kotlin.math.roundToInt
  * 5. **严格本地时区 EPG + 零重组**：
  *    统一按 [ZoneId.systemDefault] 格式化时刻与日期；由 `PlayerActivity.dispatchKeyEvent` 同步直达 [handleKeyEvent]。
  */
-class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
+class NativeChannelDrawerView(context: Context) : LinearLayout(context), NativeDrawerAdapterHost {
 
     data class Snapshot(
         val sources: List<PlaylistSource> = emptyList(),
@@ -92,21 +92,22 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
     var listener: Listener? = null
 
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var snapshot = Snapshot()
+    override var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    override val drawerContext: Context get() = context
+    override var snapshot = Snapshot()
     private var isOpen = false
 
-    private var activeColumn: DrawerColumn = DrawerColumn.Channels
+    override var activeColumn: DrawerColumn = DrawerColumn.Channels
     private var showGroups = false
     private var showDates = false
     private var programsExpanded = false
     private var focusProgramsOnLoadUrl: String? = null
 
-    private var focusedSourceIndex = 0
-    private var focusedGroupIndex = 0
-    private var focusedChannelIndex = 0
-    private var focusedProgramIndex = 0
-    private var focusedDateIndex = 0
+    override var focusedSourceIndex = 0
+    override var focusedGroupIndex = 0
+    override var focusedChannelIndex = 0
+    override var focusedProgramIndex = 0
+    override var focusedDateIndex = 0
 
     // EPG 缓存按 epgVersion + epgOffsetMinutes 分代，永不缓存空载期假空结果
     private var cachedEpgVersion = -1
@@ -117,9 +118,9 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private var loadedEpgChannelUrl: String? = null
     private var loadedEpgAllPrograms: List<EpgProgram> = emptyList()
     private var loadedEpgByDate: Map<LocalDate, List<EpgProgram>> = emptyMap()
-    private var availableDates: List<LocalDate> = emptyList()
-    private var selectedDate: LocalDate? = null
-    private var visibleDatePrograms: List<EpgProgram> = emptyList()
+    override var availableDates: List<LocalDate> = emptyList()
+    override var selectedDate: LocalDate? = null
+    override var visibleDatePrograms: List<EpgProgram> = emptyList()
     private var epgLoading = false
 
     // 增量刷新脏标记：未展开列与关闭态不触发全量 notifyDataSetChanged()，避免弱机重绑与台标闪烁。
@@ -138,20 +139,20 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private var pendingPreviewSource: PlaylistSource? = null
     private var perfOpenAtMs = 0L
 
-    private val density = resources.displayMetrics.density
-    private fun dp(v: Int): Int = (v * density).roundToInt()
-    private fun dpF(v: Float): Float = v * density
+    override val density = resources.displayMetrics.density
+    override fun dp(v: Int): Int = (v * density).roundToInt()
+    override fun dpF(v: Float): Float = v * density
 
     private var appliedUiScale: UiScalePreset = UiScalePreset.DEFAULT
-    private val textScale: Float get() = appliedUiScale.textScale
+    override val textScale: Float get() = appliedUiScale.textScale
     private val logoScale: Float get() = appliedUiScale.logoScale
 
-    private val channelRowHeightPx: Int get() = dp((66f * logoScale).roundToInt().coerceIn(56, 78))
-    private val groupRowHeightPx: Int get() = dp((46f * textScale).roundToInt().coerceIn(40, 54))
-    private val programRowHeightPx: Int get() = dp((58f * textScale).roundToInt().coerceIn(50, 68))
-    private val dateRowHeightPx: Int get() = dp((44f * textScale).roundToInt().coerceIn(38, 52))
-    private val channelLogoWidthPx: Int get() = dp((58f * logoScale).roundToInt())
-    private val channelLogoHeightPx: Int get() = dp((36f * logoScale).roundToInt())
+    override val channelRowHeightPx: Int get() = dp((66f * logoScale).roundToInt().coerceIn(56, 78))
+    override val groupRowHeightPx: Int get() = dp((46f * textScale).roundToInt().coerceIn(40, 54))
+    override val programRowHeightPx: Int get() = dp((58f * textScale).roundToInt().coerceIn(50, 68))
+    override val dateRowHeightPx: Int get() = dp((44f * textScale).roundToInt().coerceIn(38, 52))
+    override val channelLogoWidthPx: Int get() = dp((58f * logoScale).roundToInt())
+    override val channelLogoHeightPx: Int get() = dp((36f * logoScale).roundToInt())
 
     // 视图组件
     private val sourcesPanel: LinearLayout
@@ -160,7 +161,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private val sourcesCountView: TextView
     private val sourcesRecycler: RecyclerView
     private val sourcesLm = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
-    private val sourcesAdapter = SourcesAdapter()
+    private val sourcesAdapter = SourcesAdapter(this)
 
     private val groupsPanel: LinearLayout
     private val groupsHeaderView: LinearLayout
@@ -168,7 +169,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private val groupsCountView: TextView
     private val groupsRecycler: RecyclerView
     private val groupsLm = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
-    private val groupsAdapter = GroupsAdapter()
+    private val groupsAdapter = GroupsAdapter(this)
 
     private val channelsPanel: LinearLayout
     private val channelsHeaderView: LinearLayout
@@ -176,7 +177,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private val channelsCountView: TextView
     private val channelsRecycler: RecyclerView
     private val channelsLm = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
-    private val channelsAdapter = ChannelsAdapter()
+    private val channelsAdapter = ChannelsAdapter(this)
 
     private val programsPanel: LinearLayout
     private val programsHeaderView: LinearLayout
@@ -185,14 +186,14 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
     private val programsEmptyView: TextView
     private val programsRecycler: RecyclerView
     private val programsLm = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
-    private val programsAdapter = ProgramsAdapter()
+    private val programsAdapter = ProgramsAdapter(this)
 
     private val datesPanel: LinearLayout
     private val datesHeaderView: LinearLayout
     private val datesTitleView: TextView
     private val datesRecycler: RecyclerView
     private val datesLm = LinearLayoutManager(context, RecyclerView.VERTICAL, false)
-    private val datesAdapter = DatesAdapter()
+    private val datesAdapter = DatesAdapter(this)
 
     private val headerHeightPx: Int
         get() {
@@ -200,7 +201,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
             return dp((52f * textScale * sysFontScale).roundToInt().coerceIn(52, 72))
         }
 
-    private fun newRowBgDrawable(): GradientDrawable = GradientDrawable().apply {
+    override fun newRowBgDrawable(): GradientDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
         cornerRadius = dpF(6f)
         setColor(Color.TRANSPARENT)
@@ -510,10 +511,10 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
     // ── 数据与开合控制 ───────────────────────────────────────────────────────
 
-    private fun t(zh: String, en: String): String =
+    override fun t(zh: String, en: String): String =
         if (snapshot.lang == AppLang.EN) en else zh
 
-    private fun displayGroupLabel(raw: String): String {
+    override fun displayGroupLabel(raw: String): String {
         if (snapshot.lang != AppLang.EN) return raw
         return when (raw) {
             SidebarState.ALL_GROUP -> "All"
@@ -1351,7 +1352,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
 
     // ── 自然有界居中滚动与 EPG 加载 ──────────────────────────────────────────
 
-    private fun currentFocusedChannel(): Channel? = snapshot.channels.getOrNull(focusedChannelIndex)
+    override fun currentFocusedChannel(): Channel? = snapshot.channels.getOrNull(focusedChannelIndex)
 
     private fun setActiveColumnInternal(col: DrawerColumn) {
         if (activeColumn != col) {
@@ -1778,7 +1779,7 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun formatLocalDateLabel(date: LocalDate, zone: ZoneId): String {
+    override fun formatLocalDateLabel(date: LocalDate, zone: ZoneId): String {
         val today = LocalDate.now(zone)
         return when (date) {
             today -> t("今天", "Today")
@@ -1788,13 +1789,13 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun fallbackLogoChars(title: String): String {
+    override fun fallbackLogoChars(title: String): String {
         val clean = title.trim()
         if (clean.isEmpty()) return "TV"
         return if (clean.length <= 2) clean else clean.substring(0, 2)
     }
 
-    private fun applyFocusedMarquee(tv: TextView, active: Boolean) {
+    override fun applyFocusedMarquee(tv: TextView, active: Boolean) {
         val repeats = PerfPolicy.EPG_MARQUEE_ITERATIONS
         if (active && repeats > 0) {
             val wasMarquee = tv.ellipsize == TextUtils.TruncateAt.MARQUEE
@@ -1816,644 +1817,30 @@ class NativeChannelDrawerView(context: Context) : LinearLayout(context) {
         }
     }
 
-    // ── Adapter 0: Sources（多源切换，对称高亮焦点 + 品牌蓝当前源标记） ──────
-
-    private inner class SourcesAdapter : RecyclerView.Adapter<SourceVH>() {
-        override fun getItemCount(): Int = snapshot.sources.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): SourceVH {
-            val rowBg = newRowBgDrawable()
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rowBg
-                setPadding(dp(11), 0, dp(11), 0)
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, groupRowHeightPx).apply {
-                    marginStart = dp(7)
-                    marginEnd = dp(7)
-                }
-            }
-            val dot = TextView(context).apply {
-                text = "●"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f * textScale)
-                layoutParams = LayoutParams(dp(14), ViewGroup.LayoutParams.WRAP_CONTENT)
-            }
-            val label = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f * textScale)
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            row.addView(dot)
-            row.addView(label)
-            return SourceVH(row, rowBg, dot, label)
-        }
-
-        override fun onBindViewHolder(holder: SourceVH, position: Int) {
-            val src = snapshot.sources[position]
-            holder.label.text = src.name
-            bindVisual(holder, position, src)
-        }
-
-        override fun onBindViewHolder(holder: SourceVH, position: Int, payloads: MutableList<Any>) {
-            if (payloads.isEmpty()) {
-                onBindViewHolder(holder, position)
-            } else {
-                bindVisual(holder, position, snapshot.sources[position])
-            }
-        }
-
-        private fun bindVisual(holder: SourceVH, position: Int, src: PlaylistSource) {
-            val isFocused = activeColumn == DrawerColumn.Sources && position == focusedSourceIndex
-            val isActive = src.id == snapshot.activeSourceId
-            holder.rowBg.setColor(
-                when {
-                    isFocused -> COLOR_FOCUS_BG
-                    isActive -> COLOR_INACTIVE_SELECTED_BG
-                    else -> Color.TRANSPARENT
-                }
-            )
-            holder.dot.visibility = if (isActive) VISIBLE else INVISIBLE
-            holder.dot.setTextColor(COLOR_ACCENT_BLUE)
-            holder.label.setTextColor(
-                when {
-                    isActive -> COLOR_ACCENT_BLUE
-                    isFocused -> COLOR_TEXT_PRIMARY
-                    else -> COLOR_TEXT_SECONDARY
-                }
-            )
-            holder.label.typeface = if (isFocused || isActive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            applyFocusedMarquee(holder.label, isFocused)
-        }
-
-        override fun onViewRecycled(holder: SourceVH) {
-            holder.label.isSelected = false
-            super.onViewRecycled(holder)
-        }
-    }
-
-    private class SourceVH(
-        root: View,
-        val rowBg: GradientDrawable,
-        val dot: TextView,
-        val label: TextView,
-    ) : RecyclerView.ViewHolder(root)
-
-    // ── Adapter 1: Groups（对称高亮焦点） ────────────────────────────────────
-
-    private inner class GroupsAdapter : RecyclerView.Adapter<GroupVH>() {
-        override fun getItemCount(): Int = snapshot.groups.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): GroupVH {
-            val rowBg = newRowBgDrawable()
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rowBg
-                setPadding(dp(12), 0, dp(12), 0)
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, groupRowHeightPx).apply {
-                    marginStart = dp(8)
-                    marginEnd = dp(8)
-                }
-            }
-            val label = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * textScale)
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            row.addView(label)
-            return GroupVH(row, rowBg, label)
-        }
-
-        override fun onBindViewHolder(holder: GroupVH, position: Int) {
-            val name = snapshot.groups[position]
-            holder.label.text = displayGroupLabel(name)
-            bindVisual(holder, position, name)
-        }
-
-        override fun onBindViewHolder(holder: GroupVH, position: Int, payloads: MutableList<Any>) {
-            if (payloads.isEmpty()) {
-                onBindViewHolder(holder, position)
-            } else {
-                bindVisual(holder, position, snapshot.groups[position])
-            }
-        }
-
-        private fun bindVisual(holder: GroupVH, position: Int, name: String) {
-            val isFocused = activeColumn == DrawerColumn.Groups && position == focusedGroupIndex
-            val isSelected = if (activeColumn == DrawerColumn.Groups) position == focusedGroupIndex else name == snapshot.selectedGroup
-            holder.rowBg.setColor(
-                when {
-                    isFocused -> COLOR_FOCUS_BG
-                    isSelected -> COLOR_INACTIVE_SELECTED_BG
-                    else -> Color.TRANSPARENT
-                }
-            )
-            holder.label.setTextColor(
-                when {
-                    isSelected -> COLOR_ACCENT_BLUE
-                    isFocused -> COLOR_TEXT_PRIMARY
-                    else -> COLOR_TEXT_SECONDARY
-                }
-            )
-            holder.label.typeface = if (isFocused || isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            applyFocusedMarquee(holder.label, isFocused)
-        }
-
-        override fun onViewRecycled(holder: GroupVH) {
-            holder.label.isSelected = false
-            super.onViewRecycled(holder)
-        }
-    }
-
-    private class GroupVH(
-        root: View,
-        val rowBg: GradientDrawable,
-        val label: TextView,
-    ) : RecyclerView.ViewHolder(root)
-
-    // ── Adapter 2: Channels（对称高亮焦点 + 聚焦跑马灯） ─────────────────────
-
-    private inner class ChannelsAdapter : RecyclerView.Adapter<ChannelVH>() {
-        override fun getItemCount(): Int = snapshot.channels.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChannelVH {
-            val rowBg = newRowBgDrawable()
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rowBg
-                setPadding(dp(6), dp(5), dp(10), dp(5))
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, channelRowHeightPx).apply {
-                    marginStart = dp(6)
-                    marginEnd = dp(6)
-                }
-            }
-
-            val numTv = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f * textScale)
-                gravity = Gravity.CENTER
-                isSingleLine = true
-                layoutParams = LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
-            }
-
-            val logoPlateBg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(5f)
-                setColor(COLOR_LOGO_PLATE)
-            }
-            val logoBox = FrameLayout(context).apply {
-                background = null
-                layoutParams = LayoutParams(channelLogoWidthPx, channelLogoHeightPx).apply { marginEnd = dp(10) }
-            }
-            val logoImg = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.FIT_CENTER
-            }
-            val logoFallback = TextView(context).apply {
-                background = logoPlateBg
-                setTextColor(COLOR_TEXT_SECONDARY)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f * textScale)
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                isSingleLine = true
-            }
-            logoBox.addView(logoFallback, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            logoBox.addView(logoImg, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-
-            val textCol = LinearLayout(context).apply {
-                orientation = VERTICAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            }
-            val titleTv = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f * textScale)
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val programTv = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * textScale)
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(2), 0, 0)
-            }
-            val progressTrack = FrameLayout(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dpF(1.5f)
-                    setColor(COLOR_PROGRESS_TRACK)
-                }
-                layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2.5f)).apply {
-                    topMargin = dp(4)
-                }
-            }
-            val progressFillBg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpF(1.5f)
-                setColor(COLOR_PROGRESS_FILL_IDLE)
-            }
-            val progressFill = View(context).apply {
-                background = progressFillBg
-                pivotX = 0f
-            }
-            progressTrack.addView(
-                progressFill,
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
-            )
-
-            textCol.addView(titleTv)
-            textCol.addView(programTv)
-            textCol.addView(progressTrack)
-
-            row.addView(numTv)
-            row.addView(logoBox)
-            row.addView(textCol)
-            return ChannelVH(row, rowBg, numTv, logoImg, logoFallback, titleTv, programTv, progressTrack, progressFill, progressFillBg)
-        }
-
-        private fun dp(v: Float): Int = (v * density).roundToInt()
-
-        override fun onBindViewHolder(holder: ChannelVH, position: Int) {
-            val ch = snapshot.channels[position]
-            val idKey = ChannelGrouper.channelIdentityKey(ch)
-            val num = snapshot.channelNumbers[idKey] ?: snapshot.channelNumbers[ch.url] ?: (position + 1)
-            holder.numTv.text = num.toString()
-            val fav = ch.url in snapshot.favoriteUrls
-            holder.titleTv.text = if (fav) "★ ${ch.title}" else ch.title
-
-            bindNowProgram(holder, ch)
-            bindLogo(holder, ch)
-            bindFocusAndPlaying(holder, position, ch)
-        }
-
-        override fun onBindViewHolder(holder: ChannelVH, position: Int, payloads: MutableList<Any>) {
-            if (payloads.isEmpty()) {
-                onBindViewHolder(holder, position)
-                return
-            }
-            val ch = snapshot.channels[position]
-            if (payloads.contains(PAYLOAD_NOW_OR_PLAYING)) {
-                val fav = ch.url in snapshot.favoriteUrls
-                val nextTitle = if (fav) "★ ${ch.title}" else ch.title
-                if (holder.titleTv.text?.toString() != nextTitle) {
-                    holder.titleTv.text = nextTitle
-                }
-                bindNowProgram(holder, ch)
-            }
-            bindFocusAndPlaying(holder, position, ch)
-        }
-
-        private fun bindNowProgram(holder: ChannelVH, ch: Channel) {
-            if (!EpgDisplayPolicy.shouldShowChannelRowSubtitle(snapshot.epgEnabled)) {
-                if (holder.programTv.visibility != GONE) holder.programTv.visibility = GONE
-                if (holder.progressTrack.visibility != GONE) holder.progressTrack.visibility = GONE
-                return
-            }
-            val nowUi = snapshot.nowProgramByChannelUrl[ch.url]
-            val progTitle = nowUi?.title
-            if (progTitle.isNullOrBlank()) {
-                if (holder.programTv.visibility != GONE) holder.programTv.visibility = GONE
-                if (holder.progressTrack.visibility != GONE) holder.progressTrack.visibility = GONE
-            } else {
-                if (holder.programTv.visibility != VISIBLE) holder.programTv.visibility = VISIBLE
-                if (holder.programTv.text?.toString() != progTitle) {
-                    holder.programTv.text = progTitle
-                }
-                val p = nowUi.progress
-                if (p != null) {
-                    if (holder.progressTrack.visibility != VISIBLE) holder.progressTrack.visibility = VISIBLE
-                    holder.progressFill.pivotX = 0f
-                    holder.progressFill.scaleX = p.coerceIn(0.02f, 1f)
-                } else if (holder.progressTrack.visibility != GONE) {
-                    holder.progressTrack.visibility = GONE
-                }
-            }
-        }
-
-        private fun bindLogo(holder: ChannelVH, ch: Channel) {
-            val explicitUrl = ch.logoUrl?.trim().orEmpty()
-            val fallbackUrl = LogoLoader.defaultLogoUrlForTitle(ch.title)
-            val primaryUrl = if (explicitUrl.isNotEmpty()) explicitUrl else fallbackUrl
-            holder.boundLogoUrl = primaryUrl
-            holder.logoJob?.cancel()
-            holder.logoJob = null
-
-            if (primaryUrl.isEmpty() || LogoLoader.logoLoadEnabledFlow.value == false) {
-                holder.logoImg.setImageDrawable(null)
-                holder.logoImg.visibility = GONE
-                holder.logoFallback.text = fallbackLogoChars(ch.title)
-                holder.logoFallback.visibility = VISIBLE
-                return
-            }
-
-            val cached = LogoLoader.getInMemoryBitmap(primaryUrl)
-                ?: (if (fallbackUrl.isNotEmpty() && fallbackUrl != primaryUrl) LogoLoader.getInMemoryBitmap(fallbackUrl) else null)
-            if (cached != null) {
-                holder.logoImg.setImageBitmap(cached)
-                holder.logoImg.visibility = VISIBLE
-                holder.logoFallback.visibility = GONE
-                return
-            }
-
-            holder.logoImg.setImageDrawable(null)
-            holder.logoImg.visibility = GONE
-            holder.logoFallback.text = fallbackLogoChars(ch.title)
-            holder.logoFallback.visibility = VISIBLE
-
-            holder.logoJob = scope.launch {
-                var bmp = if (LogoLoader.isRecentlyFailed(primaryUrl)) null else LogoLoader.loadBitmap(context, primaryUrl)
-                if (bmp == null) {
-                    LogoLoader.markFailed(primaryUrl)
-                    if (fallbackUrl.isNotEmpty() && fallbackUrl != primaryUrl && !LogoLoader.isRecentlyFailed(fallbackUrl)) {
-                        bmp = LogoLoader.loadBitmap(context, fallbackUrl)
-                        if (bmp == null) LogoLoader.markFailed(fallbackUrl)
-                    }
-                }
-                if (bmp != null && holder.boundLogoUrl == primaryUrl) {
-                    holder.logoImg.setImageBitmap(bmp)
-                    holder.logoImg.visibility = VISIBLE
-                    holder.logoFallback.visibility = GONE
-                }
-            }
-        }
-
-        private fun bindFocusAndPlaying(holder: ChannelVH, position: Int, ch: Channel) {
-            val isFocused = position == focusedChannelIndex
-            val isActiveFocus = isFocused && activeColumn == DrawerColumn.Channels
-            val selKey = snapshot.selectedChannelKey
-            val isPlaying = if (selKey != null) {
-                ChannelGrouper.channelIdentityKey(ch) == selKey
-            } else {
-                ch.url == snapshot.selectedChannelUrl
-            }
-
-            holder.rowBg.setColor(
-                when {
-                    isActiveFocus -> COLOR_FOCUS_BG
-                    isFocused -> COLOR_INACTIVE_SELECTED_BG
-                    isPlaying -> COLOR_PLAYING_BG
-                    else -> Color.TRANSPARENT
-                }
-            )
-            holder.itemView.contentDescription = if (isActiveFocus) {
-                "drawer_focused_channel:${ch.title}"
-            } else {
-                "drawer_channel:${ch.title}"
-            }
-
-            val accentText = if (isPlaying) COLOR_ACCENT_BLUE else COLOR_TEXT_PRIMARY
-            holder.titleTv.setTextColor(accentText)
-            holder.titleTv.typeface = if (isPlaying || isActiveFocus) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            holder.numTv.setTextColor(if (isPlaying) COLOR_ACCENT_BLUE else if (isActiveFocus) COLOR_TEXT_PRIMARY else COLOR_TEXT_MUTED)
-            holder.programTv.setTextColor(if (isActiveFocus) COLOR_TEXT_SECONDARY else COLOR_TEXT_MUTED)
-            // 仅当前播放频道的进度条亮品牌蓝，其余频道保持低调灰白
-            holder.progressFillBg.setColor(if (isPlaying) COLOR_ACCENT_BLUE else COLOR_PROGRESS_FILL_IDLE)
-            applyFocusedMarquee(holder.titleTv, isActiveFocus)
-            applyFocusedMarquee(holder.programTv, isActiveFocus)
-        }
-
-        override fun onViewRecycled(holder: ChannelVH) {
-            holder.logoJob?.cancel()
-            holder.logoJob = null
-            holder.boundLogoUrl = ""
-            holder.titleTv.isSelected = false
-            holder.programTv.isSelected = false
-            super.onViewRecycled(holder)
-        }
-    }
-
-    private class ChannelVH(
-        root: View,
-        val rowBg: GradientDrawable,
-        val numTv: TextView,
-        val logoImg: ImageView,
-        val logoFallback: TextView,
-        val titleTv: TextView,
-        val programTv: TextView,
-        val progressTrack: FrameLayout,
-        val progressFill: View,
-        val progressFillBg: GradientDrawable,
-    ) : RecyclerView.ViewHolder(root) {
-        var boundLogoUrl: String = ""
-        var logoJob: Job? = null
-    }
-
-    // ── Adapter 3: Programs（严格本地时区 + 对称高亮 + 聚焦长名滚动） ─────────
-
-    private inner class ProgramsAdapter : RecyclerView.Adapter<ProgramVH>() {
-        override fun getItemCount(): Int = visibleDatePrograms.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ProgramVH {
-            val rowBg = newRowBgDrawable()
-            val row = LinearLayout(context).apply {
-                orientation = VERTICAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rowBg
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, programRowHeightPx).apply {
-                    marginStart = dp(8)
-                    marginEnd = dp(8)
-                }
-            }
-            val metaRow = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val timeTv = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * textScale)
-                isSingleLine = true
-                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val badgeTv = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f * textScale)
-                typeface = Typeface.DEFAULT_BOLD
-                isSingleLine = true
-            }
-            metaRow.addView(timeTv)
-            metaRow.addView(badgeTv)
-
-            val titleTv = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * textScale)
-                isSingleLine = true
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(2), 0, 0)
-            }
-            row.addView(metaRow)
-            row.addView(titleTv)
-            return ProgramVH(row, rowBg, timeTv, badgeTv, titleTv)
-        }
-
-        override fun onBindViewHolder(holder: ProgramVH, position: Int) {
-            val prog = visibleDatePrograms[position]
-            val localZone = ZoneId.systemDefault()
-            val startStr = Instant.ofEpochMilli(prog.startMillis).atZone(localZone).format(TIME_FMT)
-            val endStr = Instant.ofEpochMilli(prog.endMillis).atZone(localZone).format(TIME_FMT)
-            holder.timeTv.text = "$startStr - $endStr"
-            holder.titleTv.text = prog.title
-
-            val now = System.currentTimeMillis()
-            val ch = currentFocusedChannel()
-            val hasCatchup = ch != null && CatchupHelper.available(ch, prog.startMillis, prog.endMillis, now)
-
-            when {
-                prog.startMillis <= now && now < prog.endMillis -> {
-                    holder.badgeTv.text = t("正在播出", "Live")
-                    holder.badgeTv.setTextColor(COLOR_ACCENT_SOFT)
-                    holder.badgeTv.visibility = VISIBLE
-                }
-                prog.endMillis <= now && hasCatchup -> {
-                    holder.badgeTv.text = t("回看", "Catchup")
-                    holder.badgeTv.setTextColor(COLOR_CATCHUP_MINT)
-                    holder.badgeTv.visibility = VISIBLE
-                }
-                prog.startMillis > now -> {
-                    holder.badgeTv.text = t("预告", "Soon")
-                    holder.badgeTv.setTextColor(COLOR_TEXT_MUTED)
-                    holder.badgeTv.visibility = VISIBLE
-                }
-                else -> {
-                    holder.badgeTv.visibility = GONE
-                }
-            }
-            bindVisual(holder, position, prog, now)
-        }
-
-        override fun onBindViewHolder(holder: ProgramVH, position: Int, payloads: MutableList<Any>) {
-            if (payloads.isEmpty()) {
-                onBindViewHolder(holder, position)
-            } else {
-                bindVisual(holder, position, visibleDatePrograms[position], System.currentTimeMillis())
-            }
-        }
-
-        private fun bindVisual(holder: ProgramVH, position: Int, prog: EpgProgram, now: Long) {
-            val isFocused = activeColumn == DrawerColumn.Programs && position == focusedProgramIndex
-            val isLive = prog.startMillis <= now && now < prog.endMillis
-            holder.rowBg.setColor(
-                when {
-                    isFocused -> COLOR_FOCUS_BG
-                    isLive -> COLOR_PLAYING_BG
-                    else -> Color.TRANSPARENT
-                }
-            )
-            holder.timeTv.setTextColor(if (isLive) COLOR_ACCENT_SOFT else if (isFocused) COLOR_TEXT_PRIMARY else COLOR_TEXT_MUTED)
-            holder.titleTv.setTextColor(
-                when {
-                    isLive -> COLOR_ACCENT_BLUE
-                    isFocused -> COLOR_TEXT_PRIMARY
-                    prog.endMillis <= now -> COLOR_TEXT_SECONDARY
-                    else -> COLOR_TEXT_MUTED
-                }
-            )
-            holder.titleTv.typeface = if (isFocused || isLive) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            applyFocusedMarquee(holder.titleTv, isFocused)
-        }
-
-        override fun onViewRecycled(holder: ProgramVH) {
-            holder.titleTv.isSelected = false
-            super.onViewRecycled(holder)
-        }
-    }
-
-    private class ProgramVH(
-        root: View,
-        val rowBg: GradientDrawable,
-        val timeTv: TextView,
-        val badgeTv: TextView,
-        val titleTv: TextView,
-    ) : RecyclerView.ViewHolder(root)
-
-    // ── Adapter 4: Dates（对称高亮焦点） ─────────────────────────────────────
-
-    private inner class DatesAdapter : RecyclerView.Adapter<DateVH>() {
-        override fun getItemCount(): Int = availableDates.size
-
-        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DateVH {
-            val rowBg = newRowBgDrawable()
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = rowBg
-                setPadding(dp(12), 0, dp(12), 0)
-                layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dateRowHeightPx).apply {
-                    marginStart = dp(6)
-                    marginEnd = dp(6)
-                }
-            }
-            val label = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * textScale)
-                isSingleLine = true
-                layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            row.addView(label)
-            return DateVH(row, rowBg, label)
-        }
-
-        override fun onBindViewHolder(holder: DateVH, position: Int) {
-            val d = availableDates[position]
-            holder.label.text = formatLocalDateLabel(d, ZoneId.systemDefault())
-            bindVisual(holder, position, d)
-        }
-
-        override fun onBindViewHolder(holder: DateVH, position: Int, payloads: MutableList<Any>) {
-            if (payloads.isEmpty()) {
-                onBindViewHolder(holder, position)
-            } else {
-                bindVisual(holder, position, availableDates[position])
-            }
-        }
-
-        private fun bindVisual(holder: DateVH, position: Int, d: LocalDate) {
-            val isFocused = activeColumn == DrawerColumn.Dates && position == focusedDateIndex
-            val isSelected = d == selectedDate
-            holder.rowBg.setColor(
-                when {
-                    isFocused -> COLOR_FOCUS_BG
-                    isSelected -> COLOR_INACTIVE_SELECTED_BG
-                    else -> Color.TRANSPARENT
-                }
-            )
-            holder.label.setTextColor(
-                when {
-                    isSelected -> COLOR_ACCENT_BLUE
-                    isFocused -> COLOR_TEXT_PRIMARY
-                    else -> COLOR_TEXT_SECONDARY
-                }
-            )
-            holder.label.typeface = if (isFocused || isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
-    }
-
-    private class DateVH(
-        root: View,
-        val rowBg: GradientDrawable,
-        val label: TextView,
-    ) : RecyclerView.ViewHolder(root)
-
     companion object {
         private const val PAYLOAD_FOCUS = "focus"
-        private const val PAYLOAD_NOW_OR_PLAYING = "now_or_playing"
+        internal const val PAYLOAD_NOW_OR_PLAYING = "now_or_playing"
         private const val MAX_INDIVIDUAL_ROW_NOTIFICATIONS = 32
         private const val EPG_DEBOUNCE_MS = 150L
 
-        private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+        internal val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
         private val DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd")
 
         private const val COLOR_SURFACE_DEEP = 0xF40A0E14.toInt()        // #F40A0E14 deepest obsidian for sources
         private const val COLOR_SURFACE_SOLID = 0xEE0D1118.toInt()       // #EE0D1118 deep obsidian
         private const val COLOR_SURFACE_TRANSLUCENT = 0xC80D1118.toInt() // #C80D1118 smoked glass
-        private const val COLOR_FOCUS_BG = 0x36FFFFFF                    // #36FFFFFF crisp symmetric highlight
-        private const val COLOR_INACTIVE_SELECTED_BG = 0x18FFFFFF
-        private const val COLOR_PLAYING_BG = BrandFocus.BG
-        private const val COLOR_LOGO_PLATE = 0x1AFFFFFF
-        private const val COLOR_PROGRESS_TRACK = 0x24FFFFFF
-        private const val COLOR_PROGRESS_FILL_IDLE = 0x7AC5CEDE          // 低调灰白进度填充（非当前播放台）
-        private const val COLOR_ACCENT_BLUE = 0xFF5C98FF.toInt()         // #5C98FF playing accent
-        private const val COLOR_ACCENT_SOFT = 0xFF94C2FF.toInt()         // #94C2FF live badge
-        private const val COLOR_CATCHUP_MINT = 0xFF8AE6B8.toInt()        // #8AE6B8 catchup badge
-        private const val COLOR_TEXT_PRIMARY = 0xFFF5F8FC.toInt()        // #F5F8FC
-        private const val COLOR_TEXT_SECONDARY = 0xFFC5CEDE.toInt()      // #C5CEDE
-        private const val COLOR_TEXT_MUTED = 0xFF9AA6BC.toInt()          // #9AA6BC
+        internal const val COLOR_FOCUS_BG = 0x36FFFFFF                    // #36FFFFFF crisp symmetric highlight
+        internal const val COLOR_INACTIVE_SELECTED_BG = 0x18FFFFFF
+        internal const val COLOR_PLAYING_BG = BrandFocus.BG
+        internal const val COLOR_LOGO_PLATE = 0x1AFFFFFF
+        internal const val COLOR_PROGRESS_TRACK = 0x24FFFFFF
+        internal const val COLOR_PROGRESS_FILL_IDLE = 0x7AC5CEDE          // 低调灰白进度填充（非当前播放台）
+        internal const val COLOR_ACCENT_BLUE = 0xFF5C98FF.toInt()         // #5C98FF playing accent
+        internal const val COLOR_ACCENT_SOFT = 0xFF94C2FF.toInt()         // #94C2FF live badge
+        internal const val COLOR_CATCHUP_MINT = 0xFF8AE6B8.toInt()        // #8AE6B8 catchup badge
+        internal const val COLOR_TEXT_PRIMARY = 0xFFF5F8FC.toInt()        // #F5F8FC
+        internal const val COLOR_TEXT_SECONDARY = 0xFFC5CEDE.toInt()      // #C5CEDE
+        internal const val COLOR_TEXT_MUTED = 0xFF9AA6BC.toInt()          // #9AA6BC
 
         /**
          * 自然有界居中且按整行对齐的滚动偏移计算：

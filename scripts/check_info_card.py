@@ -60,7 +60,8 @@ def main() -> int:
         return 1
 
     policy = POLICY.read_text(encoding="utf-8")
-    banner = BANNER.read_text(encoding="utf-8")
+    banner_files = sorted(SRC.glob("ChannelInfoBanner*.kt"))
+    banner = "\n".join(p.read_text(encoding="utf-8") for p in banner_files)
     player_files = sorted(SRC.glob("Player*.kt"))
     activity = "\n".join(p.read_text(encoding="utf-8") for p in player_files)
     controller = CONTROLLER.read_text(encoding="utf-8")
@@ -107,9 +108,10 @@ def main() -> int:
     if 'CONFIRM("显示信息卡")' not in habits:
         problems.append('RemoteHabits.kt: CONFIRM label must be "显示信息卡"')
 
-    stream = (SRC / "StreamPlayback.kt").read_text(encoding="utf-8")
+    stream_files = sorted(SRC.glob("Stream*.kt"))
+    stream = "\n".join(p.read_text(encoding="utf-8") for p in stream_files)
     if "onVideoFrameProcessingOffset" not in stream:
-        problems.append("StreamPlayback.kt: real fps estimation via onVideoFrameProcessingOffset missing")
+        problems.append("Stream*.kt: real fps estimation via onVideoFrameProcessingOffset missing")
 
     if problems:
         for p in problems:

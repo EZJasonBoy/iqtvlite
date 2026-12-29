@@ -39,13 +39,13 @@ def main() -> int:
     for token in ('D("d"', 'E("e"', 'F("f"', 'G("g"', 'H("h"', "delayedStart", "dropLeadingBytes", "DELAYED_START_MS"):
         if token not in exp:
             problems.append("JingcaiExperiment.kt: missing t54 token " + token)
-    play = (SRC / "StreamPlayback.kt").read_text(encoding="utf-8")
+    play = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SRC.glob("Stream*.kt")))
     if "IQTV-JINGCAI-PROBE" not in play:
-        problems.append("StreamPlayback.kt: TS probe log line missing (t54)")
+        problems.append("Stream*.kt: TS probe log line missing (t54)")
     if "PerfTuning.probeTsEnabled(context)" not in play:
-        problems.append("StreamPlayback.kt: probe must be gated by iqtv_probe_ts (t54)")
+        problems.append("Stream*.kt: probe must be gated by iqtv_probe_ts (t54)")
     if "JingcaiExperiment.delayedStart(experiment)" not in play:
-        problems.append("StreamPlayback.kt: experiment F delayed start not wired (t54)")
+        problems.append("Stream*.kt: experiment F delayed start not wired (t54)")
 
 
     if problems:
@@ -58,7 +58,7 @@ def main() -> int:
     ds = DS.read_text(encoding="utf-8")
     diag = DIAG.read_text(encoding="utf-8")
     exp = EXP.read_text(encoding="utf-8")
-    playback = PLAYBACK.read_text(encoding="utf-8")
+    playback = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SRC.glob("Stream*.kt")))
 
     # 1) pure logic + parsers
     if "import androidx." in timeline or "import android." in timeline:

@@ -55,7 +55,8 @@ def main() -> int:
         return 1
 
     policy = POLICY.read_text(encoding="utf-8")
-    native_drawer_code = strip_comments(NATIVE_DRAWER.read_text(encoding="utf-8"))
+    native_drawer_files = sorted(SRC.glob("Native*Drawer*.kt"))
+    native_drawer_code = "\n".join(strip_comments(p.read_text(encoding="utf-8")) for p in native_drawer_files)
     settings = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SRC.glob("Settings*.kt")))
     player_files = sorted(SRC.glob("Player*.kt"))
     activity_code = "\n".join(strip_comments(p.read_text(encoding="utf-8")) for p in player_files)
@@ -103,8 +104,9 @@ def main() -> int:
     # 6) Runtime tuning switches + DataSource byte counter kept intact
     if "PerfTuning.minBufferMs(context)" not in activity_code or "PerfTuning.maxBufferMs(context)" not in activity_code:
         problems.append("PlayerActivity.kt: LoadControl must read PerfTuning")
-    if "JingcaiTsDataSource(" not in (SRC / "StreamPlayback.kt").read_text(encoding="utf-8"):
-        problems.append("StreamPlayback.kt: JingcaiTsDataSource byte counting missing")
+    stream_code = "\n".join(p.read_text(encoding="utf-8") for p in sorted(SRC.glob("Stream*.kt")))
+    if "JingcaiTsDataSource(" not in stream_code:
+        problems.append("Stream*.kt: JingcaiTsDataSource byte counting missing")
 
     if problems:
         for p in problems:

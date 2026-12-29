@@ -101,6 +101,10 @@ object ChannelSearchEngine {
 
         internal fun firstRows() = items.take(50).map { it.result }
 
+        internal fun allRows() = items.map { it.result }
+
+        internal val size: Int get() = items.size
+
         fun search(query: String, limit: Int = 60): List<ChannelSearchResult> {
             val q = query.trim().lowercase(Locale.US)
             if (q.isEmpty() || limit <= 0) return emptyList()
@@ -122,7 +126,13 @@ object ChannelSearchEngine {
         private var index: Index? = null
 
         @Synchronized
-        fun search(source: String, version: Long, query: String, load: () -> List<ChannelGroup>): List<ChannelSearchResult> {
+        fun search(
+            source: String,
+            version: Long,
+            query: String,
+            returnAllWhenBlank: Boolean = false,
+            load: () -> List<ChannelGroup>,
+        ): List<ChannelSearchResult> {
             val active = index?.takeIf { source == currentSource && version == currentVersion } ?: run {
                 val groups = load()
                 if (groups.isEmpty()) return emptyList()
@@ -132,7 +142,11 @@ object ChannelSearchEngine {
                     index = it
                 }
             }
-            return if (query.isBlank()) active.firstRows() else active.search(query)
+            return when {
+                query.isBlank() && returnAllWhenBlank -> active.allRows()
+                query.isBlank() -> active.firstRows()
+                else -> active.search(query)
+            }
         }
     }
 }

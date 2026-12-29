@@ -105,7 +105,6 @@ internal fun PlayerActivityCallbacksHost(
         playback.setOnExitPip { latestCbs.value.exitInAppPip() }
         playback.setOnPrepareDrawerOpen { latestCbs.value.prepareDrawerOpen() }
         playback.setOnAfterDrawerClose { latestCbs.value.afterDrawerClose() }
-        playback.setOnExtraBack { false }
         playback.setOnNumberJump { number ->
             val gs = latestState.value.channelGroups
             if (number !in 1..gs.size) false else {
@@ -193,7 +192,7 @@ internal fun PlayerActivityCallbacksHost(
             playback.setOnExitPip(null)
             playback.setOnPrepareDrawerOpen(null)
             playback.setOnAfterDrawerClose(null)
-            playback.setOnExtraBack(null)
+            playback.setOnDigitMatchJump(null)
             playback.setOnNumberJump(null)
             playback.setOnChannelStep(null)
             playback.setOnPlayLastChannel(null)

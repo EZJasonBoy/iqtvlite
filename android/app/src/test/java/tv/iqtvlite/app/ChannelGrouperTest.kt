@@ -173,4 +173,22 @@ class ChannelGrouperTest {
         }
         assertEquals(2, numberByUrl["http://ipv6.example/cctv5p.m3u8"])
     }
+
+    @Test
+    fun findGroupIndexByUrlMatchesRotatedTokenOnlyWhenBasePathIsUnique() {
+        val groups = ChannelGrouper.group(
+            listOf(
+                Channel(title = "CCTV-1", url = "http://cdn.example/live/CCTV1HD.m3u8?auth_key=new_token_1"),
+                Channel(title = "CCTV-2", url = "http://cdn.example/live/CCTV2HD.m3u8?auth_key=new_token_2"),
+                Channel(title = "Proxy-A", url = "http://proxy.example/stream?ch=1"),
+                Channel(title = "Proxy-B", url = "http://proxy.example/stream?ch=2"),
+            )
+        )
+        // Unique signed-token path resolves cleanly after token rotation
+        assertEquals(1, ChannelGrouper.findGroupIndexByUrl(groups, "http://cdn.example/live/CCTV2HD.m3u8?auth_key=old_token_2"))
+        // Ambiguous query-routed channels sharing the same path must NOT cross-match
+        assertEquals(null, ChannelGrouper.findGroupIndexByUrl(groups, "http://proxy.example/stream?ch=99"))
+        // Exact match on query-routed channel still works
+        assertEquals(3, ChannelGrouper.findGroupIndexByUrl(groups, "http://proxy.example/stream?ch=2"))
+    }
 }

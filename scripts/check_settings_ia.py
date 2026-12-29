@@ -74,7 +74,7 @@ def main() -> int:
     controller_code = strip_comments(CONTROLLER.read_text(encoding="utf-8"))
     tokens_code = strip_comments(TOKENS.read_text(encoding="utf-8"))
 
-    # 1) 6 root pages in order
+    # 1) 7 root pages in order
     order_block = re.search(r"ROOT_ORDER[^=]*=\s*listOf\((.*?)\)", model, re.S)
     if not order_block:
         problems.append("SettingsIA.kt: ROOT_ORDER not found")
@@ -89,10 +89,10 @@ def main() -> int:
     # 2) One composable per page
     for page in EXPECTED_ROOT:
         camel = page.capitalize()
-        if not re.search(rf"private fun Settings{camel}Page\(", drawer):
-            problems.append(f"SettingsDrawer.kt: missing Settings{camel}Page composable")
-    if not re.search(r"private fun SettingsRootPage\(", drawer):
-        problems.append("SettingsDrawer.kt: missing SettingsRootPage composable")
+        if not re.search(rf"(?:private|internal)\s+fun\s+Settings{camel}Page\(", drawer):
+            problems.append(f"Settings*.kt: missing Settings{camel}Page composable")
+    if not re.search(r"(?:private|internal)\s+fun\s+SettingsRootPage\(", drawer):
+        problems.append("Settings*.kt: missing SettingsRootPage composable")
 
     # 3) Zero-loss tags (excluding retired)
     for tag in LEGACY_TAGS:
@@ -160,7 +160,7 @@ def main() -> int:
             print(f"check_settings_ia: FAIL {p}")
         return 1
 
-    print("check_settings_ia: OK (6 root entries, unified PlayerUiController, synced RemoteBindings, clean Back)")
+    print("check_settings_ia: OK (7 root entries, unified PlayerUiController, synced RemoteBindings, clean Back)")
     return 0
 
 
