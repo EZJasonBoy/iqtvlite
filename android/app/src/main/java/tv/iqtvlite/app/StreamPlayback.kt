@@ -280,6 +280,15 @@ object StreamPlayback {
                         val finalUrl = resp.request.url.toString()
                         val ct = resp.header("Content-Type").orEmpty().lowercase(java.util.Locale.US)
                         val isManifest = ct.contains("mpegurl") || ct.contains("dash+xml")
+                        if (resp.code in 200..299 && (ct.startsWith("text/html") || ct.startsWith("application/xhtml+xml"))) {
+                            WebViewPlaybackPolicy.recordHtmlProbe(
+                                endpoint = endpoint,
+                                finalUrl = finalUrl,
+                                contentType = ct,
+                                cspHeader = resp.header("Content-Security-Policy"),
+                                xFrameOptions = resp.header("X-Frame-Options"),
+                            )
+                        }
                         if (PlaybackSession.isCurrent(id)) PlaybackDiagCenter.updateResolvedStreamUrl(finalUrl, isManifest)
                         resp
                     }

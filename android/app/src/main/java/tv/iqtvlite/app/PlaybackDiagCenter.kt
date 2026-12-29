@@ -26,6 +26,8 @@ object PlaybackDiagCenter {
 
     @Volatile var channelTitle: String = "-"
         private set
+    @Volatile var playbackEngine: String = "ExoPlayer"
+        private set
     @Volatile var streamUrl: String = "-"
         private set
     @Volatile var resolvedStreamUrl: String = "-"
@@ -138,6 +140,7 @@ object PlaybackDiagCenter {
 
     fun onTune(title: String, url: String) {
         channelTitle = title.ifBlank { "-" }
+        playbackEngine = "ExoPlayer"
         streamUrl = sanitizeUrlForDisplay(url)
         resolvedStreamUrl = "-"
         resolvedIsManifest = false
@@ -169,6 +172,52 @@ object PlaybackDiagCenter {
         if (ttffMs >= 0L) {
             firstFrameMs = ttffMs
             recordEvent("TTFF", "${ttffMs}ms")
+        }
+    }
+
+    fun onWebTune(title: String, url: String, mode: String) {
+        channelTitle = title.ifBlank { "-" }
+        playbackEngine = "WebView"
+        streamUrl = sanitizeUrlForDisplay(url)
+        resolvedStreamUrl = streamUrl
+        resolvedIsManifest = false
+        requestHeadersSummary = "WebView ($mode)"
+        videoMime = "video/webview"
+        videoCodecs = mode
+        videoColorTransfer = -1
+        resolution = "-"
+        sourceFps = 0f
+        videoFps = 0f
+        decoderName = "WebView"
+        isHardwareDecoder = true
+        audioMime = "-"
+        audioCodecs = ""
+        audioChannels = -1
+        audioSampleRate = -1
+        audioBitrateBps = -1
+        audioDecoderName = "WebView"
+        firstFrameMs = -1L
+        videoBitrateBps = -1
+        droppedFrames = 0
+        rebufferCount = 0
+        loadedBytesCounter.set(0L)
+        lastError = "-"
+        recordEvent("WEB_TUNE", "$channelTitle ($mode) -> $streamUrl")
+    }
+
+    fun onWebFirstFrame(ttffMs: Long, width: Int, height: Int) {
+        if (ttffMs >= 0L) {
+            firstFrameMs = ttffMs
+        }
+        if (width > 0 && height > 0) {
+            resolution = "${width}x$height"
+        }
+        recordEvent("WEB_TTFF", "${ttffMs}ms ${if (width > 0 && height > 0) "${width}x$height" else ""}".trim())
+    }
+
+    fun updateWebVideoSize(width: Int, height: Int) {
+        if (width > 0 && height > 0) {
+            resolution = "${width}x$height"
         }
     }
 
@@ -409,6 +458,7 @@ object PlaybackDiagCenter {
                 put("sdk", Build.VERSION.SDK_INT)
             })
             put("stream", JSONObject().apply {
+                put("engine", playbackEngine)
                 put("channel", channelTitle)
                 put("url", streamUrl)
                 put("mime", videoMime)

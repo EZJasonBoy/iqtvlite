@@ -90,6 +90,8 @@ internal class PlayerInfoBannerState(
     val uiTransparencyPct: Int,
     val showExactResolution: Boolean,
     val showEpgInfo: Boolean = true,
+    val isWebPlayback: Boolean = false,
+    val webVideoSize: Pair<Int, Int>? = null,
 )
 
 internal class PlayerInfoBannerActions(
@@ -304,6 +306,8 @@ internal fun PlayerInfoBannerHost(
         uiAlpha = Prefs.uiSurfaceAlpha(state.uiTransparencyPct),
         showExactResolution = state.showExactResolution,
         showEpgInfo = state.showEpgInfo,
+        isWebPlayback = state.isWebPlayback,
+        webVideoSize = state.webVideoSize,
         animate = true,
         modifier = modifier.fillMaxWidth(),
     )

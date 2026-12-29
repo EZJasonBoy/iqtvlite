@@ -21,6 +21,7 @@ data class PlaybackCallbacks(
     val pipPlayerView: androidx.media3.ui.PlayerView? = null,
     val pipContainerView: android.view.View? = null,
     val pipLabelView: android.widget.TextView? = null,
+    val webViewStageView: WebViewStageView? = null,
     val onInAppPipActiveChanged: (Boolean) -> Unit = {},
     val setOnSwapPip: ((() -> Boolean)?) -> Unit = {},
     val setOnExitPip: ((() -> Unit)?) -> Unit = {},

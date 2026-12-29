@@ -234,6 +234,12 @@ class PlayerActivity : ComponentActivity() {
             videoView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
+        // 懒加载网页频道播放舞台（平时 GONE 且零 WebView 实例化，位于 PlayerView 之上、报错画布与抽屉之下，绝不抢遥控焦点）。
+        val webStageView = WebViewStageView(this)
+        rootLayout.addView(
+            webStageView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
         // 原生轻量级终态报错画布（无第二棵 Compose 树）：平时 GONE，报错时如无信号画面位于视频层，导航抽屉与菜单自然叠在其上。
         val errorStageView = PlaybackErrorStageView(this)
         playbackErrorStageView = errorStageView
@@ -373,6 +379,7 @@ class PlayerActivity : ComponentActivity() {
                             pipPlayerView = pipVideoView,
                             pipContainerView = pipContainer,
                             pipLabelView = pipLabelView,
+                            webViewStageView = webStageView,
                             onInAppPipActiveChanged = { isInAppPipActive = it },
                             setOnSwapPip = { onSwapPip = it },
                             setOnExitPip = { onExitPip = it },
@@ -580,6 +587,10 @@ fun VideoPlayerScreen(
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var playerUsesSoftVideo by remember { mutableStateOf(false) }
     var playerBufferMinMs by remember { mutableIntStateOf(Prefs.getPlaybackBufferMin(context)) }
+    var isWebPlayback by remember { mutableStateOf(false) }
+    var webPlaybackReady by remember { mutableStateOf(false) }
+    var webVideoSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    val webSessionCounter = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var pipPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var pipChannel by remember { mutableStateOf<Channel?>(null) }
     val inAppPipActive = pipChannel != null
@@ -869,10 +880,125 @@ fun VideoPlayerScreen(
         return CatchupResume(if (p.isCurrentMediaItemSeekable) p.currentPosition else C.TIME_UNSET, p.playWhenReady)
     }
 
+    fun stopWebPlayback(destroyNow: Boolean = false) {
+        val stage = playback.webViewStageView
+        if (destroyNow) {
+            stage?.release()
+        } else {
+            stage?.stopAndHide(scheduleIdleDestroy = true)
+        }
+        isWebPlayback = false
+        webPlaybackReady = false
+        webVideoSize = null
+        if (playerView.visibility != View.VISIBLE) {
+            playerView.visibility = View.VISIBLE
+        }
+    }
+
+    fun prepareWebPlayback(
+        p: ExoPlayer?,
+        request: MediaPlaybackRequest,
+        endpoint: StreamEndpoint,
+    ): PreparedPlayback? {
+        val stage = playback.webViewStageView ?: return null
+        if (request.streamUrl.isBlank()) return null
+        StreamPlayback.cancelWatchdog(p)
+        runCatching { p?.stop() }
+        runCatching { p?.clearMediaItems() }
+        exitInAppPip()
+        if (audioOnlyMode) audioOnlyMode = false
+        renderedPlayback = null
+        inferredFrameRate = null
+        videoFormat = null
+        audioTracks = emptyList()
+        subtitleTracks = emptyList()
+        playback.onPlaybackErrorChanged(null)
+        frameRateController.restoreDefault(context as? Activity)
+        rebuildState[0] = request
+        val headersJson = org.json.JSONObject(request.channel.customHeaders).toString()
+        context.getSharedPreferences("iptv_stream", android.content.Context.MODE_PRIVATE).edit()
+            .putString("url", request.channel.url)
+            .putLong("id", request.channel.id)
+            .putString("ua", request.channel.userAgent)
+            .putString("referrer", request.channel.referrer)
+            .putString("headers_json", headersJson)
+            .apply()
+        val token = webSessionCounter.incrementAndGet()
+        val mediaId = "web-$token-${request.streamUrl.hashCode().toUInt()}"
+        val prepared = playbackIntent.prepared(request, mediaId, endpoint)
+        val line = LiveSourcePolicy.line(request.channel)
+        fun liveGroup(): ChannelGroup? =
+            if (request.isCatchup || playbackIntent.retainsUnlistedLive) null
+            else groupIndexForLine(line)?.let { channelGroups[it] }
+        isWebPlayback = true
+        webPlaybackReady = false
+        webVideoSize = null
+        firstFrameRendered = false
+        channelSwitch.show()
+        if (playerView.visibility != View.GONE) {
+            playerView.visibility = View.GONE
+        }
+        stage.load(
+            sessionToken = token,
+            request = request,
+            endpoint = endpoint,
+            callbacks = object : WebViewStageView.Callbacks {
+                override fun onReady(sessionToken: Long, ttffMs: Long, width: Int, height: Int) {
+                    if (!playbackIntent.isCurrent(prepared)) return
+                    webPlaybackReady = true
+                    firstFrameRendered = true
+                    if (width > 0 && height > 0) webVideoSize = width to height
+                    channelSwitch.hide()
+                    WebViewPlaybackPolicy.rememberWebEndpoint(endpoint)
+                    StreamSourceRacer.recordSuccess(endpoint, ttffMs)
+                    liveGroup()?.takeIf { it.variants.size > 1 }?.let { group ->
+                        LiveSourcePolicy.remember(context, group, line)
+                        Prefs.setLastChannel(context, request.channel.url, request.channel.title)
+                    }
+                    playbackIntent.liveAttempts.onSustainedPlayback()
+                    playbackIntent.rebuildLadder.clear()
+                }
+
+                override fun onVideoSize(sessionToken: Long, width: Int, height: Int) {
+                    if (!playbackIntent.isCurrent(prepared)) return
+                    if (width > 0 && height > 0) webVideoSize = width to height
+                }
+
+                override fun onError(sessionToken: Long, errorCode: String, httpStatus: Int?, detail: String) {
+                    if (!playbackIntent.isCurrent(prepared)) return
+                    webPlaybackReady = false
+                    channelSwitch.hide()
+                    playbackErrorEvents.trySend(
+                        PlaybackFailure(
+                            playback = prepared,
+                            errorCodeName = errorCode,
+                            httpStatusCode = httpStatus,
+                            message = detail,
+                        )
+                    )
+                }
+            },
+        )
+        return prepared
+    }
+
     fun prepareRequest(
-        p: ExoPlayer, request: MediaPlaybackRequest, zapTracking: Boolean = true, resume: CatchupResume? = null,
+        p: ExoPlayer,
+        request: MediaPlaybackRequest,
+        zapTracking: Boolean = true,
+        resume: CatchupResume? = null,
+        forceWebView: Boolean = false,
     ): PreparedPlayback? {
         if (request.streamUrl.isBlank()) return null
+        val endpoint = StreamDefaults.current(context).resolve(request)
+        if (forceWebView || WebViewPlaybackPolicy.shouldUseWebViewDirectly(request, endpoint, prefs.webViewPlaybackEnabled)) {
+            return prepareWebPlayback(p, request, endpoint)
+        }
+        if (isWebPlayback || playback.webViewStageView?.isActive == true) {
+            stopWebPlayback(destroyNow = false)
+        } else if (playerView.visibility != View.VISIBLE) {
+            playerView.visibility = View.VISIBLE
+        }
         renderedPlayback = null
         if (request.channel.radio) frameRateController.restoreDefault(context as? Activity)
         inferredFrameRate = null
@@ -1086,6 +1212,7 @@ fun VideoPlayerScreen(
                     catchupServerSeekJob = null
                     pendingCatchupSeekPosMs = null
                     frameRateController.restoreDefault(activity)
+                    stopWebPlayback(destroyNow = true)
                     releasePlayer()
                     exitInAppPip()
                 }
@@ -1097,6 +1224,7 @@ fun VideoPlayerScreen(
             stopObserving?.invoke()
             lifecycleOwner.lifecycle.removeObserver(observer)
             frameRateController.restoreDefault(activity)
+            stopWebPlayback(destroyNow = true)
             releasePlayer()
             exitInAppPip()
         }
@@ -1124,13 +1252,23 @@ fun VideoPlayerScreen(
         }
     }
 
+    val latestIsWebPlayback by rememberUpdatedState(isWebPlayback)
+    LaunchedEffect(isWebPlayback) {
+        val window = (context as? Activity)?.window ?: return@LaunchedEffect
+        if (isWebPlayback) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else if (player?.isPlaying != true) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     DisposableEffect(player) {
         val p = player
         if (p != null) {
             val activity = context as? Activity
             fun setScreenOn(keepOn: Boolean) {
                 val window = activity?.window ?: return
-                if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (keepOn || latestIsWebPlayback) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
             val listener = object : Player.Listener {
@@ -1315,8 +1453,12 @@ fun VideoPlayerScreen(
     }
 
     fun stopWithTerminalError(p: ExoPlayer, failed: PreparedPlayback, failure: PlaybackFailure) {
-        StreamPlayback.cancelWatchdog(p)
-        clearStaleVideoFrameToBlack(p)
+        if (failed.mediaId.startsWith("web-")) {
+            stopWebPlayback(destroyNow = false)
+        } else {
+            StreamPlayback.cancelWatchdog(p)
+            clearStaleVideoFrameToBlack(p)
+        }
         channelSwitch.hide()
         playback.onPlaybackErrorChanged(
             PlayerTrackHelper.buildTerminalErrorState(
@@ -1334,8 +1476,25 @@ fun VideoPlayerScreen(
         for (failure in playbackErrorEvents) {
             val failed = failure.playback
             val p = player ?: continue
-            if (!playbackIntent.isCurrent(failed) || p.currentMediaItem?.mediaId != failed.mediaId) continue
+            val isWebFailure = failed.mediaId.startsWith("web-")
+            if (!playbackIntent.isCurrent(failed)) continue
+            if (!isWebFailure && p.currentMediaItem?.mediaId != failed.mediaId) continue
             recovery?.cancel()
+            if (!isWebFailure && !failed.request.isCatchup &&
+                WebViewPlaybackPolicy.shouldFallbackToWebView(
+                    url = failed.request.streamUrl,
+                    endpoint = failed.endpoint,
+                    errorCodeName = failure.errorCodeName,
+                    httpStatusCode = failure.httpStatusCode,
+                    enabled = prefs.webViewPlaybackEnabled,
+                )
+            ) {
+                Log.i("IQTV-PLAY", "Detected HTTP 200 HTML page, seamlessly handing off to WebView")
+                WebViewPlaybackPolicy.rememberWebEndpoint(failed.endpoint)
+                channelSwitch.show()
+                prepareRequest(p, failed.request, zapTracking = false, forceWebView = true)
+                continue
+            }
             if (!pcmFallback && prefs.audioPassthroughMode == AudioPassthroughMode.FORCE &&
                 failure.errorCodeName.startsWith("ERROR_CODE_AUDIO_TRACK_")) {
                 pcmFallback = true
@@ -1399,8 +1558,10 @@ fun VideoPlayerScreen(
                     } else {
                         recovery = launch(Dispatchers.Main) {
                             delay(600L)
-                            if (player === p && playbackIntent.isCurrent(failed) && p.currentMediaItem?.mediaId == failed.mediaId) {
-                                prepareRequest(p, failed.request, zapTracking = false)
+                            if (player === p && playbackIntent.isCurrent(failed) &&
+                                (isWebFailure || p.currentMediaItem?.mediaId == failed.mediaId)
+                            ) {
+                                prepareRequest(p, failed.request, zapTracking = false, forceWebView = isWebFailure)
                             }
                         }
                     }
@@ -1439,7 +1600,7 @@ fun VideoPlayerScreen(
                         BackgroundSourceUpdater.refresh(context, source)?.takeIf { it.current(context) }
                     },
                     { it.groups },
-                    { player === p && p.currentMediaItem?.mediaId == failed.mediaId && Prefs.getLiveSource(context) == source },
+                    { player === p && (isWebFailure || p.currentMediaItem?.mediaId == failed.mediaId) && Prefs.getLiveSource(context) == source },
                     { commitPlaylist(it, PlaylistUpdateMode.Recovery) },
                 )
                 if (!recovered && playbackIntent.isCurrent(failed)) {
@@ -1696,10 +1857,15 @@ fun VideoPlayerScreen(
         }
         if (targetIdx < 0) return
         val active = playbackIntent.active
+        val activeEngineReady = active != null && if (active.mediaId.startsWith("web-")) {
+            isWebPlayback
+        } else {
+            player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId
+        }
         if (catchupRequest == null &&
             targetIdx == currentGroupIndex &&
             active != null && playbackIntent.isCurrent(active) &&
-            player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId &&
+            activeEngineReady &&
             channelGroups[targetIdx].variants.any {
                 LiveSourcePolicy.line(it.channel) == LiveSourcePolicy.line(active.request.channel)
             }
@@ -1733,6 +1899,14 @@ fun VideoPlayerScreen(
     }
 
     fun enterInAppPip() {
+        if (isWebPlayback) {
+            Toast.makeText(
+                context,
+                AppStrings.tr(prefs.appLanguage, "网页频道暂不支持多画面", "Multi-view is not supported for web channels"),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         val gs = channelGroups
         val live = playbackIntent.liveOwner(gs, currentGroupIndex, currentVariantIndex)
         val gIdx = live.groupIndex
@@ -1806,7 +1980,7 @@ fun VideoPlayerScreen(
     val effectiveAspectMode = channelAspectOverride ?: prefs.videoAspectMode
     LaunchedEffect(effectiveAspectMode) { playerView.resizeMode = effectiveAspectMode.resizeModeValue }
 
-    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, prefs.appLanguage, inAppPipActive, audioOnlyMode, prefs.favoriteUrls, currentChannel, catchupRequest) {
+    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, prefs.appLanguage, inAppPipActive, audioOnlyMode, prefs.favoriteUrls, currentChannel, catchupRequest, isWebPlayback) {
         buildBannerQuickActions(
             playingGroup = playingGroup,
             playingVariantIndex = playingVariantIndex,
@@ -1818,6 +1992,7 @@ fun VideoPlayerScreen(
             favoriteUrls = prefs.favoriteUrls,
             currentChannel = currentChannel,
             catchupRequest = catchupRequest,
+            isWebPlayback = isWebPlayback,
         )
     }
 
@@ -2589,7 +2764,7 @@ fun VideoPlayerScreen(
                 channelTitle = activeChannelTitle,
                 channelNumber = currentLive.number,
                 sourceName = activeSourceName,
-                isPlaying = player?.playWhenReady == true && player?.playerError == null,
+                isPlaying = if (isWebPlayback) webPlaybackReady else (player?.playWhenReady == true && player?.playerError == null),
                 isCatchup = catchupRequest != null,
                 isTimeshift = catchupRequest?.isTimeshift == true,
                 programTitle = activeProgramTitle,
@@ -2613,10 +2788,14 @@ fun VideoPlayerScreen(
                     }
                 },
                 onTogglePlayPause = {
-                    val p = player
-                    if (p == null) false else {
-                        p.playWhenReady = !p.playWhenReady
-                        true
+                    if (isWebPlayback) {
+                        playback.webViewStageView?.togglePlayPause() == true
+                    } else {
+                        val p = player
+                        if (p == null) false else {
+                            p.playWhenReady = !p.playWhenReady
+                            true
+                        }
                     }
                 },
                 onBackToLive = { catchupRequest?.let { returnFromCatchupToLive(it) } ?: false },
@@ -2736,9 +2915,14 @@ fun VideoPlayerScreen(
                     qualityDialogGroup?.variants?.getOrNull(variantIndex)?.let { variant ->
                         val line = LiveSourcePolicy.line(variant.channel)
                         val active = playbackIntent.active
+                        val activeMatches = active != null && if (active.mediaId.startsWith("web-")) {
+                            isWebPlayback
+                        } else {
+                            player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId
+                        }
                         val sameLine = catchupRequest == null && qualityDialogGroupIndex == currentGroupIndex &&
                             active != null && playbackIntent.isCurrent(active) &&
-                            player?.playbackState != Player.STATE_ENDED && player?.currentMediaItem?.mediaId == active.mediaId &&
+                            activeMatches &&
                             LiveSourcePolicy.line(active.request.channel) == line
                         if (sameLine || lastQualitySelection == line) {
                             sidebarController.closeDrawer()
@@ -2786,6 +2970,8 @@ fun VideoPlayerScreen(
                     uiTransparencyPct = prefs.uiTransparencyPct,
                     showExactResolution = prefs.showExactResolution,
                     showEpgInfo = EpgDisplayPolicy.shouldShowBannerEpg(prefs.epgEnabled, catchupRequest != null),
+                    isWebPlayback = isWebPlayback,
+                    webVideoSize = webVideoSize,
                 ),
                 actions = PlayerInfoBannerActions(
                     onMoveFocus = { delta ->

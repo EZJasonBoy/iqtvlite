@@ -132,6 +132,26 @@ internal object PlayerTrackHelper {
                     "Video exceeds device capabilities. Try a lower resolution.",
                 )
                 "FIRST_FRAME_TIMEOUT", "LIVE_BUFFER_TIMEOUT" -> message
+                "WEBVIEW_UNAVAILABLE" -> AppStrings.tr(
+                    appLanguage,
+                    "当前设备未安装或已停用系统 WebView，无法播放网页频道",
+                    "Android System WebView is unavailable on this device",
+                )
+                "WEBVIEW_TIMEOUT" -> AppStrings.tr(
+                    appLanguage,
+                    "网页频道加载超时，请重试或切换其他频道",
+                    "Web channel timed out before playback started",
+                )
+                "WEBVIEW_RENDER_CRASH" -> AppStrings.tr(
+                    appLanguage,
+                    "内置网页渲染异常退出，请重新切换频道",
+                    "Built-in web renderer exited unexpectedly",
+                )
+                "WEBVIEW_LOAD_ERROR" -> AppStrings.tr(
+                    appLanguage,
+                    "网页频道加载失败，请检查网络连接",
+                    "Failed to load web channel",
+                )
                 else -> null
             } ?: AppStrings.tr(appLanguage, "当前频道暂时无法播放", "Channel temporarily unavailable")
         }

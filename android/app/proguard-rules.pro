@@ -2,4 +2,7 @@
 -keep class tv.iqtvlite.app.RustBridge { *; }
 -keepnames class tv.iqtvlite.app.EpgData
 -keepnames class tv.iqtvlite.app.EpgProgram
--keepattributes Signature,InnerClasses,EnclosingMethod
+-keepclassmembers class tv.iqtvlite.app.WebViewStageView$WebPlaybackJsBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes Signature,InnerClasses,EnclosingMethod,JavascriptInterface

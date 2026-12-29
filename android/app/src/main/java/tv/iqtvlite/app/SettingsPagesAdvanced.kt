@@ -47,6 +47,7 @@ internal fun SettingsPlaybackPage(
     audioBoostPct: Int,
     audioDelayMs: Int,
     qualityMenuEnabled: Boolean,
+    webViewPlaybackEnabled: Boolean,
     zapPreconnectEnabled: Boolean,
     multicastPrewarmEnabled: Boolean,
     jingcaiLabel: String,
@@ -65,6 +66,7 @@ internal fun SettingsPlaybackPage(
     onOpenAudioBoostPicker: () -> Unit,
     onOpenAudioDelayPicker: () -> Unit,
     onQualityMenuClick: () -> Unit,
+    onToggleWebViewPlayback: (Boolean) -> Unit,
     onToggleZapPreconnect: () -> Unit,
     onToggleMulticastPrewarm: () -> Unit,
     onOpenJingcaiPicker: () -> Unit,
@@ -241,6 +243,17 @@ internal fun SettingsPlaybackPage(
                 )
             }
             SettingsGroupHeader(t("高级", "Advanced"))
+            SettingsToggleRow(
+                title = t("网页频道播放", "Web Channels"),
+                subtitle = t("自动播放仅支持网页的频道", "Play web-only channels automatically"),
+                checked = webViewPlaybackEnabled,
+                textScale = textScale,
+                focusRequester = requesterOf("settings_webview_playback"),
+                tag = "settings_webview_playback",
+                onFocused = onFocused,
+                onClick = { onToggleWebViewPlayback(!webViewPlaybackEnabled) },
+            )
+            RowGap()
             SettingsToggleRow(
                 title = t("预连接相邻频道", "Neighbour Preconnect"),
                 subtitle = t("加快换台，限流源建议关闭", "Faster zapping; off on strict servers"),

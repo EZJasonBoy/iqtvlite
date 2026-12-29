@@ -202,6 +202,7 @@ internal fun PlayerSettingsHost(
         },
         sleepTimerMinutes = prefs.sleepTimerMinutes,
         webuiBackgroundEnabled = prefs.webuiBackgroundEnabled,
+        webViewPlaybackEnabled = prefs.webViewPlaybackEnabled,
     )
 
     val actions = SettingsActions(
@@ -409,6 +410,10 @@ internal fun PlayerSettingsHost(
             Prefs.setZapPreconnectEnabled(context, next)
             prefs.zapPreconnectEnabled = next
             if (!next) ZapPreconnect.cancel()
+        },
+        onToggleWebViewPlayback = { enabled ->
+            prefs.webViewPlaybackEnabled = enabled
+            Prefs.setWebViewPlaybackEnabled(context, enabled)
         },
         onToggleMulticastPrewarm = {
             val next = !prefs.multicastPrewarmEnabled

@@ -213,6 +213,7 @@ object StreamSourceRacer {
             if (picked.size >= MAX_CONCURRENT_HOSTS) break
             val url = variants[i].url
             if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) continue
+            if (WebViewPlaybackPolicy.isExplicitWebViewRequest(url, variants[i].headers)) continue
             if (isCoolingDown(variants[i], nowMs)) continue
             val host = runCatching { URI(url).host?.lowercase() }.getOrNull().orEmpty().ifEmpty { url }
             if (seenHosts.add(host)) {

@@ -48,6 +48,7 @@ internal class PlayerPrefsState(context: Context) {
     var videoAspectMode by mutableStateOf(initial.videoAspectMode)
     var perfHudEnabled by mutableStateOf(initial.perfHudEnabled)
     var webuiBackgroundEnabled by mutableStateOf(initial.webuiBackgroundEnabled)
+    var webViewPlaybackEnabled by mutableStateOf(initial.webViewPlaybackEnabled)
     var favoriteUrls by mutableStateOf(initial.favoriteUrls)
     var ipStackPreference by mutableStateOf(initial.ipStackPreference)
     var dnsMode by mutableStateOf(initial.dnsMode)
@@ -157,6 +158,7 @@ internal class PlayerPrefsState(context: Context) {
         videoAspectMode = snap.videoAspectMode
         perfHudEnabled = snap.perfHudEnabled
         webuiBackgroundEnabled = snap.webuiBackgroundEnabled
+        webViewPlaybackEnabled = snap.webViewPlaybackEnabled
         ipStackPreference = snap.ipStackPreference
         dnsMode = snap.dnsMode
         epgOffsetMinutes = snap.epgOffsetMinutes

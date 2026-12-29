@@ -100,6 +100,7 @@ data class SettingsUiState(
     val sleepTimerRemainingLabel: String = "",
     val sleepTimerMinutes: Int = 0,
     val webuiBackgroundEnabled: Boolean = true,
+    val webViewPlaybackEnabled: Boolean = true,
 )
 
 /** 设置抽屉动作集合。 */
@@ -185,6 +186,7 @@ data class SettingsActions(
     val onResetCustomBindings: () -> Unit = {},
     val onRefreshSingleSource: (PlaylistSource) -> Unit = {},
     val onToggleWebUiBackground: (Boolean) -> Unit = {},
+    val onToggleWebViewPlayback: (Boolean) -> Unit = {},
     val onSaveManualSource: (editingId: String?, name: String, url: String, epgUrl: String) -> Unit = { _, _, _, _ -> },
     val onDeleteSource: (String) -> Unit = {},
     val onSaveGlobalCustomHeaders: (String) -> Unit = {},

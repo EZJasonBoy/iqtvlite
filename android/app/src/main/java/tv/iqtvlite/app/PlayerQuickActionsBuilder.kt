@@ -14,6 +14,7 @@ internal fun buildBannerQuickActions(
     favoriteUrls: Set<String>,
     currentChannel: Channel?,
     catchupRequest: CatchupPlayRequest?,
+    isWebPlayback: Boolean = false,
 ): List<InfoCardQuickAction> = buildList {
     add(
         InfoCardQuickAction(
@@ -22,7 +23,7 @@ internal fun buildBannerQuickActions(
             description = AppStrings.tr(appLanguage, "按拼音首字母 / 台名搜索频道", "Search channels"),
         )
     )
-    if (catchupRequest != null || CatchupHelper.supportsCatchup(currentChannel)) {
+    if (!isWebPlayback && (catchupRequest != null || CatchupHelper.supportsCatchup(currentChannel))) {
         val activeTimeshift = catchupRequest != null
         add(
             InfoCardQuickAction(
@@ -63,54 +64,56 @@ internal fun buildBannerQuickActions(
             description = AppStrings.tr(appLanguage, "切换当前频道源", "Switch source"),
         )
     )
-    add(
-        InfoCardQuickAction(
-            id = InfoCardQuickActionId.ASPECT,
-            label = effectiveAspectMode.shortLabel(appLanguage),
-            description = AppStrings.tr(
-                appLanguage,
-                "本台画面比例：${effectiveAspectMode.localizedLabel(appLanguage)}",
-                "Channel aspect: ${effectiveAspectMode.localizedLabel(appLanguage)}",
-            ),
-            active = channelAspectOverride != null,
+    if (!isWebPlayback) {
+        add(
+            InfoCardQuickAction(
+                id = InfoCardQuickActionId.ASPECT,
+                label = effectiveAspectMode.shortLabel(appLanguage),
+                description = AppStrings.tr(
+                    appLanguage,
+                    "本台画面比例：${effectiveAspectMode.localizedLabel(appLanguage)}",
+                    "Channel aspect: ${effectiveAspectMode.localizedLabel(appLanguage)}",
+                ),
+                active = channelAspectOverride != null,
+            )
         )
-    )
-    add(
-        InfoCardQuickAction(
-            id = InfoCardQuickActionId.AUDIO,
-            label = AppStrings.tr(appLanguage, "音轨", "Audio"),
+        add(
+            InfoCardQuickAction(
+                id = InfoCardQuickActionId.AUDIO,
+                label = AppStrings.tr(appLanguage, "音轨", "Audio"),
+            )
         )
-    )
-    add(
-        InfoCardQuickAction(
-            id = InfoCardQuickActionId.AUDIO_ONLY,
-            label = if (audioOnlyMode) {
-                AppStrings.tr(appLanguage, "开画面", "Video On")
-            } else {
-                AppStrings.tr(appLanguage, "纯音频", "Audio Only")
-            },
-            description = AppStrings.tr(appLanguage, "关闭视频解码仅听音频", "Disable video track (audio only)"),
-            active = audioOnlyMode,
+        add(
+            InfoCardQuickAction(
+                id = InfoCardQuickActionId.AUDIO_ONLY,
+                label = if (audioOnlyMode) {
+                    AppStrings.tr(appLanguage, "开画面", "Video On")
+                } else {
+                    AppStrings.tr(appLanguage, "纯音频", "Audio Only")
+                },
+                description = AppStrings.tr(appLanguage, "关闭视频解码仅听音频", "Disable video track (audio only)"),
+                active = audioOnlyMode,
+            )
         )
-    )
-    add(
-        InfoCardQuickAction(
-            id = InfoCardQuickActionId.SUBTITLE,
-            label = AppStrings.tr(appLanguage, "字幕", "Subtitles"),
+        add(
+            InfoCardQuickAction(
+                id = InfoCardQuickActionId.SUBTITLE,
+                label = AppStrings.tr(appLanguage, "字幕", "Subtitles"),
+            )
         )
-    )
-    add(
-        InfoCardQuickAction(
-            id = InfoCardQuickActionId.PIP,
-            label = if (inAppPipActive) {
-                AppStrings.tr(appLanguage, "退出多画面", "Exit Multi")
-            } else {
-                AppStrings.tr(appLanguage, "多画面", "Multi-view")
-            },
-            description = AppStrings.tr(appLanguage, "应用内双台多画面", "In-app dual-channel multi-view"),
-            active = inAppPipActive,
+        add(
+            InfoCardQuickAction(
+                id = InfoCardQuickActionId.PIP,
+                label = if (inAppPipActive) {
+                    AppStrings.tr(appLanguage, "退出多画面", "Exit Multi")
+                } else {
+                    AppStrings.tr(appLanguage, "多画面", "Multi-view")
+                },
+                description = AppStrings.tr(appLanguage, "应用内双台多画面", "In-app dual-channel multi-view"),
+                active = inAppPipActive,
+            )
         )
-    )
+    }
     add(
         InfoCardQuickAction(
             id = InfoCardQuickActionId.SETTINGS,

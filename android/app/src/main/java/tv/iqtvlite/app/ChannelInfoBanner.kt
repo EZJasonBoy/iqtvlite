@@ -114,6 +114,8 @@ fun ChannelInfoBanner(
     uiAlpha: Float = TvDesignTokens.ALPHA_INFO_CARD,
     showExactResolution: Boolean = false,
     showEpgInfo: Boolean = true,
+    isWebPlayback: Boolean = false,
+    webVideoSize: Pair<Int, Int>? = null,
     animate: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -188,17 +190,26 @@ fun ChannelInfoBanner(
     val vf = videoFormat
     val frameRate = InfoCardPolicy.takePositive(vf?.frameRate ?: -1f, frameRateFallback)
     val colorInfo = vf?.colorInfo
-    val compactBadgeList = InfoCardPolicy.compactBadges(
-        width = vf?.width ?: 0,
-        height = vf?.height ?: 0,
-        frameRate = frameRate ?: -1f,
-        channelCount = audioChannelCount,
-        colorTransfer = colorInfo?.colorTransfer ?: -1,
-        hasHdrStaticInfo = colorInfo?.hdrStaticInfo != null,
-        mime = vf?.sampleMimeType,
-        codecs = vf?.codecs,
-        exactResolution = showExactResolution,
-    )
+    val compactBadgeList = if (isWebPlayback) {
+        buildList {
+            add("WEB")
+            val w = webVideoSize?.first ?: 0
+            val h = webVideoSize?.second ?: 0
+            InfoCardPolicy.resolutionLabel(w, h, showExactResolution)?.let(::add)
+        }
+    } else {
+        InfoCardPolicy.compactBadges(
+            width = vf?.width ?: 0,
+            height = vf?.height ?: 0,
+            frameRate = frameRate ?: -1f,
+            channelCount = audioChannelCount,
+            colorTransfer = colorInfo?.colorTransfer ?: -1,
+            hasHdrStaticInfo = colorInfo?.hdrStaticInfo != null,
+            mime = vf?.sampleMimeType,
+            codecs = vf?.codecs,
+            exactResolution = showExactResolution,
+        )
+    }
 
     val programText = InfoCardPolicy.programTitleOrPlaceholder(programTitle, lang)
     val catchupCurrentTime = catchupConfiguration?.let { c ->
