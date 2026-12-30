@@ -507,6 +507,18 @@ internal fun SettingsPickerRouter(
                 },
             ),
         )
+        PICKER_WEBVIEW_QUALITY -> t("网页默认画质", "Default Web Quality") to WebQualityPreference.entries.map { pref ->
+            SettingsPickerOption(
+                id = "webview_quality_${pref.id}",
+                title = pref.localizedLabel(lang),
+                description = pref.localizedDescription(lang),
+                selected = state.webQualityPreference == pref,
+                onSelect = {
+                    actions.onSelectWebQualityPreference(pref)
+                    actions.onClosePicker()
+                },
+            )
+        }
         PICKER_SUBTITLE_LANG -> t("首选字幕语言", "Preferred Subtitle Language") to listOf(
             SettingsPickerOption(
                 id = "auto",

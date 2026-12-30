@@ -52,6 +52,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
     interface Callbacks {
         fun onReady(sessionToken: Long, ttffMs: Long, width: Int, height: Int)
         fun onVideoSize(sessionToken: Long, width: Int, height: Int)
+        fun onVideoQualities(sessionToken: Long, snapshot: WebQualitySnapshot) {}
         fun onError(sessionToken: Long, errorCode: String, httpStatus: Int?, detail: String)
     }
 
@@ -71,6 +72,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
     private var activeReadyFired: Boolean = false
     private var activeMediaTrafficSeen: Boolean = false
     private var activeBridgeInjected: Boolean = false
+    private var activePreferHighestQuality: Boolean = true
     private var activePaused: Boolean = false
     private var activeCallbacks: Callbacks? = null
     private val blackPosterBitmap: Bitmap by lazy {
@@ -115,6 +117,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         sessionToken: Long,
         request: MediaPlaybackRequest,
         endpoint: StreamEndpoint,
+        preferHighestQuality: Boolean = true,
         callbacks: Callbacks,
     ) {
         cancelTimersAndProbe()
@@ -124,6 +127,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         activeReadyFired = false
         activeMediaTrafficSeen = false
         activeBridgeInjected = false
+        activePreferHighestQuality = preferHighestQuality
         activePaused = false
 
         val cleanTargetUrl = WebViewPlaybackPolicy.stripWebViewFragment(request.streamUrl.trim())
@@ -219,6 +223,25 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         } else {
             if (activePaused) runCatching { wv.onPause() } else runCatching { wv.onResume() }
         }
+        return true
+    }
+
+    fun selectVideoQuality(qualityId: String): Boolean {
+        val wv = webView ?: return false
+        if (!isActive) return false
+        val safeId = qualityId
+            .replace("\\", "\\\\")
+            .replace("'", "\\'")
+            .replace("\n", "")
+            .replace("\r", "")
+        val js = if (activeLoadKind == WebViewPlaybackPolicy.LoadKind.IFRAME_WRAPPER) {
+            "if(window.__iqtvSetQuality)window.__iqtvSetQuality('$safeId');"
+        } else {
+            "if(window.__iqtvApplyQuality)window.__iqtvApplyQuality('$safeId');"
+        }
+        Log.i(TAG, "selectVideoQuality session=$activeSessionToken id=$qualityId")
+        PlaybackDiagCenter.recordEvent("WEB_QUALITY", "select=$qualityId")
+        runCatching { wv.evaluateJavascript(js, null) }
         return true
     }
 
@@ -483,13 +506,19 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
                 return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
             }
             val token = activeSessionToken
-            if (token != 0L &&
-                activeLoadKind == WebViewPlaybackPolicy.LoadKind.IFRAME_WRAPPER &&
+            val isTargetHtmlCandidate = token != 0L &&
                 !activeBridgeInjected &&
                 request.method.equals("GET", ignoreCase = true) &&
-                u.substringBefore('#') == activeTargetUrl.substringBefore('#')
-            ) {
-                val injected = fetchAndInjectIframeHtml(token, u, request.requestHeaders)
+                u.substringBefore('#') == activeTargetUrl.substringBefore('#') &&
+                (activeLoadKind == WebViewPlaybackPolicy.LoadKind.IFRAME_WRAPPER ||
+                    (activeLoadKind == WebViewPlaybackPolicy.LoadKind.DIRECT && request.isForMainFrame))
+            if (isTargetHtmlCandidate) {
+                val injected = fetchAndInjectIframeHtml(
+                    sessionToken = token,
+                    url = u,
+                    requestHeaders = request.requestHeaders,
+                    requireNoRedirect = activeLoadKind == WebViewPlaybackPolicy.LoadKind.DIRECT,
+                )
                 if (injected != null) {
                     activeBridgeInjected = true
                     return injected
@@ -516,7 +545,10 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
             val token = activeSessionToken
             if (token == 0L || url == "about:blank") return
             if (activeLoadKind == WebViewPlaybackPolicy.LoadKind.DIRECT) {
-                view?.evaluateJavascript(WebViewPlaybackPolicy.buildDirectTvVideoHelperJs(token), null)
+                view?.evaluateJavascript(
+                    WebViewPlaybackPolicy.buildDirectTvVideoHelperJs(token, activePreferHighestQuality),
+                    null,
+                )
             } else if (!activeReadyFired && !activeBridgeInjected) {
                 // Cross-origin iframe without bridge injection: settle briefly after load.
                 pageSettleRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -578,6 +610,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         sessionToken: Long,
         url: String,
         requestHeaders: Map<String, String>?,
+        requireNoRedirect: Boolean = false,
     ): WebResourceResponse? {
         if (activeSessionToken != sessionToken) return null
         return runCatching {
@@ -593,6 +626,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
             }
             NetUtil.okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code != 200) return@runCatching null
+                if (requireNoRedirect && resp.priorResponse != null) return@runCatching null
                 val ct = resp.header("Content-Type").orEmpty()
                 if (!ct.contains("text/html", ignoreCase = true)) return@runCatching null
                 val csp = resp.header("Content-Security-Policy")
@@ -601,7 +635,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
                     runCatching { CookieManager.getInstance().setCookie(url, setCookie) }
                 }
                 val body = resp.body?.string() ?: return@runCatching null
-                val patched = WebViewPlaybackPolicy.injectTvIframeBridge(body)
+                val patched = WebViewPlaybackPolicy.injectTvIframeBridge(body, activePreferHighestQuality, sessionToken)
                 val bytes = patched.toByteArray(Charsets.UTF_8)
                 val outHeaders = LinkedHashMap<String, String>()
                 for (i in 0 until resp.headers.size) {
@@ -746,6 +780,21 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
                 if (activeSessionToken == expected) {
                     PlaybackDiagCenter.updateWebVideoSize(width, height)
                     activeCallbacks?.onVideoSize(expected, width, height)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun onVideoQualities(sessionToken: Long, json: String?) {
+            val expected = activeSessionToken
+            if (expected == 0L || json.isNullOrBlank()) return
+            if (sessionToken != 0L && sessionToken != expected) return
+            val parsed = WebVideoQualityPolicy.parseSnapshotJson(json) ?: return
+            mainHandler.post {
+                if (activeSessionToken == expected) {
+                    PlaybackDiagCenter.updateWebQualities(parsed)
+                    Log.i(TAG, "qualities session=$expected provider=${parsed.provider} count=${parsed.qualities.size} selected=${parsed.selectedId} active=${parsed.activeId ?: "-"}")
+                    activeCallbacks?.onVideoQualities(expected, parsed)
                 }
             }
         }

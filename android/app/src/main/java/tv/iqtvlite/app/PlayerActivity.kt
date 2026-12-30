@@ -577,6 +577,7 @@ fun VideoPlayerScreen(
     val settingsDrawerOpen = settingsOverlay != null
     val qualityOverlay = overlay as? PlayerOverlay.QualityDialog
     val qualityDialogOpen = qualityOverlay != null
+    val videoQualityDialogOpen = overlay is PlayerOverlay.VideoQualityDialog
     val audioDialogOpen = overlay is PlayerOverlay.AudioDialog
     val recentChannelsOpen = overlay is PlayerOverlay.RecentDialog
     val infoCardOverlay = overlay as? PlayerOverlay.InfoCard
@@ -590,6 +591,7 @@ fun VideoPlayerScreen(
     var isWebPlayback by remember { mutableStateOf(false) }
     var webPlaybackReady by remember { mutableStateOf(false) }
     var webVideoSize by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var webQualitySnapshot by remember { mutableStateOf(WebQualitySnapshot()) }
     val webSessionCounter = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     var pipPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
     var pipChannel by remember { mutableStateOf<Channel?>(null) }
@@ -652,6 +654,22 @@ fun VideoPlayerScreen(
     }
 
     val prefs = remember { PlayerPrefsState(context) }
+
+    var appliedWebQualityPref by remember { mutableStateOf(prefs.webQualityPreference) }
+    LaunchedEffect(prefs.webQualityPreference) {
+        val next = prefs.webQualityPreference
+        if (next == appliedWebQualityPref) return@LaunchedEffect
+        appliedWebQualityPref = next
+        if (!isWebPlayback || !webQualitySnapshot.isMultiQuality) return@LaunchedEffect
+        val targetId = when (next) {
+            WebQualityPreference.AUTO -> WebVideoQualityPolicy.AUTO_ID
+            WebQualityPreference.HIGHEST -> WebVideoQualityPolicy.pickHighestQuality(webQualitySnapshot.qualities)?.id
+        } ?: return@LaunchedEffect
+        if (webQualitySnapshot.selectedId != targetId) {
+            playback.webViewStageView?.selectVideoQuality(targetId)
+            webQualitySnapshot = webQualitySnapshot.copy(selectedId = targetId)
+        }
+    }
 
     var epgData by remember { mutableStateOf<EpgData?>(null) }
     var epgVersion by remember { mutableIntStateOf(0) }
@@ -890,6 +908,7 @@ fun VideoPlayerScreen(
         isWebPlayback = false
         webPlaybackReady = false
         webVideoSize = null
+        webQualitySnapshot = WebQualitySnapshot()
         if (playerView.visibility != View.VISIBLE) {
             playerView.visibility = View.VISIBLE
         }
@@ -933,6 +952,7 @@ fun VideoPlayerScreen(
         isWebPlayback = true
         webPlaybackReady = false
         webVideoSize = null
+        webQualitySnapshot = WebQualitySnapshot()
         firstFrameRendered = false
         channelSwitch.show()
         if (playerView.visibility != View.GONE) {
@@ -942,6 +962,7 @@ fun VideoPlayerScreen(
             sessionToken = token,
             request = request,
             endpoint = endpoint,
+            preferHighestQuality = prefs.webQualityPreference == WebQualityPreference.HIGHEST,
             callbacks = object : WebViewStageView.Callbacks {
                 override fun onReady(sessionToken: Long, ttffMs: Long, width: Int, height: Int) {
                     if (!playbackIntent.isCurrent(prepared)) return
@@ -962,6 +983,11 @@ fun VideoPlayerScreen(
                 override fun onVideoSize(sessionToken: Long, width: Int, height: Int) {
                     if (!playbackIntent.isCurrent(prepared)) return
                     if (width > 0 && height > 0) webVideoSize = width to height
+                }
+
+                override fun onVideoQualities(sessionToken: Long, snapshot: WebQualitySnapshot) {
+                    if (!playbackIntent.isCurrent(prepared)) return
+                    webQualitySnapshot = snapshot
                 }
 
                 override fun onError(sessionToken: Long, errorCode: String, httpStatus: Int?, detail: String) {
@@ -1980,7 +2006,7 @@ fun VideoPlayerScreen(
     val effectiveAspectMode = channelAspectOverride ?: prefs.videoAspectMode
     LaunchedEffect(effectiveAspectMode) { playerView.resizeMode = effectiveAspectMode.resizeModeValue }
 
-    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, prefs.appLanguage, inAppPipActive, audioOnlyMode, prefs.favoriteUrls, currentChannel, catchupRequest, isWebPlayback) {
+    val bannerQuickActions = remember(playingGroup, playingVariantIndex, effectiveAspectMode, channelAspectOverride, prefs.appLanguage, inAppPipActive, audioOnlyMode, prefs.favoriteUrls, currentChannel, catchupRequest, isWebPlayback, webQualitySnapshot) {
         buildBannerQuickActions(
             playingGroup = playingGroup,
             playingVariantIndex = playingVariantIndex,
@@ -1993,6 +2019,7 @@ fun VideoPlayerScreen(
             currentChannel = currentChannel,
             catchupRequest = catchupRequest,
             isWebPlayback = isWebPlayback,
+            webQualitySnapshot = webQualitySnapshot,
         )
     }
 
@@ -2062,6 +2089,7 @@ fun VideoPlayerScreen(
                 uiController.noteInfoCardInteraction(promoteManual = true)
             }
             InfoCardQuickActionId.SOURCE -> uiController.openQualityDialog(playingGroupIndex)
+            InfoCardQuickActionId.VIDEO_QUALITY -> uiController.openVideoQualityDialog()
             InfoCardQuickActionId.ASPECT -> {
                 val next = effectiveAspectMode.next()
                 val chKey = currentChannelAspectKey
@@ -2856,6 +2884,11 @@ fun VideoPlayerScreen(
             ),
         )
 
+        val videoQualityItems = remember(videoQualityDialogOpen, webQualitySnapshot, prefs.appLanguage) {
+            if (videoQualityDialogOpen) WebVideoQualityPolicy.buildDialogItems(webQualitySnapshot, prefs.appLanguage)
+            else emptyList()
+        }
+
         PlayerModalDialogsHost(
             state = PlayerModalDialogsState(
                 isInPipMode = playback.isInPipMode,
@@ -2879,6 +2912,9 @@ fun VideoPlayerScreen(
                 qualityDialogOpen = qualityDialogOpen,
                 qualityChannelTitle = qualityDialogGroup?.displayTitle.orEmpty(),
                 qualityVariants = qualityVariants,
+                videoQualityDialogOpen = videoQualityDialogOpen,
+                videoQualityChannelTitle = activeChannelTitle,
+                videoQualityItems = videoQualityItems,
             ),
             actions = PlayerModalDialogsActions(
                 onSelectAudio = { item ->
@@ -2934,6 +2970,23 @@ fun VideoPlayerScreen(
                     }
                 },
                 onCloseQuality = { uiController.closeQualityDialog() },
+                onSelectVideoQuality = { item ->
+                    playback.webViewStageView?.selectVideoQuality(item.id)
+                    webQualitySnapshot = webQualitySnapshot.copy(selectedId = item.id)
+                    when {
+                        item.isAuto -> {
+                            prefs.webQualityPreference = WebQualityPreference.AUTO
+                            Prefs.setWebQualityPreference(context, WebQualityPreference.AUTO)
+                        }
+                        item.isHighest -> {
+                            prefs.webQualityPreference = WebQualityPreference.HIGHEST
+                            Prefs.setWebQualityPreference(context, WebQualityPreference.HIGHEST)
+                        }
+                    }
+                    uiController.closeVideoQualityDialog()
+                    uiController.showInfoCard(focused = false, manual = true)
+                },
+                onCloseVideoQuality = { uiController.closeVideoQualityDialog() },
             ),
         )
 

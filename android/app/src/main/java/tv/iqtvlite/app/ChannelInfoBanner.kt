@@ -56,6 +56,7 @@ import androidx.tv.material3.Text
 enum class InfoCardQuickActionId {
     SEARCH,
     SOURCE,
+    VIDEO_QUALITY,
     TIMESHIFT,
     FAVORITE,
     ASPECT,

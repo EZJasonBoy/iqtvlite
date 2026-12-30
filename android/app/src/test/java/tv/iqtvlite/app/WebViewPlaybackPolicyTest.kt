@@ -247,5 +247,113 @@ class WebViewPlaybackPolicyTest {
             ),
             ids,
         )
+
+        // When multi-quality web stream is detected, VIDEO_QUALITY action appears next to SOURCE
+        val multiQual = WebQualitySnapshot(
+            qualities = listOf(
+                WebVideoQuality("q1080", 1920, 1080, 5_500_000L, "1080p"),
+                WebVideoQuality("q720", 1280, 720, 2_800_000L, "720p"),
+            ),
+            selectedId = "q1080",
+            activeId = "q1080",
+            provider = "bitmovin",
+        )
+        val actionsWithQual = buildBannerQuickActions(
+            playingGroup = group,
+            playingVariantIndex = 0,
+            effectiveAspectMode = VideoAspectMode.FIT,
+            channelAspectOverride = null,
+            appLanguage = AppLang.ZH,
+            inAppPipActive = false,
+            audioOnlyMode = false,
+            favoriteUrls = emptySet(),
+            currentChannel = group.defaultChannel,
+            catchupRequest = null,
+            isWebPlayback = true,
+            webQualitySnapshot = multiQual,
+        )
+        assertEquals(
+            listOf(
+                InfoCardQuickActionId.SEARCH,
+                InfoCardQuickActionId.FAVORITE,
+                InfoCardQuickActionId.SOURCE,
+                InfoCardQuickActionId.VIDEO_QUALITY,
+                InfoCardQuickActionId.SETTINGS,
+            ),
+            actionsWithQual.map { it.id },
+        )
+        assertEquals("1080p", actionsWithQual.first { it.id == InfoCardQuickActionId.VIDEO_QUALITY }.label)
+    }
+
+    @Test
+    fun webVideoQualityPolicyParsesSortsAndBuildsDialogItems() {
+        val rawJson = """
+            {"provider":"bitmovin","selectedId":"v3","activeId":"v3","items":[
+              {"id":"auto","w":0,"h":0,"b":0,"l":"Auto"},
+              {"id":"v1","w":512,"h":288,"b":550000,"l":"288p"},
+              {"id":"v3","w":1920,"h":1080,"b":5400000,"l":"1080p"},
+              {"id":"v2","w":1280,"h":720,"b":2600000,"l":"720p"}
+            ]}
+        """.trimIndent()
+        val snap = WebVideoQualityPolicy.parseSnapshotJson(rawJson)!!
+        assertEquals("bitmovin", snap.provider)
+        assertEquals(3, snap.qualities.size)
+        assertTrue(snap.isMultiQuality)
+        assertEquals(listOf("v3", "v2", "v1"), snap.qualities.map { it.id })
+        assertEquals("v3", WebVideoQualityPolicy.pickHighestQuality(snap.qualities)?.id)
+
+        val rows = WebVideoQualityPolicy.buildDialogItems(snap, AppLang.ZH)
+        assertEquals(4, rows.size)
+        assertEquals("自动", rows[0].title)
+        assertFalse(rows[0].selected)
+        assertEquals("1080p", rows[1].title)
+        assertTrue(rows[1].selected)
+        assertTrue(rows[1].isHighest)
+        assertEquals("5.4 Mbps · 最高", rows[1].meta)
+        assertEquals("720p", rows[2].title)
+        assertEquals("2.6 Mbps", rows[2].meta)
+        assertEquals("288p", rows[3].title)
+        assertEquals("550 Kbps", rows[3].meta)
+
+        // Label-only DOM fallback (e.g. bitmovin-dom select options with w=0,h=0,b=0)
+        val domJson = """{"provider":"bitmovin-dom","selectedId":"auto","activeId":"","items":[{"id":"a","w":0,"h":0,"b":0,"l":"720p (2.5 Mbps)"},{"id":"b","w":0,"h":0,"b":0,"l":"1080p (5.0 Mbps)"}]}"""
+        val domSnap = WebVideoQualityPolicy.parseSnapshotJson(domJson)!!
+        assertEquals(listOf("b", "a"), domSnap.qualities.map { it.id })
+        assertEquals(1080, domSnap.qualities[0].height)
+        assertEquals(5_000_000L, domSnap.qualities[0].bitrateBps)
+    }
+
+    @Test
+    fun videoQualityDialogIntegratesIntoOverlayAndBackPolicy() {
+        val ui = PlayerUiController(clockMs = { 1000L })
+        ui.openVideoQualityDialog()
+        assertTrue(ui.isVideoQualityDialogOpen)
+        assertTrue(ui.isBlockingOverlayOpen)
+        assertEquals(
+            BackKeyPolicy.Action.CLOSE_VIDEO_QUALITY_DIALOG,
+            ui.decideBack(catchup = false, lastBackWithin2s = false),
+        )
+        ui.closeVideoQualityDialog()
+        assertFalse(ui.isVideoQualityDialogOpen)
+    }
+
+    @Test
+    fun bridgeScriptsEmbedSessionTokenAndQualityPreference() {
+        val patched = WebViewPlaybackPolicy.injectTvIframeBridge(
+            html = "<html><head><title>x</title></head><body></body></html>",
+            preferHighestQuality = false,
+            sessionToken = 42L,
+        )
+        assertTrue(patched.contains("var tok=42,preferHighest=false"))
+        assertTrue(patched.contains("onVideoQualities(tok,"))
+
+        val directJs = WebViewPlaybackPolicy.buildDirectTvVideoHelperJs(
+            sessionToken = 99L,
+            preferHighestQuality = true,
+        )
+        assertTrue(directJs.contains("var tok = 99;"))
+        assertTrue(directJs.contains("var preferHighest = true"))
+        assertTrue(directJs.contains("window.__iqtvApplyQuality"))
+        assertTrue(directJs.contains("onVideoQualities(tok,"))
     }
 }

@@ -42,6 +42,9 @@ sealed interface PlayerOverlay {
         val groupIndex: Int,
     ) : PlayerOverlay
 
+    /** 居中网页视频清晰度选择弹窗。 */
+    data object VideoQualityDialog : PlayerOverlay
+
     /** 居中音轨选择弹窗。 */
     data object AudioDialog : PlayerOverlay
 
@@ -105,6 +108,7 @@ class PlayerUiController(
     val isDrawerOpen: Boolean get() = _overlay.value is PlayerOverlay.Drawer
     val isSettingsOpen: Boolean get() = _overlay.value is PlayerOverlay.Settings
     val isQualityDialogOpen: Boolean get() = _overlay.value is PlayerOverlay.QualityDialog
+    val isVideoQualityDialogOpen: Boolean get() = _overlay.value is PlayerOverlay.VideoQualityDialog
     val isAudioDialogOpen: Boolean get() = _overlay.value is PlayerOverlay.AudioDialog
     val isSubtitleDialogOpen: Boolean get() = _overlay.value is PlayerOverlay.SubtitleDialog
     val isSearchDialogOpen: Boolean get() = _overlay.value is PlayerOverlay.SearchDialog
@@ -216,6 +220,18 @@ class PlayerUiController(
 
     fun closeQualityDialog() {
         if (_overlay.value is PlayerOverlay.QualityDialog) {
+            _overlay.value = PlayerOverlay.None
+        }
+    }
+
+    fun openVideoQualityDialog() {
+        clearDigits()
+        _captureRequest.value = null
+        _overlay.value = PlayerOverlay.VideoQualityDialog
+    }
+
+    fun closeVideoQualityDialog() {
+        if (_overlay.value is PlayerOverlay.VideoQualityDialog) {
             _overlay.value = PlayerOverlay.None
         }
     }
@@ -398,6 +414,7 @@ class PlayerUiController(
             inAppPipActive = inAppPipActive,
             subtitleDialogOpen = cur is PlayerOverlay.SubtitleDialog,
             searchDialogOpen = cur is PlayerOverlay.SearchDialog,
+            videoQualityDialogOpen = cur is PlayerOverlay.VideoQualityDialog,
         )
     }
 }

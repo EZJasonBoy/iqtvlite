@@ -44,6 +44,9 @@ internal class PlayerModalDialogsState(
     val qualityDialogOpen: Boolean,
     val qualityChannelTitle: String,
     val qualityVariants: List<SourceVariantUi>,
+    val videoQualityDialogOpen: Boolean = false,
+    val videoQualityChannelTitle: String = "",
+    val videoQualityItems: List<WebVideoQualityPolicy.DialogItem> = emptyList(),
 )
 
 internal class PlayerModalDialogsActions(
@@ -58,6 +61,8 @@ internal class PlayerModalDialogsActions(
     val onCloseRecent: () -> Unit,
     val onSelectQuality: (Int) -> Unit,
     val onCloseQuality: () -> Unit,
+    val onSelectVideoQuality: (WebVideoQualityPolicy.DialogItem) -> Unit = {},
+    val onCloseVideoQuality: () -> Unit = {},
 )
 
 internal class PlayerInfoBannerState(
@@ -216,6 +221,16 @@ internal fun PlayerModalDialogsHost(
         uiAlpha = Prefs.uiSurfaceAlpha(state.uiTransparencyPct),
         onSelect = actions.onSelectQuality,
         onClose = actions.onCloseQuality,
+    )
+
+    VideoQualityDialog(
+        visible = state.videoQualityDialogOpen && !state.isInPipMode,
+        channelTitle = state.videoQualityChannelTitle,
+        items = state.videoQualityItems,
+        textScale = state.uiScale.textScale,
+        uiAlpha = Prefs.uiSurfaceAlpha(state.uiTransparencyPct),
+        onSelect = actions.onSelectVideoQuality,
+        onClose = actions.onCloseVideoQuality,
     )
 }
 

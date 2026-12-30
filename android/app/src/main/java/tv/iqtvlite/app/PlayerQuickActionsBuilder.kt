@@ -15,6 +15,7 @@ internal fun buildBannerQuickActions(
     currentChannel: Channel?,
     catchupRequest: CatchupPlayRequest?,
     isWebPlayback: Boolean = false,
+    webQualitySnapshot: WebQualitySnapshot = WebQualitySnapshot(),
 ): List<InfoCardQuickAction> = buildList {
     add(
         InfoCardQuickAction(
@@ -64,6 +65,16 @@ internal fun buildBannerQuickActions(
             description = AppStrings.tr(appLanguage, "切换当前频道源", "Switch source"),
         )
     )
+    if (isWebPlayback && webQualitySnapshot.isMultiQuality) {
+        add(
+            InfoCardQuickAction(
+                id = InfoCardQuickActionId.VIDEO_QUALITY,
+                label = WebVideoQualityPolicy.quickActionLabel(webQualitySnapshot, appLanguage),
+                description = AppStrings.tr(appLanguage, "切换视频画质", "Switch video quality"),
+                active = !webQualitySnapshot.selectedId.equals(WebVideoQualityPolicy.AUTO_ID, ignoreCase = true),
+            )
+        )
+    }
     if (!isWebPlayback) {
         add(
             InfoCardQuickAction(

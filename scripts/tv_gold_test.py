@@ -226,6 +226,7 @@ class TvGoldRunner:
                 "播放源地址 (URL)", "台标预加载", "查看实时诊断",
                 "展开（默认）", "收起（按右键呼出）", "隐藏（保留台名下节目）",
                 "上下键换台反转", "启用频道 +/- 键",
+                "网页频道播放", "网页默认画质",
             ]:
                 assert must in html, f"WebUI missing expected label: {must}"
             for banned in [
@@ -471,15 +472,29 @@ class TvGoldRunner:
             self.api_post("/api/language", {"language": "zh"})
             assert self.api_get("/api/state").get("language") == "zh", "language=zh restore failed"
 
-            self.api_post("/api/display", {"uiScale": "large", "playbackBufferMin": 400, "epgOffsetMinutes": 60})
+            self.api_post("/api/display", {
+                "uiScale": "large",
+                "playbackBufferMin": 400,
+                "epgOffsetMinutes": 60,
+                "webViewPlaybackEnabled": False,
+                "webQualityPreference": "auto",
+            })
             st_d = self.api_get("/api/state")
-            assert st_d.get("uiScale") == "large" and st_d.get("playbackBufferMin") == 400 and st_d.get("epgOffsetMinutes") == 60
+            assert (
+                st_d.get("uiScale") == "large"
+                and st_d.get("playbackBufferMin") == 400
+                and st_d.get("epgOffsetMinutes") == 60
+                and st_d.get("webViewPlaybackEnabled") is False
+                and st_d.get("webQualityPreference") == "auto"
+            )
             self.api_post("/api/display", {
                 "uiScale": orig_state.get("uiScale", "medium"),
                 "playbackBufferMin": orig_state.get("playbackBufferMin", 300),
                 "epgOffsetMinutes": orig_state.get("epgOffsetMinutes", 0),
+                "webViewPlaybackEnabled": orig_state.get("webViewPlaybackEnabled", True),
+                "webQualityPreference": orig_state.get("webQualityPreference", "highest"),
             })
-            return "lang(en/zh) + uiScale + buffer + epgOffset round-trip ok"
+            return "lang(en/zh) + uiScale + buffer + epgOffset + webview/quality round-trip ok"
 
         self.record_step("Display/Language/Buffer/EPG-Offset persistence round-trip", check_settings_roundtrip)
 
@@ -662,6 +677,8 @@ class TvGoldRunner:
                             "uiScale": orig_state.get("uiScale", "medium"),
                             "playbackBufferMin": orig_state.get("playbackBufferMin", 300),
                             "epgOffsetMinutes": orig_state.get("epgOffsetMinutes", 0),
+                            "webViewPlaybackEnabled": orig_state.get("webViewPlaybackEnabled", True),
+                            "webQualityPreference": orig_state.get("webQualityPreference", "highest"),
                         },
                         timeout=10,
                     )

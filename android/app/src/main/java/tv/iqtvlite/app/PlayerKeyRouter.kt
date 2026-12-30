@@ -237,6 +237,7 @@ internal class PlayerKeyRouter(
             BackKeyPolicy.Action.CLOSE_AUDIO_DIALOG -> uiController.closeAudioDialog()
             BackKeyPolicy.Action.CLOSE_SUBTITLE_DIALOG -> uiController.closeSubtitleDialog()
             BackKeyPolicy.Action.CLOSE_RECENT -> uiController.closeRecentDialog()
+            BackKeyPolicy.Action.CLOSE_VIDEO_QUALITY_DIALOG -> uiController.closeVideoQualityDialog()
             BackKeyPolicy.Action.CLOSE_QUALITY_DIALOG -> uiController.closeQualityDialog()
             BackKeyPolicy.Action.CLOSE_DRAWER -> host.closeDrawerSynced()
             BackKeyPolicy.Action.SETTINGS_BACK_TO_ROOT -> uiController.settingsBackToRoot()

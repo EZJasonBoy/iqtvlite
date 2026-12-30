@@ -351,6 +351,18 @@ private fun QuickActionGlyph(
                 drawLine(tint, Offset(w * 0.16f, y2), Offset(w * 0.84f, y2), strokeWidth = stroke.width, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.34f, y2 + h * 0.16f), Offset(w * 0.16f, y2), strokeWidth = stroke.width, cap = StrokeCap.Round)
             }
+            InfoCardQuickActionId.VIDEO_QUALITY -> {
+                // 三级清晰度阶梯 / 画质滑杆图标
+                val y1 = h * 0.28f
+                val y2 = h * 0.52f
+                val y3 = h * 0.76f
+                drawLine(tint, Offset(w * 0.14f, y1), Offset(w * 0.86f, y1), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.66f, y1))
+                drawLine(tint, Offset(w * 0.14f, y2), Offset(w * 0.86f, y2), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.34f, y2))
+                drawLine(tint, Offset(w * 0.14f, y3), Offset(w * 0.86f, y3), strokeWidth = stroke.width, cap = StrokeCap.Round)
+                drawCircle(tint, radius = w * 0.09f, center = Offset(w * 0.56f, y3))
+            }
             InfoCardQuickActionId.TIMESHIFT -> {
                 // 逆时针时钟回溯箭头（时移/回看）
                 val cx = w * 0.52f

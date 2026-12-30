@@ -28,6 +28,8 @@ object PlaybackDiagCenter {
         private set
     @Volatile var playbackEngine: String = "ExoPlayer"
         private set
+    @Volatile var webQualitySnapshot: WebQualitySnapshot = WebQualitySnapshot()
+        private set
     @Volatile var streamUrl: String = "-"
         private set
     @Volatile var resolvedStreamUrl: String = "-"
@@ -141,6 +143,7 @@ object PlaybackDiagCenter {
     fun onTune(title: String, url: String) {
         channelTitle = title.ifBlank { "-" }
         playbackEngine = "ExoPlayer"
+        webQualitySnapshot = WebQualitySnapshot()
         streamUrl = sanitizeUrlForDisplay(url)
         resolvedStreamUrl = "-"
         resolvedIsManifest = false
@@ -178,6 +181,7 @@ object PlaybackDiagCenter {
     fun onWebTune(title: String, url: String, mode: String) {
         channelTitle = title.ifBlank { "-" }
         playbackEngine = "WebView"
+        webQualitySnapshot = WebQualitySnapshot()
         streamUrl = sanitizeUrlForDisplay(url)
         resolvedStreamUrl = streamUrl
         resolvedIsManifest = false
@@ -219,6 +223,14 @@ object PlaybackDiagCenter {
         if (width > 0 && height > 0) {
             resolution = "${width}x$height"
         }
+    }
+
+    fun updateWebQualities(snapshot: WebQualitySnapshot) {
+        webQualitySnapshot = snapshot
+        recordEvent(
+            "WEB_QUALITIES",
+            "${snapshot.provider.ifBlank { "web" }} count=${snapshot.qualities.size} sel=${snapshot.selectedId} act=${snapshot.activeId ?: "-"}",
+        )
     }
 
     fun updateVideoBitrate(bitrateBps: Int) {
@@ -468,6 +480,23 @@ object PlaybackDiagCenter {
                 put("decoder", decoderName)
                 put("hardware", isHardwareDecoder)
                 put("lastError", lastError)
+                val wq = webQualitySnapshot
+                if (wq.qualities.isNotEmpty()) {
+                    put("webQualityProvider", wq.provider)
+                    put("webQualitySelected", wq.selectedId)
+                    put("webQualityActive", wq.activeId ?: "")
+                    put("webQualities", JSONArray().apply {
+                        for (q in wq.qualities) {
+                            put(JSONObject().apply {
+                                put("id", q.id)
+                                put("label", WebVideoQualityPolicy.shortLabel(q))
+                                put("width", q.width)
+                                put("height", q.height)
+                                put("bitrate", q.bitrateBps)
+                            })
+                        }
+                    })
+                }
             })
             put("afr", JSONObject().apply {
                 put("enabled", afrEnabled)

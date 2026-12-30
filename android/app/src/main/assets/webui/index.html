@@ -889,6 +889,20 @@
             <option value="720">+12 小时</option>
           </select>
         </div>
+        <div class="toggle-row" style="margin-top:8px">
+          <div>
+            <div style="font-size:14px;font-weight:600" id="lblWebViewPlayback">网页频道播放</div>
+            <div class="card-hint" id="hintWebViewPlayback" style="margin:2px 0 0">支持网页播放器源</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="webViewPlaybackEnabled"/><span class="slider"></span></label>
+        </div>
+        <div class="field" id="webQualityPrefField">
+          <label for="webQualityPreference" id="lblWebQualityPref">网页默认画质</label>
+          <select id="webQualityPreference">
+            <option value="highest">最高画质（默认）</option>
+            <option value="auto">自动</option>
+          </select>
+        </div>
       </div>
 
       <div class="card">
@@ -1184,6 +1198,11 @@
         optDrawerEpgHidden: "隐藏（保留台名下节目）",
         lblAutoEpg: "节目单自动更新",
         lblEpgOffset: "节目单时间偏移",
+        lblWebViewPlayback: "网页频道播放",
+        hintWebViewPlayback: "支持网页播放器源",
+        lblWebQualityPref: "网页默认画质",
+        optWebQualHighest: "最高画质（默认）",
+        optWebQualAuto: "自动",
         btnExportDiag: "导出播放诊断日志",
         backupTitle: "备份与恢复配置",
         btnExportBackup: "导出备份 JSON",
@@ -1360,6 +1379,11 @@
         optDrawerEpgHidden: "Hidden (Keep subtitle)",
         lblAutoEpg: "EPG Auto-update",
         lblEpgOffset: "EPG Time Offset",
+        lblWebViewPlayback: "Web Channel Playback",
+        hintWebViewPlayback: "Support web player channels",
+        lblWebQualityPref: "Default Web Quality",
+        optWebQualHighest: "Highest (Default)",
+        optWebQualAuto: "Auto",
         btnExportDiag: "Export Playback Diagnostics",
         backupTitle: "Backup & Restore",
         btnExportBackup: "Export Backup JSON",
@@ -1519,6 +1543,11 @@
       byId("drawerEpgMode").options[2].textContent = L.optDrawerEpgHidden;
       byId("lblAutoEpg").textContent = L.lblAutoEpg;
       byId("lblEpgOffset").textContent = L.lblEpgOffset;
+      byId("lblWebViewPlayback").textContent = L.lblWebViewPlayback;
+      byId("hintWebViewPlayback").textContent = L.hintWebViewPlayback;
+      byId("lblWebQualityPref").textContent = L.lblWebQualityPref;
+      byId("webQualityPreference").options[0].textContent = L.optWebQualHighest;
+      byId("webQualityPreference").options[1].textContent = L.optWebQualAuto;
       Array.prototype.forEach.call(byId("epgOffsetMinutes").options, function(opt) {
         var mins = Number(opt.value);
         if (mins === 0) {
@@ -2013,6 +2042,10 @@
       byId("autoEpg").value = (state && state.autoUpdateEpg) || "STARTUP";
       byId("epgOffsetMinutes").value = String((state && state.epgOffsetMinutes) || 0);
       syncEpgControlDisabledState(epgOn);
+      var webOn = state ? (state.webViewPlaybackEnabled !== false) : true;
+      byId("webViewPlaybackEnabled").checked = webOn;
+      byId("webQualityPreference").value = (state && state.webQualityPreference) || "highest";
+      byId("webQualityPreference").disabled = !webOn;
       byId("logoPrefetch").checked = state ? !!state.logoPrefetch : true;
       byId("logoLoad").checked = state ? !!state.logoLoad : true;
     }
@@ -2024,6 +2057,9 @@
     }
     byId("epgEnabled").addEventListener("change", function() {
       syncEpgControlDisabledState(byId("epgEnabled").checked);
+    });
+    byId("webViewPlaybackEnabled").addEventListener("change", function() {
+      byId("webQualityPreference").disabled = !byId("webViewPlaybackEnabled").checked;
     });
     document.querySelectorAll("#uiScaleSeg .seg-card").forEach(function(c) {
       c.addEventListener("click", function() {
@@ -2068,6 +2104,8 @@
           drawerEpgMode: byId("drawerEpgMode").value,
           autoUpdateEpg: byId("autoEpg").value,
           epgOffsetMinutes: Number(byId("epgOffsetMinutes").value || 0),
+          webViewPlaybackEnabled: byId("webViewPlaybackEnabled").checked,
+          webQualityPreference: byId("webQualityPreference").value,
           logoPrefetch: byId("logoPrefetch").checked,
           logoLoad: byId("logoLoad").checked
         });

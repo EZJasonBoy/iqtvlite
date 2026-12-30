@@ -16,6 +16,7 @@ object BackKeyPolicy {
         CLOSE_AUDIO_DIALOG,
         CLOSE_RECENT,
         CLOSE_QUALITY_DIALOG,
+        CLOSE_VIDEO_QUALITY_DIALOG,
         CLOSE_DRAWER,
         SETTINGS_BACK_TO_ROOT,
         CLOSE_SETTINGS,
@@ -53,12 +54,14 @@ object BackKeyPolicy {
         inAppPipActive: Boolean = false,
         subtitleDialogOpen: Boolean = false,
         searchDialogOpen: Boolean = false,
+        videoQualityDialogOpen: Boolean = false,
     ): Action = when {
         updateDialogOpen -> Action.CLOSE_UPDATE_DIALOG
         searchDialogOpen -> Action.CLOSE_SEARCH_DIALOG
         subtitleDialogOpen -> Action.CLOSE_SUBTITLE_DIALOG
         audioDialogOpen -> Action.CLOSE_AUDIO_DIALOG
         recentOpen -> Action.CLOSE_RECENT
+        videoQualityDialogOpen -> Action.CLOSE_VIDEO_QUALITY_DIALOG
         qualityDialogOpen -> Action.CLOSE_QUALITY_DIALOG
         drawerOpen -> Action.CLOSE_DRAWER
         settingsOpen && settingsHasSubPage -> Action.SETTINGS_BACK_TO_ROOT

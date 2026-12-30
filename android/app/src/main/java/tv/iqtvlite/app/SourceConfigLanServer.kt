@@ -327,6 +327,15 @@ class SourceConfigLanServer(
                             DrawerEpgMode.parse(payload.optString("drawerEpgMode"))
                         )
                     }
+                    if (payload.has("webViewPlaybackEnabled")) {
+                        Prefs.setWebViewPlaybackEnabled(appContext, payload.optBoolean("webViewPlaybackEnabled", true))
+                    }
+                    if (payload.has("webQualityPreference")) {
+                        Prefs.setWebQualityPreference(
+                            appContext,
+                            WebQualityPreference.parse(payload.optString("webQualityPreference"))
+                        )
+                    }
                     onStateChanged()
                     jsonOk(JSONObject().put("ok", true).put("state", buildStateJson()).toString())
                 }
@@ -960,6 +969,8 @@ class SourceConfigLanServer(
                 put("autoUpdateEpg", Prefs.getAutoUpdateEpg(appContext).name)
                 put("logoPrefetch", Prefs.isLogoPrefetchEnabled(appContext))
                 put("logoLoad", Prefs.isLogoLoadEnabled(appContext))
+                put("webViewPlaybackEnabled", Prefs.isWebViewPlaybackEnabled(appContext))
+                put("webQualityPreference", Prefs.getWebQualityPreference(appContext).id)
 
                 put("remoteUpDown", RemoteBindings.deriveUpDownHabit(bindings).name)
                 put("remoteInvertUpDown", remoteSettings.invertUpDown)

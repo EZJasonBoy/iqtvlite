@@ -203,6 +203,7 @@ internal fun PlayerSettingsHost(
         sleepTimerMinutes = prefs.sleepTimerMinutes,
         webuiBackgroundEnabled = prefs.webuiBackgroundEnabled,
         webViewPlaybackEnabled = prefs.webViewPlaybackEnabled,
+        webQualityPreference = prefs.webQualityPreference,
     )
 
     val actions = SettingsActions(
@@ -414,6 +415,10 @@ internal fun PlayerSettingsHost(
         onToggleWebViewPlayback = { enabled ->
             prefs.webViewPlaybackEnabled = enabled
             Prefs.setWebViewPlaybackEnabled(context, enabled)
+        },
+        onSelectWebQualityPreference = { pref ->
+            prefs.webQualityPreference = pref
+            Prefs.setWebQualityPreference(context, pref)
         },
         onToggleMulticastPrewarm = {
             val next = !prefs.multicastPrewarmEnabled

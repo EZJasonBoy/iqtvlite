@@ -48,6 +48,7 @@ internal fun SettingsPlaybackPage(
     audioDelayMs: Int,
     qualityMenuEnabled: Boolean,
     webViewPlaybackEnabled: Boolean,
+    webQualityPreference: WebQualityPreference,
     zapPreconnectEnabled: Boolean,
     multicastPrewarmEnabled: Boolean,
     jingcaiLabel: String,
@@ -67,6 +68,7 @@ internal fun SettingsPlaybackPage(
     onOpenAudioDelayPicker: () -> Unit,
     onQualityMenuClick: () -> Unit,
     onToggleWebViewPlayback: (Boolean) -> Unit,
+    onOpenWebQualityPicker: () -> Unit,
     onToggleZapPreconnect: () -> Unit,
     onToggleMulticastPrewarm: () -> Unit,
     onOpenJingcaiPicker: () -> Unit,
@@ -253,6 +255,18 @@ internal fun SettingsPlaybackPage(
                 onFocused = onFocused,
                 onClick = { onToggleWebViewPlayback(!webViewPlaybackEnabled) },
             )
+            if (webViewPlaybackEnabled) {
+                RowGap()
+                SettingsChoiceRow(
+                    title = t("网页默认画质", "Default Web Quality"),
+                    value = webQualityPreference.localizedLabel(lang),
+                    textScale = textScale,
+                    focusRequester = requesterOf("settings_webview_quality"),
+                    tag = "settings_webview_quality",
+                    onFocused = onFocused,
+                    onClick = onOpenWebQualityPicker,
+                )
+            }
             RowGap()
             SettingsToggleRow(
                 title = t("预连接相邻频道", "Neighbour Preconnect"),

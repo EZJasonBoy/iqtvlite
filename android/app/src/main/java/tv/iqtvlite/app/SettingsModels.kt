@@ -101,6 +101,7 @@ data class SettingsUiState(
     val sleepTimerMinutes: Int = 0,
     val webuiBackgroundEnabled: Boolean = true,
     val webViewPlaybackEnabled: Boolean = true,
+    val webQualityPreference: WebQualityPreference = WebQualityPreference.HIGHEST,
 )
 
 /** 设置抽屉动作集合。 */
@@ -187,6 +188,7 @@ data class SettingsActions(
     val onRefreshSingleSource: (PlaylistSource) -> Unit = {},
     val onToggleWebUiBackground: (Boolean) -> Unit = {},
     val onToggleWebViewPlayback: (Boolean) -> Unit = {},
+    val onSelectWebQualityPreference: (WebQualityPreference) -> Unit = {},
     val onSaveManualSource: (editingId: String?, name: String, url: String, epgUrl: String) -> Unit = { _, _, _, _ -> },
     val onDeleteSource: (String) -> Unit = {},
     val onSaveGlobalCustomHeaders: (String) -> Unit = {},
@@ -234,6 +236,7 @@ internal const val PICKER_STREAM_DIAG = "stream_diag"
 internal const val PICKER_ABOUT_PROJECT = "about_project"
 internal const val PICKER_SLEEP_TIMER = "sleep_timer"
 internal const val PICKER_RESET_DEFAULTS = "reset_defaults"
+internal const val PICKER_WEBVIEW_QUALITY = "webview_quality"
 
 internal data class UaPreset(
     val value: String,

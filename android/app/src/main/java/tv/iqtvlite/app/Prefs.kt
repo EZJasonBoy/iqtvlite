@@ -92,6 +92,7 @@ object Prefs {
     private const val KEY_AUDIO_DECODER_MODE = "pref_audio_decoder_mode"
     private const val KEY_WEBUI_BACKGROUND_ENABLED = "pref_webui_background_enabled"
     private const val KEY_WEBVIEW_PLAYBACK_ENABLED = "pref_webview_playback_enabled"
+    private const val KEY_WEBVIEW_QUALITY_MODE = "pref_webview_quality_mode"
 
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -499,6 +500,13 @@ object Prefs {
 
     fun setWebViewPlaybackEnabled(context: Context, enabled: Boolean) {
         getPrefs(context).edit().putBoolean(KEY_WEBVIEW_PLAYBACK_ENABLED, enabled).apply()
+    }
+
+    fun getWebQualityPreference(context: Context): WebQualityPreference =
+        WebQualityPreference.parse(getPrefs(context).getString(KEY_WEBVIEW_QUALITY_MODE, null))
+
+    fun setWebQualityPreference(context: Context, pref: WebQualityPreference) {
+        getPrefs(context).edit().putString(KEY_WEBVIEW_QUALITY_MODE, pref.id).apply()
     }
 
     // ---- 全局自定义 User-Agent 与 HTTP Header ----
