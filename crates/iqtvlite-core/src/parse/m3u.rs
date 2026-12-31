@@ -744,7 +744,13 @@ fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn starts_with_stream_scheme(s: &str) -> bool {
     const SCHEMES: &[&str] = &[
-        "http://", "https://", "rtsp://", "rtsps://", "rtp://", "udp://", "webview://",
+        "http://",
+        "https://",
+        "rtsp://",
+        "rtsps://",
+        "rtp://",
+        "udp://",
+        "webview://",
     ];
     SCHEMES
         .iter()

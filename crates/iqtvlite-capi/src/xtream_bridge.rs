@@ -184,12 +184,12 @@ pub(crate) fn xtream_to_m3u_json(
             };
             // 生成 100% 兼容 CatchupHelper.renderTemplate 的标准 Xtream 回看模板：
             // {duration:60} → 分钟数，{utc:yyyy-MM-dd:HH-mm} → YYYY-MM-DD:HH-MM
-            let catchup_tpl = endpoints.timeshift_url(
-                s.stream_id,
-                "{utc:yyyy-MM-dd:HH-mm}",
-                0,
-                &effective_ext,
-            ).replace("/0/{utc:yyyy-MM-dd:HH-mm}/", "/{duration:60}/{utc:yyyy-MM-dd:HH-mm}/");
+            let catchup_tpl = endpoints
+                .timeshift_url(s.stream_id, "{utc:yyyy-MM-dd:HH-mm}", 0, &effective_ext)
+                .replace(
+                    "/0/{utc:yyyy-MM-dd:HH-mm}/",
+                    "/{duration:60}/{utc:yyyy-MM-dd:HH-mm}/",
+                );
             out.push_str(" catchup=\"default\" catchup-days=\"");
             out.push_str(&days.to_string());
             out.push_str("\" catchup-source=\"");

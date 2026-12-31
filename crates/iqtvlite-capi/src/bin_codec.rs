@@ -260,7 +260,8 @@ mod tests {
                      #EXTINF:-1 tvg-id=\"CCTV1\" tvg-name=\"央视综合\" group-title=\"央视;高清\" http-user-agent=\"VLC\" http-referer=\"https://ref.example/\" http-origin=\"https://ori.example\" response-time=\"85ms\" radio=\"true\",CCTV-1\n\
                      http://x/1.m3u8\n";
         let bytes = parse_m3u_bin(input, 99);
-        let json: serde_json::Value = serde_json::from_str(&crate::parse_m3u_json(input, 99)).unwrap();
+        let json: serde_json::Value =
+            serde_json::from_str(&crate::parse_m3u_json(input, 99)).unwrap();
 
         assert_eq!(&bytes[0..4], M3U_MAGIC);
         let mut c = Cursor::new(&bytes[4..]);
