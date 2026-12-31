@@ -430,4 +430,50 @@ class WebViewPlaybackPolicyTest {
         assertEquals(WebViewPlaybackPolicy.LoadKind.IFRAME_WRAPPER, scPlan.kind)
         assertEquals("https://streamcorner.cloud/", scPlan.wrapperBaseUrl)
     }
+
+    @Test
+    fun frameIsolationExcludesNonVideoIframesAndLowRamMemoryPolicyWorks() {
+        val bridgeHtml = WebViewPlaybackPolicy.injectTvIframeBridge(
+            html = "<html><head></head><body></body></html>",
+            preferHighestQuality = true,
+            sessionToken = 7L,
+        )
+        val directJs = WebViewPlaybackPolicy.buildDirectTvVideoHelperJs(
+            sessionToken = 8L,
+            preferHighestQuality = true,
+        )
+        for (script in listOf(bridgeHtml, directJs)) {
+            assertTrue(script.contains("chat|chatroom|livechat"))
+            assertTrue(script.contains("disqus|discord"))
+            assertTrue(script.contains("consent|gdpr"))
+            assertTrue(script.contains("split('?')[0]"))
+            assertTrue(script.contains("0.75"))
+        }
+
+        // Low-RAM boxes (<= 1.5GB or isLowRamDevice=true) reclaim idle WebView in 15s; >=2GB keep 90s warm window
+        val oneGb = 1024L * 1024L * 1024L
+        val twoGb = 2048L * 1024L * 1024L
+        assertEquals(
+            WebViewPlaybackPolicy.LOW_RAM_IDLE_DESTROY_DELAY_MS,
+            WebViewPlaybackPolicy.idleDestroyDelayMs(totalRamBytes = oneGb, isLowRamDevice = false),
+        )
+        assertEquals(
+            WebViewPlaybackPolicy.LOW_RAM_IDLE_DESTROY_DELAY_MS,
+            WebViewPlaybackPolicy.idleDestroyDelayMs(totalRamBytes = twoGb, isLowRamDevice = true),
+        )
+        assertEquals(
+            WebViewPlaybackPolicy.IDLE_DESTROY_DELAY_MS,
+            WebViewPlaybackPolicy.idleDestroyDelayMs(totalRamBytes = twoGb, isLowRamDevice = false),
+        )
+        assertEquals(
+            WebViewPlaybackPolicy.IDLE_DESTROY_DELAY_MS,
+            WebViewPlaybackPolicy.idleDestroyDelayMs(totalRamBytes = 0L, isLowRamDevice = false),
+        )
+
+        // Memory trim policy destroys idle hidden WebView at RUNNING_LOW(10) and above, ignores RUNNING_MODERATE(5)
+        assertFalse(WebViewPlaybackPolicy.shouldDestroyIdleWebViewOnTrim(5))
+        assertTrue(WebViewPlaybackPolicy.shouldDestroyIdleWebViewOnTrim(10))
+        assertTrue(WebViewPlaybackPolicy.shouldDestroyIdleWebViewOnTrim(15))
+        assertTrue(WebViewPlaybackPolicy.shouldDestroyIdleWebViewOnTrim(80))
+    }
 }

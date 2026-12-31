@@ -18,6 +18,32 @@ import java.util.Locale
 internal object WebViewPlaybackPolicy {
     private const val MAX_CACHE_ENTRIES = 256
     private const val CACHE_TTL_MS = 30 * 60_000L
+    internal const val IDLE_DESTROY_DELAY_MS = 90_000L
+    internal const val LOW_RAM_IDLE_DESTROY_DELAY_MS = 15_000L
+    private const val LOW_RAM_THRESHOLD_BYTES = 1_536L * 1024L * 1024L
+    private const val TRIM_MEMORY_RUNNING_LOW_LEVEL = 10
+
+    // 非视频 iframe 黑名单（聊天室/评论/验证码/广告/隐私同意横幅/社交组件），绝不误当主视频全屏。
+    private const val NON_VIDEO_FRAME_EXCLUDE_PATTERN =
+        "(^|[^a-z])(chat|chatroom|livechat|comment|comments|disqus|discord|slack|telegram|" +
+            "captcha|recaptcha|hcaptcha|turnstile|doubleclick|googlesyndication|adservice|" +
+            "adframe|banner|cookie|consent|gdpr|cmp|analytics|tracker|pixel|social|facebook|" +
+            "twitter|widget)([^a-z]|$)"
+
+    // 明确的播放器 iframe 正向信号（去掉容易误伤 "StreamCorner Chat" / "Live Chat" 的宽泛词 stream/live/play）。
+    private const val VIDEO_FRAME_SIGNAL_PATTERN =
+        "(^|[^a-z])(player|video|embed|youtube|vimeo|dailymotion|twitch|nhk|jwplayer|bitmovin|shaka|hls|m3u8)([^a-z]|$)"
+
+    /** 低内存机顶盒（≤1.5GB 或 Android isLowRamDevice）切回普通台后 15 秒即销毁空闲 WebView，常规盒子保留 90 秒热切换窗口。 */
+    fun idleDestroyDelayMs(totalRamBytes: Long, isLowRamDevice: Boolean): Long {
+        if (isLowRamDevice) return LOW_RAM_IDLE_DESTROY_DELAY_MS
+        if (totalRamBytes in 1L..LOW_RAM_THRESHOLD_BYTES) return LOW_RAM_IDLE_DESTROY_DELAY_MS
+        return IDLE_DESTROY_DELAY_MS
+    }
+
+    /** 系统触发 RUNNING_LOW(10) 及以上内存告警时，立即销毁隐藏/空闲中的 WebView。 */
+    fun shouldDestroyIdleWebViewOnTrim(trimLevel: Int): Boolean =
+        trimLevel >= TRIM_MEMORY_RUNNING_LOW_LEVEL
 
     enum class LoadKind {
         DIRECT,
@@ -1179,9 +1205,12 @@ internal object WebViewPlaybackPolicy {
               var ratio=rect.height>0?rect.width/rect.height:0;
               var win=frame.ownerDocument&&frame.ownerDocument.defaultView||window;
               var vp=Math.max(1,(win.innerWidth||960)*(win.innerHeight||540));
-              var attrs=((frame.id||'')+' '+(frame.className||'')+' '+(frame.title||'')+' '+(frame.name||'')+' '+(frame.allow||'')+' '+(frame.src||'')).toLowerCase();
-              var signaled=frame.allowFullscreen||/(autoplay|fullscreen|media|player|video|stream|live|embed|play|youtube|vimeo|nhk|jwplayer|bitmovin)/.test(attrs);
-              if(ratio<0.45||ratio>2.6||area<vp*0.08||(!signaled&&area<vp*0.42))return -1;
+              var srcBase=String(frame.src||'').split('?')[0].split('#')[0];
+              var meta=((frame.id||'')+' '+(frame.className||'')+' '+(frame.title||'')+' '+(frame.name||'')+' '+srcBase).toLowerCase();
+              if(/$NON_VIDEO_FRAME_EXCLUDE_PATTERN/.test(meta))return -1;
+              var allowAttr=String(frame.allow||'').toLowerCase();
+              var signaled=!!frame.allowFullscreen||/\b(autoplay|fullscreen)\b/.test(allowAttr)||/$VIDEO_FRAME_SIGNAL_PATTERN/.test(meta);
+              if(ratio<0.75||ratio>2.6||area<vp*0.08||(!signaled&&area<vp*0.42))return -1;
               return area+(signaled?vp:0);
             }catch(_){return -1;}
           }
@@ -1479,9 +1508,12 @@ internal object WebViewPlaybackPolicy {
               var ratio = rect.height > 0 ? rect.width / rect.height : 0;
               var win = frame.ownerDocument && frame.ownerDocument.defaultView || window;
               var vp = Math.max(1, (win.innerWidth || 960) * (win.innerHeight || 540));
-              var attrs = ((frame.id || '') + ' ' + (frame.className || '') + ' ' + (frame.title || '') + ' ' + (frame.name || '') + ' ' + (frame.allow || '') + ' ' + (frame.src || '')).toLowerCase();
-              var signaled = frame.allowFullscreen || /(autoplay|fullscreen|media|player|video|stream|live|embed|play|youtube|vimeo|nhk|jwplayer|bitmovin)/.test(attrs);
-              var plausible = ratio >= 0.45 && ratio <= 2.6;
+              var srcBase = String(frame.src || '').split('?')[0].split('#')[0];
+              var meta = ((frame.id || '') + ' ' + (frame.className || '') + ' ' + (frame.title || '') + ' ' + (frame.name || '') + ' ' + srcBase).toLowerCase();
+              if (/$NON_VIDEO_FRAME_EXCLUDE_PATTERN/.test(meta)) return -1;
+              var allowAttr = String(frame.allow || '').toLowerCase();
+              var signaled = !!frame.allowFullscreen || /\b(autoplay|fullscreen)\b/.test(allowAttr) || /$VIDEO_FRAME_SIGNAL_PATTERN/.test(meta);
+              var plausible = ratio >= 0.75 && ratio <= 2.6;
               var substantial = area >= vp * 0.42;
               var largeEnough = area >= vp * 0.08;
               if (!plausible || !largeEnough || (!signaled && !substantial)) return -1;

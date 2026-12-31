@@ -1,6 +1,7 @@
 package tv.iqtvlite.app
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -78,6 +79,18 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
     private val blackPosterBitmap: Bitmap by lazy {
         Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLACK) }
     }
+    private val idleDestroyDelayMs: Long by lazy {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val totalRamBytes = if (am != null) {
+            runCatching {
+                ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.totalMem
+            }.getOrDefault(0L)
+        } else {
+            0L
+        }
+        val isLowRam = am?.isLowRamDevice == true
+        WebViewPlaybackPolicy.idleDestroyDelayMs(totalRamBytes, isLowRam)
+    }
 
     private var probeJob: Job? = null
     private var startupTimeoutRunnable: Runnable? = null
@@ -148,6 +161,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         }
 
         if (visibility != VISIBLE) visibility = VISIBLE
+        applyRendererPriority(wv, active = true)
         wv.onResume()
 
         val cachedProbe = WebViewPlaybackPolicy.getHtmlProbe(endpoint)
@@ -198,12 +212,25 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
             runCatching { wv.stopLoading() }
             runCatching { wv.loadUrl("about:blank") }
             runCatching { wv.onPause() }
+            applyRendererPriority(wv, active = false)
         }
         if (visibility != GONE) visibility = GONE
         if (scheduleIdleDestroy && webView != null) {
             val r = Runnable { destroyWebViewInstance() }
             idleDestroyRunnable = r
-            mainHandler.postDelayed(r, IDLE_DESTROY_DELAY_MS)
+            mainHandler.postDelayed(r, idleDestroyDelayMs)
+        }
+    }
+
+    /**
+     * 响应系统低内存回调（`Activity.onTrimMemory` / `onLowMemory`）：
+     * 仅在 WebView 已隐藏/空闲时立即销毁回收 Chromium 实例，绝不打断前台正在播放的网页频道。
+     */
+    fun onMemoryPressure(trimLevel: Int) {
+        if (webView == null || isActive) return
+        if (WebViewPlaybackPolicy.shouldDestroyIdleWebViewOnTrim(trimLevel)) {
+            Log.i(TAG, "Trim memory level=$trimLevel: destroying idle WebView immediately")
+            destroyWebViewInstance()
         }
     }
 
@@ -760,6 +787,18 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         customFullscreenCallback = null
     }
 
+    private fun applyRendererPriority(wv: WebView, active: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                if (active) {
+                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                } else {
+                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                }
+            }
+        }
+    }
+
     private fun destroyWebViewInstance() {
         idleDestroyRunnable?.let { mainHandler.removeCallbacks(it) }
         idleDestroyRunnable = null
@@ -769,6 +808,9 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         runCatching { wv.stopLoading() }
         runCatching { wv.loadUrl("about:blank") }
         runCatching { wv.onPause() }
+        applyRendererPriority(wv, active = false)
+        runCatching { wv.clearHistory() }
+        runCatching { wv.clearFormData() }
         runCatching { wv.removeJavascriptInterface(JS_BRIDGE_NAME) }
         runCatching { removeView(wv) }
         runCatching { wv.destroy() }
@@ -823,6 +865,5 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         private const val DIRECT_MEDIA_SETTLE_READY_MS = 3_500L
         private const val STARTUP_TIMEOUT_MS = 25_000L
         private const val MEDIA_DECODE_EXTEND_MS = 18_000L
-        private const val IDLE_DESTROY_DELAY_MS = 90_000L
     }
 }

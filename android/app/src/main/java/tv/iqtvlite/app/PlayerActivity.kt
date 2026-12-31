@@ -2,6 +2,7 @@ package tv.iqtvlite.app
 
 import android.app.Activity
 import android.app.PictureInPictureParams
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -122,6 +123,7 @@ class PlayerActivity : ComponentActivity() {
     private var isInPipMode by mutableStateOf(false)
     private var playbackError: PlaybackErrorScreenState? = null
     private var playbackErrorStageView: PlaybackErrorStageView? = null
+    private var webStageViewRef: WebViewStageView? = null
     private var uiTransparencyPctState by mutableIntStateOf(18)
     private var isInAppPipActive by mutableStateOf(false)
     private var onSwapPip: (() -> Boolean)? = null
@@ -203,6 +205,17 @@ class PlayerActivity : ComponentActivity() {
         super.onStop()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        webStageViewRef?.onMemoryPressure(level)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        webStageViewRef?.onMemoryPressure(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -236,6 +249,7 @@ class PlayerActivity : ComponentActivity() {
         )
         // 懒加载网页频道播放舞台（平时 GONE 且零 WebView 实例化，位于 PlayerView 之上、报错画布与抽屉之下，绝不抢遥控焦点）。
         val webStageView = WebViewStageView(this)
+        webStageViewRef = webStageView
         rootLayout.addView(
             webStageView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
