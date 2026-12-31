@@ -744,7 +744,7 @@ fn strip_ascii_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn starts_with_stream_scheme(s: &str) -> bool {
     const SCHEMES: &[&str] = &[
-        "http://", "https://", "rtsp://", "rtsps://", "rtp://", "udp://",
+        "http://", "https://", "rtsp://", "rtsps://", "rtp://", "udp://", "webview://",
     ];
     SCHEMES
         .iter()
@@ -1398,6 +1398,35 @@ mod tests {
         assert_eq!(
             e2.http_headers.get("Cookie").map(String::as_str),
             Some("c=2")
+        );
+    }
+
+    #[test]
+    fn parses_webview_scheme_in_m3u_and_txt_with_multi_source_and_merge() {
+        let m3u = "#EXTM3U\n\
+                   #EXTINF:-1 group-title=\"官媒\",CCTV-1\n\
+                   webview://https://tv.cctv.com/live/cctv1/\n";
+        let pm = parse(m3u).unwrap();
+        assert_eq!(pm.entries.len(), 1);
+        assert_eq!(pm.entries[0].name.as_deref(), Some("CCTV-1"));
+        assert_eq!(
+            pm.entries[0].urls,
+            vec!["webview://https://tv.cctv.com/live/cctv1/".to_string()]
+        );
+
+        let txt = "官媒,#genre#\n\
+                   CCTV-1,webview://https://tv.cctv.com/live/cctv1/#webview://https://www.yangshipin.cn/tv/home?pid=600001859\n\
+                   CCTV-1,https://tv.cctv.com/live/cctv1/#webview\n";
+        let pt = parse(txt).unwrap();
+        assert_eq!(pt.entries.len(), 1);
+        assert_eq!(pt.entries[0].name.as_deref(), Some("CCTV-1"));
+        assert_eq!(
+            pt.entries[0].urls,
+            vec![
+                "webview://https://tv.cctv.com/live/cctv1/".to_string(),
+                "webview://https://www.yangshipin.cn/tv/home?pid=600001859".to_string(),
+                "https://tv.cctv.com/live/cctv1/#webview".to_string(),
+            ]
         );
     }
 }

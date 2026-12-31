@@ -1,5 +1,7 @@
 package tv.iqtvlite.app
 
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 /**
  * 播放地址与 HTTP 请求头统一解析器（兼容 Kodi / VLC / TVBox / URL | 参数写法）：
  *
@@ -297,13 +299,32 @@ object HttpStreamAddress {
         )
     }
 
-    private fun startsWithStreamScheme(s: String): Boolean =
+    internal fun startsWithStreamScheme(s: String): Boolean =
         s.startsWith("http://", ignoreCase = true) ||
             s.startsWith("https://", ignoreCase = true) ||
             s.startsWith("rtsp://", ignoreCase = true) ||
             s.startsWith("rtsps://", ignoreCase = true) ||
             s.startsWith("rtp://", ignoreCase = true) ||
-            s.startsWith("udp://", ignoreCase = true)
+            s.startsWith("udp://", ignoreCase = true) ||
+            isWebViewSchemeUrl(s)
+
+    internal fun isWebViewSchemeUrl(s: String): Boolean {
+        if (!s.startsWith("webview://", ignoreCase = true)) return false
+        val inner = s.substring("webview://".length).trim()
+        return inner.startsWith("http://", ignoreCase = true) || inner.startsWith("https://", ignoreCase = true)
+    }
+
+    internal fun isValidStreamUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!startsWithStreamScheme(trimmed)) return false
+        return when {
+            isWebViewSchemeUrl(trimmed) ->
+                trimmed.substring("webview://".length).trim().toHttpUrlOrNull() != null
+            trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) ->
+                trimmed.toHttpUrlOrNull() != null
+            else -> true
+        }
+    }
 
     private fun isTxtGenreLine(line: String): Boolean {
         val comma = line.lastIndexOf(',')

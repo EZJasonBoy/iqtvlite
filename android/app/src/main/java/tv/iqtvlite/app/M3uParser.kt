@@ -1,7 +1,5 @@
 package tv.iqtvlite.app
 
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-
 import org.json.JSONObject
 
 /** Production parser: Rust owns M3U/TXT syntax, HTTP headers, and stable source/channel IDs. */
@@ -95,14 +93,14 @@ object M3uParser {
                     }
                 }
                 for (url in urls) {
-                    if (!url.startsWith("http://", true) && !url.startsWith("https://", true) && !url.startsWith("rtsp://", true) && !url.startsWith("rtsps://", true) && !url.startsWith("rtp://", true) && !url.startsWith("udp://", true)) continue
+                    if (!HttpStreamAddress.startsWithStreamScheme(url)) continue
                     val address = HttpStreamAddress.resolve(
                         url = url,
                         extinfUserAgent = ua ?: extHints["User-Agent"],
                         extinfReferrer = text("referrer") ?: extHints["Referer"],
                         extinfHeaders = extHints,
                     )
-                    if (address.url.startsWith("http", ignoreCase = true) && address.url.toHttpUrlOrNull() == null) continue
+                    if (!HttpStreamAddress.isValidStreamUrl(address.url)) continue
                     add(Channel(
                         title = text("name") ?: text("tvgName") ?: address.url,
                         url = address.url,

@@ -346,6 +346,9 @@ class WebViewPlaybackPolicyTest {
         )
         assertTrue(patched.contains("var tok=42,preferHighest=false"))
         assertTrue(patched.contains("onVideoQualities(tok,"))
+        for (engine in listOf("bitmovin", "Hls", "shaka", "jwplayer", "videojs", "dashjs", "DPlayer", "Artplayer", "Clappr")) {
+            assertTrue("Missing $engine hook in bridge", patched.contains(engine))
+        }
 
         val directJs = WebViewPlaybackPolicy.buildDirectTvVideoHelperJs(
             sessionToken = 99L,
@@ -355,5 +358,76 @@ class WebViewPlaybackPolicyTest {
         assertTrue(directJs.contains("var preferHighest = true"))
         assertTrue(directJs.contains("window.__iqtvApplyQuality"))
         assertTrue(directJs.contains("onVideoQualities(tok,"))
+        assertTrue(directJs.contains("shadowHosts"))
+        assertTrue(directJs.contains("isolateChain"))
+        assertTrue(directJs.contains("MutationObserver"))
+    }
+
+    @Test
+    fun supportsCommunityWebViewSchemeAndRejectsUnsafeSchemes() {
+        val cctv = "webview://https://tv.cctv.com/live/cctv1/"
+        assertTrue(WebViewPlaybackPolicy.hasWebViewScheme(cctv))
+        assertTrue(WebViewPlaybackPolicy.isExplicitWebViewRequest(cctv))
+        assertFalse(WebViewPlaybackPolicy.hasDirectMediaExtension(cctv))
+        assertEquals("https://tv.cctv.com/live/cctv1/", WebViewPlaybackPolicy.normalizeTargetUrl(cctv))
+        assertEquals("webview://tv.cctv.com/…", PlaybackDiagCenter.sanitizeUrlForDisplay(cctv))
+
+        assertTrue(HttpStreamAddress.startsWithStreamScheme(cctv))
+        assertTrue(HttpStreamAddress.isValidStreamUrl(cctv))
+
+        val plan = WebViewPlaybackPolicy.resolveLoadPlan(cctv)
+        assertEquals(WebViewPlaybackPolicy.LoadKind.DIRECT, plan.kind)
+        assertEquals("https://tv.cctv.com/live/cctv1/", plan.targetUrl)
+
+        val req = MediaPlaybackRequest(
+            channel = Channel(title = "CCTV-1", url = cctv),
+            streamUrl = cctv,
+            isCatchup = false,
+        )
+        val ep = StreamEndpoint(url = cctv, headers = emptyMap())
+        assertTrue(WebViewPlaybackPolicy.shouldUseWebViewDirectly(req, ep, enabled = true))
+        assertFalse(WebViewPlaybackPolicy.shouldUseWebViewDirectly(req, ep, enabled = false))
+
+        // Unsafe inner schemes MUST be rejected
+        assertFalse(WebViewPlaybackPolicy.hasWebViewScheme("webview://javascript:alert(1)"))
+        assertFalse(WebViewPlaybackPolicy.hasWebViewScheme("webview://file:///etc/passwd"))
+        assertFalse(HttpStreamAddress.isValidStreamUrl("webview://javascript:alert(1)"))
+        assertFalse(HttpStreamAddress.isValidStreamUrl("webview://file:///etc/passwd"))
+    }
+
+    @Test
+    fun buildsDesktopChromeUaFromSystemWebViewUa() {
+        val sysUa = "Mozilla/5.0 (Linux; Android 14; Chromecast HD Build/UKQ1; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.107 Mobile Safari/537.36"
+        val desktop = WebViewPlaybackPolicy.buildDesktopUserAgent(sysUa)
+        assertEquals(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+            desktop,
+        )
+        // Native player UA (VLC/aliplayer) is ignored and replaced by desktop Chrome UA
+        assertEquals(desktop, WebViewPlaybackPolicy.resolveWebUserAgent("VLC/3.0.20 LibVLC/3.0.20", sysUa))
+        assertEquals(desktop, WebViewPlaybackPolicy.resolveWebUserAgent("", sysUa))
+        // Explicit channel browser UA is preserved verbatim
+        val customUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130.0.0.0 Safari/537.36"
+        assertEquals(customUa, WebViewPlaybackPolicy.resolveWebUserAgent(customUa, sysUa))
+    }
+
+    @Test
+    fun sameSiteCspFrameAncestorsStaysDirectWhileCrossSiteUsesIframeWrapper() {
+        // Portal page listing its own sibling subdomain (e.g. www.gdtv.cn -> mng.gdtv.cn) must load DIRECT
+        val gdtvPlan = WebViewPlaybackPolicy.resolveLoadPlan(
+            targetUrl = "webview://https://www.gdtv.cn/tvChannelDetail/43",
+            cspHeader = "frame-ancestors https://mng.gdtv.cn/ http://test-mp-gdtv.itouchtv.cn/",
+            xFrameOptions = "ALLOW-FROM https://mng.gdtv.cn",
+        )
+        assertEquals(WebViewPlaybackPolicy.LoadKind.DIRECT, gdtvPlan.kind)
+        assertEquals("https://www.gdtv.cn/tvChannelDetail/43", gdtvPlan.targetUrl)
+
+        // Cross-site embed player (e.g. StreamCorner player host -> streamcorner.cloud) keeps IFRAME_WRAPPER
+        val scPlan = WebViewPlaybackPolicy.resolveLoadPlan(
+            targetUrl = "https://streamcornertv.xyz/alpha?id=1&player=bitmovin",
+            cspHeader = "frame-ancestors https://streamcorner.cloud https://www.streamcorner.cloud",
+        )
+        assertEquals(WebViewPlaybackPolicy.LoadKind.IFRAME_WRAPPER, scPlan.kind)
+        assertEquals("https://streamcorner.cloud/", scPlan.wrapperBaseUrl)
     }
 }

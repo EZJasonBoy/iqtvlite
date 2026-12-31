@@ -70,7 +70,9 @@ object SourceLatencyProber {
     }
 
     private fun measure(endpoint: StreamEndpoint): Int? {
-        val url = endpoint.url
+        val normalizedUrl = WebViewPlaybackPolicy.normalizeTargetUrl(endpoint.url)
+        val probeEndpoint = if (normalizedUrl == endpoint.url) endpoint else endpoint.copy(url = normalizedUrl)
+        val url = probeEndpoint.url
         val startNs = System.nanoTime()
         val lower = url.lowercase()
         val ok = when {
@@ -78,8 +80,8 @@ object SourceLatencyProber {
                 runCatching { probeMulticastUdp(url) }.getOrDefault(false)
             lower.startsWith("rtsp://") -> runCatching { probeTcpConnect(url, 554) }.getOrDefault(false)
             lower.startsWith("rtsps://") -> runCatching { probeTcpConnect(url, 322) }.getOrDefault(false)
-            else -> runCatching { tryHead(endpoint) }.getOrDefault(false) ||
-                runCatching { tryGetSample(endpoint) }.getOrDefault(false)
+            else -> runCatching { tryHead(probeEndpoint) }.getOrDefault(false) ||
+                runCatching { tryGetSample(probeEndpoint) }.getOrDefault(false)
         }
         if (!ok) return null
         return ((System.nanoTime() - startNs) / 1_000_000L).toInt().coerceAtLeast(1)

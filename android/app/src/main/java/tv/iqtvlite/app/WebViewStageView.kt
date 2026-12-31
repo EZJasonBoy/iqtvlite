@@ -130,7 +130,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         activePreferHighestQuality = preferHighestQuality
         activePaused = false
 
-        val cleanTargetUrl = WebViewPlaybackPolicy.stripWebViewFragment(request.streamUrl.trim())
+        val cleanTargetUrl = WebViewPlaybackPolicy.normalizeTargetUrl(request.streamUrl)
         activeTargetUrl = cleanTargetUrl
         activeTargetHost = WebViewPlaybackPolicy.hostOf(cleanTargetUrl)
 
@@ -276,8 +276,9 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         activeTargetUrl = plan.targetUrl
         activeTargetHost = WebViewPlaybackPolicy.hostOf(plan.targetUrl)
 
-        val customUa = WebViewPlaybackPolicy.resolveWebUserAgent(request.channel.userAgent)
-        wv.settings.userAgentString = customUa ?: defaultUserAgent
+        val resolvedUa = WebViewPlaybackPolicy.resolveWebUserAgent(request.channel.userAgent, defaultUserAgent)
+            ?: defaultUserAgent
+        wv.settings.userAgentString = resolvedUa
 
         PlaybackDiagCenter.onWebTune(
             title = request.channel.title,
@@ -313,8 +314,8 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
     }
 
     private fun probeHostHeaders(url: String, endpoint: StreamEndpoint): Pair<String?, String?>? {
-        val ua = WebViewPlaybackPolicy.resolveWebUserAgent(endpoint.headers["User-Agent"])
-            ?: defaultUserAgent.ifBlank { "Mozilla/5.0" }
+        val ua = WebViewPlaybackPolicy.resolveWebUserAgent(endpoint.headers["User-Agent"], defaultUserAgent.ifBlank { null })
+            ?: WebViewPlaybackPolicy.buildDesktopUserAgent(defaultUserAgent.ifBlank { null })
         val headReq = runCatching {
             okhttp3.Request.Builder()
                 .url(url)
@@ -379,6 +380,8 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
+                    @Suppress("DEPRECATION")
+                    databaseEnabled = true
                     mediaPlaybackRequiresUserGesture = false
                     mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                     useWideViewPort = true
@@ -534,6 +537,18 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
                         } else {
                             // Manifest/segment fetch confirmed; allow extra time for JS decryption & first keyframe.
                             armStartupTimeout(token, MEDIA_DECODE_EXTEND_MS)
+                            // In DIRECT mode, if video lives inside a cross-origin iframe where top JS cannot read
+                            // <video>, still mark ready after media segments flow so loading spinner never hangs.
+                            if (activeLoadKind == WebViewPlaybackPolicy.LoadKind.DIRECT) {
+                                pageSettleRunnable?.let { mainHandler.removeCallbacks(it) }
+                                val settle = Runnable {
+                                    if (activeSessionToken == token && !activeReadyFired) {
+                                        markPlaybackReady(token, width = 0, height = 0)
+                                    }
+                                }
+                                pageSettleRunnable = settle
+                                mainHandler.postDelayed(settle, DIRECT_MEDIA_SETTLE_READY_MS)
+                            }
                         }
                     }
                 }
@@ -805,6 +820,7 @@ class WebViewStageView(context: Context) : FrameLayout(context) {
         private const val JS_BRIDGE_NAME = "IQTVWebBridge"
         private const val HEADER_PROBE_TIMEOUT_MS = 3_000L
         private const val IFRAME_SETTLE_READY_MS = 2_200L
+        private const val DIRECT_MEDIA_SETTLE_READY_MS = 3_500L
         private const val STARTUP_TIMEOUT_MS = 25_000L
         private const val MEDIA_DECODE_EXTEND_MS = 18_000L
         private const val IDLE_DESTROY_DELAY_MS = 90_000L

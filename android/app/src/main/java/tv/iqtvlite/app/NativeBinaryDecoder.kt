@@ -1,6 +1,5 @@
 package tv.iqtvlite.app
 
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -201,17 +200,14 @@ internal object NativeBinaryDecoder {
                 emptyList()
             }
             for (url in row.urls) {
-                if (!url.startsWith("http://", true) && !url.startsWith("https://", true) &&
-                    !url.startsWith("rtsp://", true) && !url.startsWith("rtsps://", true) &&
-                    !url.startsWith("rtp://", true) && !url.startsWith("udp://", true)
-                ) continue
+                if (!HttpStreamAddress.startsWithStreamScheme(url)) continue
                 val address = HttpStreamAddress.resolve(
                     url = url,
                     extinfUserAgent = ua ?: row.headers["User-Agent"],
                     extinfReferrer = row.referrer ?: row.headers["Referer"],
                     extinfHeaders = row.headers,
                 )
-                if (address.url.startsWith("http", ignoreCase = true) && address.url.toHttpUrlOrNull() == null) continue
+                if (!HttpStreamAddress.isValidStreamUrl(address.url)) continue
                 channels.add(
                     Channel(
                         title = row.name ?: row.tvgName ?: address.url,

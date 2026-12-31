@@ -543,10 +543,12 @@ object PlaybackDiagCenter {
 
     internal fun sanitizeUrlForDisplay(raw: String): String {
         val clean = raw.substringBefore('|').trim()
-        val scheme = clean.substringBefore("://", "")
+        val isWebScheme = clean.startsWith("webview://", ignoreCase = true)
+        val inner = if (isWebScheme) clean.substring("webview://".length).trim() else clean
+        val scheme = inner.substringBefore("://", "")
         if (scheme.isBlank()) return "-"
-        val host = clean.substringAfter("://").substringBefore('/').substringBefore('?')
+        val host = inner.substringAfter("://").substringBefore('/').substringBefore('?')
             .substringBefore('#').substringAfterLast('@')
-        return "$scheme://$host/…"
+        return if (isWebScheme) "webview://$host/…" else "$scheme://$host/…"
     }
 }
