@@ -682,14 +682,16 @@ internal object WebViewPlaybackPolicy {
         return """
         <style id="iqtv-tv-style">
         video{background:#000!important;object-fit:contain!important}
-        .bmpui-ui-uicontainer,.bmpui-ui-controlbar,.bmpui-ui-titlebar,.bmpui-ui-playbacktoggle-overlay,.bmpui-ui-buffering-overlay,.bmpui-ui-watermark,.vjs-control-bar,.vjs-big-play-button,.jw-controls,.media-control[data-media-control],.plyr__controls,.dplayer-controller,.art-bottom,.xgplayer-controls,.vcp-controls-panel,.prism-controlbar,.txp_bottom_controls{opacity:0!important;pointer-events:none!important}
+        .bmpui-ui-uicontainer,.bmpui-ui-controlbar,.bmpui-ui-titlebar,.bmpui-ui-playbacktoggle-overlay,.bmpui-ui-buffering-overlay,.bmpui-ui-watermark,.vjs-control-bar,.vjs-big-play-button,.jw-controls,.media-control[data-media-control],.plyr__controls,.dplayer-controller,.art-bottom,.xgplayer-controls,.vcp-controls-panel,.prism-controlbar,.txp_bottom_controls{opacity:0!important;pointer-events:none!important;animation:none!important;transition:none!important}
+        .bmpui-ui-uicontainer *,.bmpui-ui-buffering-overlay *,.jw-controls *,.vjs-control-bar *{animation:none!important;transition:none!important}
+        .bmpui-ui-buffering-overlay,.bmpui-ui-watermark,.bmpui-ui-titlebar,.bmpui-ui-playbacktoggle-overlay{display:none!important}
         </style>
         <script id="iqtv-tv-bridge">
         (function(){
           if(window.__iqtvFrameHooked)return;
           window.__iqtvFrameHooked=true;
-          var tok=$sessionToken,preferHighest=$prefFlag,userPaused=false,startAt=Date.now(),sentPlaying=false,lastW=0,lastH=0;
-          var isTopLevel=!(window.parent&&window.parent!==window),isolatedEl=null,isoDirty=true;
+          var tok=$sessionToken,preferHighest=$prefFlag,userPaused=false,startAt=Date.now(),playingAt=0,sentPlaying=false,lastW=0,lastH=0;
+          var isTopLevel=!(window.parent&&window.parent!==window),isolatedEl=null,isoDirty=true,obs=null,settled=false;
           var SKIP_TAGS={HEAD:1,SCRIPT:1,STYLE:1,LINK:1,META:1,TITLE:1,NOSCRIPT:1};
           var lastQualSig='',autoHighestApplied=false,selectedQualId=preferHighest?'':'auto';
           var bmPlayer=null,hlsInst=null,shakaInst=null,vjsInst=null,dashInst=null,dpInst=null,artInst=null,clapprInst=null;
@@ -1179,12 +1181,13 @@ internal object WebViewPlaybackPolicy {
             while(root&&root.host){hosts.unshift(root.host);root=root.host.getRootNode?root.host.getRootNode():null;}
             return hosts;
           }
-          function walkRoots(root,visitor){
+          function walkRoots(root,visitor,scanShadow){
             if(!root)return;
             visitor(root);
+            if(!scanShadow)return;
             try{
               var all=root.querySelectorAll('*');
-              for(var i=0;i<all.length;i++){if(all[i].shadowRoot)walkRoots(all[i].shadowRoot,visitor);}
+              for(var i=0;i<all.length;i++){if(all[i].shadowRoot)walkRoots(all[i].shadowRoot,visitor,true);}
             }catch(_){}
           }
           function visibleArea(el){
@@ -1216,7 +1219,7 @@ internal object WebViewPlaybackPolicy {
           }
           function findBestTarget(){
             var bestVid=null,bestVidScore=-1,hiddenVid=null,bestFrame=null,bestFrameScore=-1;
-            function inspectDoc(doc,containers){
+            function inspectDoc(doc,containers,scanShadow){
               if(!doc||!doc.documentElement)return;
               walkRoots(doc,function(root){
                 var vids=root.querySelectorAll('video');
@@ -1232,26 +1235,30 @@ internal object WebViewPlaybackPolicy {
                 for(var j=0;j<frames.length;j++){
                   var f=frames[j],fcont=containers.concat(shadowHosts(f)).concat([f]),cd=null;
                   try{cd=f.contentDocument;}catch(_){}
-                  if(cd&&cd.documentElement)inspectDoc(cd,fcont);
+                  if(cd&&cd.documentElement)inspectDoc(cd,fcont,scanShadow);
                   var fa=visibleArea(f);
                   if(fa>0){var fs=frameScore(f,fa);if(fs>bestFrameScore){bestFrame={kind:'frame',el:f,containers:fcont};bestFrameScore=fs;}}
                 }
-              });
+              },scanShadow);
             }
-            inspectDoc(document,[]);
+            inspectDoc(document,[],false);
+            if(!bestVid&&!bestFrame)inspectDoc(document,[],true);
             return bestVid||bestFrame||hiddenVid;
+          }
+          function setStyleIfDiff(s,prop,val){
+            if(s.getPropertyValue(prop)!==val)s.setProperty(prop,val,'important');
           }
           function isolateChain(el){
             var cur=el;
             while(cur){
               try{
-                cur.style.setProperty('visibility','visible','important');
-                cur.style.setProperty('opacity','1','important');
+                setStyleIfDiff(cur.style,'visibility','visible');
+                setStyleIfDiff(cur.style,'opacity','1');
                 if(cur!==el&&cur.tagName!=='HTML'&&cur.tagName!=='BODY'){
-                  cur.style.setProperty('transform','none','important');
-                  cur.style.setProperty('filter','none','important');
-                  cur.style.setProperty('clip-path','none','important');
-                  cur.style.setProperty('overflow','visible','important');
+                  setStyleIfDiff(cur.style,'transform','none');
+                  setStyleIfDiff(cur.style,'filter','none');
+                  setStyleIfDiff(cur.style,'clip-path','none');
+                  setStyleIfDiff(cur.style,'overflow','visible');
                 }
                 var p=cur.parentElement;
                 if(p){
@@ -1259,9 +1266,13 @@ internal object WebViewPlaybackPolicy {
                   for(var i=0;i<kids.length;i++){
                     var sib=kids[i];
                     if(sib===cur||SKIP_TAGS[sib.tagName])continue;
-                    sib.style.setProperty('visibility','hidden','important');
-                    sib.style.setProperty('opacity','0','important');
-                    sib.style.setProperty('pointer-events','none','important');
+                    if(sib.style.getPropertyValue('visibility')!=='hidden'){
+                      sib.style.setProperty('visibility','hidden','important');
+                      sib.style.setProperty('opacity','0','important');
+                      sib.style.setProperty('pointer-events','none','important');
+                      sib.style.setProperty('animation','none','important');
+                      sib.style.setProperty('transition','none','important');
+                    }
                   }
                   cur=p;
                 }else{
@@ -1273,6 +1284,7 @@ internal object WebViewPlaybackPolicy {
           }
           function fillViewport(el,isVideo){
             var s=el.style;
+            if(s.getPropertyValue('position')==='fixed'&&s.getPropertyValue('width')==='100vw'&&s.getPropertyValue('height')==='100vh'&&s.getPropertyValue('z-index')==='2147483647')return;
             s.setProperty('position','fixed','important');
             s.setProperty('inset','0','important');
             s.setProperty('top','0','important');
@@ -1302,8 +1314,8 @@ internal object WebViewPlaybackPolicy {
             for(var j=0;j<docs.length;j++){
               var d=docs[j];
               try{
-                if(d.documentElement){d.documentElement.style.setProperty('overflow','hidden','important');d.documentElement.style.setProperty('background','#000','important');d.documentElement.style.setProperty('margin','0','important');}
-                if(d.body){d.body.style.setProperty('overflow','hidden','important');d.body.style.setProperty('background','#000','important');d.body.style.setProperty('margin','0','important');}
+                if(d.documentElement){setStyleIfDiff(d.documentElement.style,'overflow','hidden');setStyleIfDiff(d.documentElement.style,'background','#000');setStyleIfDiff(d.documentElement.style,'margin','0');}
+                if(d.body){setStyleIfDiff(d.body.style,'overflow','hidden');setStyleIfDiff(d.body.style,'background','#000');setStyleIfDiff(d.body.style,'margin','0');}
               }catch(_){}
             }
             isolatedEl=target.el;
@@ -1311,6 +1323,7 @@ internal object WebViewPlaybackPolicy {
           }
           function tryIsolateTopLevel(){
             if(!isTopLevel)return;
+            if(isolatedEl&&isolatedEl.isConnected&&isolatedEl.tagName==='VIDEO'&&!isoDirty)return;
             var t=findBestTarget();
             if(!t)return;
             if(t.kind==='video'){
@@ -1323,18 +1336,20 @@ internal object WebViewPlaybackPolicy {
             }
           }
 
-          function walkVideos(root,out){
+          function walkVideos(root,out,scanShadow){
             if(!root)return;
             try{
               var vids=root.querySelectorAll('video');
               for(var i=0;i<vids.length;i++)out.push(vids[i]);
-              var all=root.querySelectorAll('*');
-              for(var j=0;j<all.length;j++){
-                if(all[j].shadowRoot)walkVideos(all[j].shadowRoot,out);
-              }
               var frames=root.querySelectorAll('iframe');
               for(var k=0;k<frames.length;k++){
-                try{if(frames[k].contentDocument)walkVideos(frames[k].contentDocument,out);}catch(_){}
+                try{if(frames[k].contentDocument)walkVideos(frames[k].contentDocument,out,scanShadow);}catch(_){}
+              }
+              if(scanShadow&&out.length===0){
+                var all=root.querySelectorAll('*');
+                for(var j=0;j<all.length;j++){
+                  if(all[j].shadowRoot)walkVideos(all[j].shadowRoot,out,true);
+                }
               }
             }catch(_){}
           }
@@ -1350,17 +1365,24 @@ internal object WebViewPlaybackPolicy {
               }
             }catch(_){}
           }
+          function stopWatchers(){
+            if(settled)return;
+            settled=true;
+            try{if(obs){obs.disconnect();obs=null;}}catch(_){}
+            try{if(timer){clearInterval(timer);timer=null;}}catch(_){}
+          }
           function report(v){
             if(!v)return;
             var w=v.videoWidth||0,h=v.videoHeight||0;
             if(!sentPlaying&&v.readyState>=2&&!v.paused&&!v.ended&&(v.currentTime>0.05||w>0)){
-              sentPlaying=true;lastW=w;lastH=h;
+              sentPlaying=true;playingAt=Date.now();lastW=w;lastH=h;
               tryIsolateTopLevel();
               emitMsg({event:'playing',w:w,h:h});
               setTimeout(syncQualities,300);
+              setTimeout(function(){isoDirty=true;tryIsolateTopLevel();syncQualities();},1500);
+              setTimeout(function(){syncQualities();if(!isTopLevel||(isolatedEl&&isolatedEl.isConnected))stopWatchers();},2800);
             }else if(w>0&&h>0&&(w!==lastW||h!==lastH)){
               lastW=w;lastH=h;
-              tryIsolateTopLevel();
               emitMsg({event:'size',w:w,h:h});
               syncQualities();
             }
@@ -1371,15 +1393,19 @@ internal object WebViewPlaybackPolicy {
             v.controls=false;
             v.setAttribute('playsinline','');
             ensureAudioAndPlay(v);
-            var onEvt=function(){ensureAudioAndPlay(v);report(v);tryIsolateTopLevel();syncQualities();};
+            var onEvt=function(){ensureAudioAndPlay(v);report(v);if(!settled){tryIsolateTopLevel();syncQualities();}};
             v.addEventListener('loadedmetadata',onEvt);
             v.addEventListener('loadeddata',onEvt);
             v.addEventListener('canplay',onEvt);
             v.addEventListener('playing',onEvt);
             v.addEventListener('resize',function(){report(v);});
             v.addEventListener('timeupdate',function(){
-              if(Date.now()-startAt<15000)ensureAudioAndPlay(v);
-              report(v);
+              if(!sentPlaying){
+                if(Date.now()-startAt<15000)ensureAudioAndPlay(v);
+                report(v);
+              }else if(playingAt>0&&Date.now()-playingAt<3000&&v.muted&&!userPaused){
+                ensureAudioAndPlay(v);
+              }
             });
             v.addEventListener('volumechange',function(){
               if(!userPaused&&Date.now()-startAt<15000&&(v.muted||v.volume<0.5)){
@@ -1391,27 +1417,36 @@ internal object WebViewPlaybackPolicy {
             }
           }
           function scan(){
+            if(settled)return;
             var vids=[];
-            walkVideos(document,vids);
+            walkVideos(document,vids,false);
+            if(vids.length===0)walkVideos(document,vids,true);
             for(var i=0;i<vids.length;i++){
               bindVideo(vids[i]);
-              if(Date.now()-startAt<15000)ensureAudioAndPlay(vids[i]);
+              if(!sentPlaying||Date.now()-playingAt<2500)ensureAudioAndPlay(vids[i]);
               report(vids[i]);
             }
             tryIsolateTopLevel();
             syncQualities();
+            if(sentPlaying&&playingAt>0&&Date.now()-playingAt>2600&&(!isTopLevel||(isolatedEl&&isolatedEl.isConnected))){
+              stopWatchers();
+            }
           }
           if(isTopLevel){
             try{
               var obsStarted=false;
               function startObs(){
-                if(obsStarted||!window.MutationObserver||!document.documentElement)return;
+                if(obsStarted||settled||!window.MutationObserver||!document.documentElement)return;
                 obsStarted=true;
-                var obs=new MutationObserver(function(){
-                  if(Date.now()-startAt>30000){obs.disconnect();return;}
-                  isoDirty=true;
+                obs=new MutationObserver(function(muts){
+                  if(settled||Date.now()-startAt>30000){try{if(obs){obs.disconnect();obs=null;}}catch(_){}return;}
+                  if(!isolatedEl||!isolatedEl.isConnected){isoDirty=true;return;}
+                  for(var i=0;i<muts.length;i++){
+                    var m=muts[i];
+                    if(m.target===document.body&&m.addedNodes&&m.addedNodes.length>0){isoDirty=true;break;}
+                  }
                 });
-                obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','class','hidden']});
+                obs.observe(document.documentElement,{childList:true,subtree:true});
               }
               if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',startObs);
               else startObs();
@@ -1428,7 +1463,7 @@ internal object WebViewPlaybackPolicy {
               var d=e&&e.data;
               if(!d)return;
               if(d.__iqtvCmd==='togglePause'){
-                var vids=[];walkVideos(document,vids);
+                var vids=[];walkVideos(document,vids,false);if(vids.length===0)walkVideos(document,vids,true);
                 var v=vids[0];
                 if(!v)return;
                 if(v.paused){userPaused=false;v.muted=false;v.play().catch(function(){});}
@@ -1440,8 +1475,8 @@ internal object WebViewPlaybackPolicy {
           });
           var timer=setInterval(function(){
             scan();
-            if(Date.now()-startAt>30000)clearInterval(timer);
-          },500);
+            if(Date.now()-startAt>30000)stopWatchers();
+          },650);
           if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scan);
           else scan();
         })();
@@ -1465,7 +1500,7 @@ internal object WebViewPlaybackPolicy {
           if (window.__iqtvFrameHooked || window.__iqtvTvHooked === tok) return;
           window.__iqtvTvHooked = tok;
           var preferHighest = $prefFlag, autoApplied = false, selId = preferHighest ? '' : 'auto', lastQ = '';
-          var isolatedEl = null, startAt = Date.now(), dirty = true;
+          var isolatedEl = null, startAt = Date.now(), playingAt = 0, dirty = true, obs = null, timer = null, settled = false;
           var SKIP_TAGS = {HEAD:1,SCRIPT:1,STYLE:1,LINK:1,META:1,TITLE:1,NOSCRIPT:1};
 
           function visibleArea(el) {
@@ -1491,13 +1526,14 @@ internal object WebViewPlaybackPolicy {
             return hosts;
           }
 
-          function walkRoots(root, visitor) {
+          function walkRoots(root, visitor, scanShadow) {
             if (!root) return;
             visitor(root);
+            if (!scanShadow) return;
             try {
               var all = root.querySelectorAll('*');
               for (var i = 0; i < all.length; i++) {
-                if (all[i].shadowRoot) walkRoots(all[i].shadowRoot, visitor);
+                if (all[i].shadowRoot) walkRoots(all[i].shadowRoot, visitor, true);
               }
             } catch (e) {}
           }
@@ -1524,7 +1560,7 @@ internal object WebViewPlaybackPolicy {
           function findTarget() {
             var bestVid = null, bestVidScore = -1, hiddenVid = null;
             var bestFrame = null, bestFrameScore = -1;
-            function inspectDoc(doc, containers) {
+            function inspectDoc(doc, containers, scanShadow) {
               if (!doc || !doc.documentElement) return;
               walkRoots(doc, function(root) {
                 var vids = root.querySelectorAll('video');
@@ -1548,7 +1584,7 @@ internal object WebViewPlaybackPolicy {
                   var fcont = fanc.concat([f]);
                   var childDoc = null;
                   try { childDoc = f.contentDocument; } catch (e) {}
-                  if (childDoc && childDoc.documentElement) inspectDoc(childDoc, fcont);
+                  if (childDoc && childDoc.documentElement) inspectDoc(childDoc, fcont, scanShadow);
                   var fa = visibleArea(f);
                   if (fa > 0) {
                     var fs = frameScore(f, fa);
@@ -1558,23 +1594,28 @@ internal object WebViewPlaybackPolicy {
                     }
                   }
                 }
-              });
+              }, scanShadow);
             }
-            inspectDoc(document, []);
+            inspectDoc(document, [], false);
+            if (!bestVid && !bestFrame) inspectDoc(document, [], true);
             return bestVid || bestFrame || hiddenVid;
+          }
+
+          function setStyleIfDiff(s, prop, val) {
+            if (s.getPropertyValue(prop) !== val) s.setProperty(prop, val, 'important');
           }
 
           function isolateChain(el) {
             var cur = el;
             while (cur) {
               try {
-                cur.style.setProperty('visibility', 'visible', 'important');
-                cur.style.setProperty('opacity', '1', 'important');
+                setStyleIfDiff(cur.style, 'visibility', 'visible');
+                setStyleIfDiff(cur.style, 'opacity', '1');
                 if (cur !== el && cur.tagName !== 'HTML' && cur.tagName !== 'BODY') {
-                  cur.style.setProperty('transform', 'none', 'important');
-                  cur.style.setProperty('filter', 'none', 'important');
-                  cur.style.setProperty('clip-path', 'none', 'important');
-                  cur.style.setProperty('overflow', 'visible', 'important');
+                  setStyleIfDiff(cur.style, 'transform', 'none');
+                  setStyleIfDiff(cur.style, 'filter', 'none');
+                  setStyleIfDiff(cur.style, 'clip-path', 'none');
+                  setStyleIfDiff(cur.style, 'overflow', 'visible');
                 }
                 var parent = cur.parentElement;
                 if (parent) {
@@ -1582,9 +1623,13 @@ internal object WebViewPlaybackPolicy {
                   for (var i = 0; i < kids.length; i++) {
                     var sib = kids[i];
                     if (sib === cur || SKIP_TAGS[sib.tagName]) continue;
-                    sib.style.setProperty('visibility', 'hidden', 'important');
-                    sib.style.setProperty('opacity', '0', 'important');
-                    sib.style.setProperty('pointer-events', 'none', 'important');
+                    if (sib.style.getPropertyValue('visibility') !== 'hidden') {
+                      sib.style.setProperty('visibility', 'hidden', 'important');
+                      sib.style.setProperty('opacity', '0', 'important');
+                      sib.style.setProperty('pointer-events', 'none', 'important');
+                      sib.style.setProperty('animation', 'none', 'important');
+                      sib.style.setProperty('transition', 'none', 'important');
+                    }
                   }
                   cur = parent;
                 } else {
@@ -1597,6 +1642,7 @@ internal object WebViewPlaybackPolicy {
 
           function fillViewport(el, isVideo) {
             var s = el.style;
+            if (s.getPropertyValue('position') === 'fixed' && s.getPropertyValue('width') === '100vw' && s.getPropertyValue('height') === '100vh' && s.getPropertyValue('z-index') === '2147483647') return;
             s.setProperty('position', 'fixed', 'important');
             s.setProperty('inset', '0', 'important');
             s.setProperty('top', '0', 'important');
@@ -1774,7 +1820,20 @@ internal object WebViewPlaybackPolicy {
             window.__iqtvApplyQuality = function(qid) { autoApplied = true; applyDirectQuality(qid); setTimeout(syncDirectQualities, 400); };
           }
 
+          function stopWatchers() {
+            if (settled) return;
+            settled = true;
+            try { if (obs) { obs.disconnect(); obs = null; } } catch (e) {}
+            try { if (timer) { clearInterval(timer); timer = null; } } catch (e) {}
+          }
+
           function polish() {
+            if (settled) return;
+            if (isolatedEl && isolatedEl.isConnected && isolatedEl.tagName === 'VIDEO' && !dirty) {
+              syncDirectQualities();
+              if (playingAt > 0 && Date.now() - playingAt > 2600) stopWatchers();
+              return;
+            }
             var target = findTarget();
             if (!target) { syncDirectQualities(); return; }
             if (target.kind === 'video') {
@@ -1791,7 +1850,10 @@ internal object WebViewPlaybackPolicy {
               if (!v.__iqtvDirectBound) {
                 v.__iqtvDirectBound = true;
                 var onReady = function() {
-                  if (v.readyState >= 2 && (v.videoWidth > 0 || v.currentTime > 0.05)) isolateTarget(target);
+                  if (v.readyState >= 2 && (v.videoWidth > 0 || v.currentTime > 0.05)) {
+                    if (!playingAt) playingAt = Date.now();
+                    if (isolatedEl !== v || dirty) isolateTarget(target);
+                  }
                   notify(v);
                   syncDirectQualities();
                 };
@@ -1810,6 +1872,7 @@ internal object WebViewPlaybackPolicy {
                 }
               }
               if (v.readyState >= 2 && (v.videoWidth > 0 || v.currentTime > 0.05)) {
+                if (!playingAt) playingAt = Date.now();
                 if (isolatedEl !== v || dirty) isolateTarget(target);
               }
               notify(v);
@@ -1818,22 +1881,28 @@ internal object WebViewPlaybackPolicy {
             }
             dirty = false;
             syncDirectQualities();
+            if (playingAt > 0 && isolatedEl && isolatedEl.isConnected && Date.now() - playingAt > 2600) {
+              stopWatchers();
+            }
           }
 
           try {
             if (window.MutationObserver && document.documentElement) {
-              var obs = new MutationObserver(function() {
-                if (Date.now() - startAt > 30000) { obs.disconnect(); return; }
-                dirty = true;
+              obs = new MutationObserver(function(muts) {
+                if (settled || Date.now() - startAt > 30000) { try { if (obs) { obs.disconnect(); obs = null; } } catch (e) {} return; }
+                if (!isolatedEl || !isolatedEl.isConnected) { dirty = true; return; }
+                for (var i = 0; i < muts.length; i++) {
+                  if (muts[i].target === document.body && muts[i].addedNodes && muts[i].addedNodes.length > 0) { dirty = true; break; }
+                }
               });
-              obs.observe(document.documentElement, {childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'class', 'hidden']});
+              obs.observe(document.documentElement, {childList: true, subtree: true});
             }
           } catch (e) {}
 
           polish();
-          var timer = setInterval(function(){
+          timer = setInterval(function(){
             polish();
-            if (Date.now() - startAt > 30000) clearInterval(timer);
+            if (Date.now() - startAt > 30000) stopWatchers();
           }, 800);
         })();
         """.trimIndent()

@@ -448,7 +448,11 @@ class WebViewPlaybackPolicyTest {
             assertTrue(script.contains("consent|gdpr"))
             assertTrue(script.contains("split('?')[0]"))
             assertTrue(script.contains("0.75"))
+            assertTrue(script.contains("stopWatchers"))
+            assertTrue(script.contains("setStyleIfDiff"))
+            assertFalse("Must not observe noisy class attribute mutations", script.contains("attributeFilter"))
         }
+        assertTrue(bridgeHtml.contains("animation:none!important"))
 
         // Low-RAM boxes (<= 1.5GB or isLowRamDevice=true) reclaim idle WebView in 15s; >=2GB keep 90s warm window
         val oneGb = 1024L * 1024L * 1024L
