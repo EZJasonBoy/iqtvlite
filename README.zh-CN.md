@@ -9,7 +9,7 @@
 
   <p>
     <strong>纯净、轻量、极速换台的 Android TV 直播播放器</strong><br />
-    <sub>遥控器优先 · 4K HEVC/HDR 硬解优先 · 原生直连 RTP/UDP/RTSP · 后台常驻局域网 WebUI 与手机遥控</sub>
+    <sub>遥控器优先 · 4K HEVC/HDR 硬解优先 · 原生直连 RTP/UDP/RTSP · 懒加载 WebView 网页源与多清晰度 · 后台常驻局域网 WebUI 与手机遥控</sub>
   </p>
 
   <p>
@@ -55,8 +55,9 @@
 | :--- | :--- |
 | **播放与解码** | 硬解优先四级回退梯队 + 单频道强制软/硬解记忆 · 自动帧率匹配 (AFR，1200ms 防抖) · 4K 切台防花屏 · 纯音频模式 · 双画面多屏同看 |
 | **音频调校** | 分设备音画延迟（`±500 ms`，扬声器 / 蓝牙 / HDMI 独立记忆）· 150% 软限幅响度增益（未开启零开销旁路）· HDMI/eARC 源码直通 |
-| **协议与线路** | 原生直连 `rtp://` / `udp://` 组播（4 MB 环形缓冲）· **RTSP MP2T** 直播流 · M3U/TXT（含 GitHub 订阅）· 同台多线路智能竞速择优 · 单源热更新与无缝切源 |
-| **网络与 EPG** | IPv6 / IPv4 双栈优先级与自动回退 · 零依赖 DoH（系统 / 阿里 / 腾讯 / Cloudflare）· SQLite EPG 索引 + `±12h` 时区偏移 · 回看/时移进度条实时 `HH:mm:ss` 时间戳 |
+| **协议与线路** | 原生直连 `rtp://` / `udp://` 组播（4 MB 环形缓冲）· **RTSP MP2T** 直播流 · M3U / TXT / **Xtream Codes** · 同台多线路智能竞速择优 · 单源热更新与无缝切源 |
+| **网页频道 (WebView)** | 懒加载通用 WebView 播放引擎（不播网页源 **0 额外内存/CPU 开销**，Legacy 版不含）· 支持 `webview://https://...` / `#webview` 与网页源自动识别 · **9 大网页播放器内核**（Bitmovin / HLS.js / Shaka / JWPlayer / Video.js / Dash.js / DPlayer / ArtPlayer / Clappr）自动解锁最高画质与遥控器原生「画质选择」弹窗 · 桌面 Chrome UA 适配、防误全屏聊天室与低内存自动回收 |
+| **网络与 EPG** | IPv6 / IPv4 双栈优先级与自动回退 · 零依赖 DoH（系统 / 阿里 / 腾讯 / Cloudflare）· SQLite EPG 索引 + `±12h` 时区偏移 + 抽屉节目单展示模式（展开/收起/隐藏）· 回看/时移进度条实时 `HH:mm:ss` 时间戳 |
 | **WebUI 与遥控** | 应用运行期间默认常驻后台的局域网 WebUI · 手机遥控按键（`POST /api/control`）· 本地 `.m3u/.txt` 上传 · 拼音首字母搜台 · 15–120 分钟休眠定时 · 实时性能浮层 (HUD) 与 `/api/diag` 诊断导出 |
 
 ---
@@ -154,5 +155,5 @@
 
 ## 更多文档与开源协议
 
-- [在线使用文档 (Wiki)](https://zqs1qiwan.github.io/iqtvlite/#zh/home) · [播放源与线路](https://zqs1qiwan.github.io/iqtvlite/#zh/sources) · [HTTP 请求头完全指南](https://zqs1qiwan.github.io/iqtvlite/#zh/headers) · [手机 WebUI 与遥控](https://zqs1qiwan.github.io/iqtvlite/#zh/webui)
+- [在线使用文档 (Wiki)](https://zqs1qiwan.github.io/iqtvlite/#zh/home) · [播放源与线路](https://zqs1qiwan.github.io/iqtvlite/#zh/sources) · [网页源播放 (WebView)](https://zqs1qiwan.github.io/iqtvlite/#zh/webview) · [HTTP 请求头完全指南](https://zqs1qiwan.github.io/iqtvlite/#zh/headers) · [手机 WebUI 与遥控](https://zqs1qiwan.github.io/iqtvlite/#zh/webui)
 - 本项目基于 [GPLv3](LICENSE) 开源，欢迎通过 [GitHub Issues](https://github.com/zqs1qiwan/iqtvlite/issues) 反馈问题（附带手机 WebUI 导出的 `iqtvlite-diag.json` 可加速定位）。
