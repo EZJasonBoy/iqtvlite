@@ -9,7 +9,7 @@
 
   <p>
     <strong>A clean, lightweight, fast-zapping IPTV player for Android TV &amp; TV boxes</strong><br />
-    <sub>D-pad first · Hardware 4K HEVC/HDR · Direct RTP/UDP/RTSP · Lazy WebView &amp; Multi-Quality · Always-on LAN WebUI &amp; Phone Remote</sub>
+    <sub>D-pad first · Hardware 4K HEVC/HDR · Direct RTP/UDP/RTSP · Web Channels &amp; Quality Switching · Always-on LAN WebUI &amp; Phone Remote</sub>
   </p>
 
   <p>
@@ -56,7 +56,7 @@ Built with **Jetpack Compose for TV**, **Media3 ExoPlayer**, and a **Rust native
 | **Playback &amp; Decoding** | Hardware-first 4-tier fallback + per-channel HW/SW override · Auto Frame Rate matching (AFR, 1,200 ms debounce) · 4K anti-artifacting · Audio-Only mode · Dual-screen Multi-view |
 | **Audio Tuning** | Per-output lip-sync delay (`±500 ms` for Speaker / Bluetooth / HDMI) · 150% soft-clipped volume boost (exact bypass when untouched) · HDMI/eARC raw bitstream passthrough |
 | **Streams &amp; Sources** | Direct `rtp://` / `udp://` multicast (4 MB ring buffer) · **RTSP MP2T** live streams · M3U / TXT / **Xtream Codes** · Multi-source racing · Single-source hot refresh &amp; seamless switching |
-| **Web Channels (WebView)** | Lazy universal WebView engine (**0 extra RAM/CPU** when unused; omitted from Legacy build) · `webview://https://...`, `#webview` &amp; automatic web-player detection · **9 web player engines** (Bitmovin / HLS.js / Shaka / JWPlayer / Video.js / Dash.js / DPlayer / ArtPlayer / Clappr) with highest-resolution unlock &amp; native D-pad Video Quality dialog · Desktop Chrome UA, non-video iframe exclusion &amp; low-RAM reclaim |
+| **Web Channels** | Play direct web live pages (`webview://` prefix or auto-detected links) in fullscreen with highest-quality default and D-pad quality switching (no extra overhead when unused; omitted from Legacy build) |
 | **Network &amp; EPG** | IPv6 / IPv4 dual-stack priority with fallback · Zero-dependency DoH (System / AliDNS / DNSPod / Cloudflare) · SQLite EPG with `±12h` offset &amp; drawer EPG modes (Expanded / Collapsed / Hidden) · Live `HH:mm:ss` catchup/timeshift seek timestamp |
 | **WebUI &amp; Controls** | Always-on background LAN WebUI · Phone remote (`POST /api/control`) · Local `.m3u/.txt` upload · Pinyin-initial channel search · 15–120 min sleep timer · Stats for Nerds HUD &amp; `/api/diag` export |
 
@@ -155,5 +155,5 @@ The LAN WebUI stays running in the background while the app is open — leaving 
 
 ## Documentation &amp; License
 
-- [Online Wiki](https://zqs1qiwan.github.io/iqtvlite/#en/home) · [Playlists &amp; Streams](https://zqs1qiwan.github.io/iqtvlite/#en/sources) · [Web Channels (WebView)](https://zqs1qiwan.github.io/iqtvlite/#en/webview) · [HTTP Headers Guide](https://zqs1qiwan.github.io/iqtvlite/#en/headers) · [Phone WebUI &amp; Remote](https://zqs1qiwan.github.io/iqtvlite/#en/webui)
+- [Online Wiki](https://zqs1qiwan.github.io/iqtvlite/#en/home) · [Playlists &amp; Streams](https://zqs1qiwan.github.io/iqtvlite/#en/sources) · [Web Channels](https://zqs1qiwan.github.io/iqtvlite/#en/webview) · [HTTP Headers Guide](https://zqs1qiwan.github.io/iqtvlite/#en/headers) · [Phone WebUI &amp; Remote](https://zqs1qiwan.github.io/iqtvlite/#en/webui)
 - Licensed under [GPLv3](LICENSE). Report bugs on [GitHub Issues](https://github.com/zqs1qiwan/iqtvlite/issues) (attaching `iqtvlite-diag.json` from the phone WebUI helps diagnose playback issues quickly).
